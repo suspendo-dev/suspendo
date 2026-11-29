@@ -1,0 +1,53 @@
+# Suspendo detekt config — strict by policy: the build fails on ANY issue.
+# Built on top of detekt defaults (buildUponDefaultConfig = true); only
+# deviations are listed here. Changes to this file must be discussed in an
+# issue first — the linter contract is part of the project's public quality bar.
+
+build:
+  # zero-tolerance: any reported issue fails ./gradlew build
+  maxIssues: 0
+
+config:
+  validation: true
+  warningsAsErrors: true
+
+complexity:
+  LongMethod:
+    active: true
+    threshold: 60
+  LongParameterList:
+    active: true
+    functionThreshold: 4
+    constructorThreshold: 5
+  CyclomaticComplexMethod:
+    active: true
+    threshold: 10
+  TooManyFunctions:
+    active: true
+    thresholdInFiles: 10
+    thresholdInClasses: 8
+    thresholdInInterfaces: 8
+  LargeClass:
+    active: true
+    threshold: 300
+
+coroutines:
+  active: true
+
+exceptions:
+  TooGenericExceptionCaught:
+    active: true
+  SwallowedException:
+    active: true
+  ThrowingExceptionsWithoutMessageOrCause:
+    active: true
+
+style:
+  MagicNumber:
+    active: false # domain code uses explicit counts/durations; revisit post-M1
+  MaxLineLength:
+    active: true
+    maxLineLength: 140
+  ReturnCount:
+    active: true
+    max: 3

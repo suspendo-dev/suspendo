@@ -1,6 +1,12 @@
 plugins {
     kotlin("jvm")
     kotlin("plugin.serialization")
+    id("io.gitlab.arturbosch.detekt")
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
 }
 
 dependencies {
