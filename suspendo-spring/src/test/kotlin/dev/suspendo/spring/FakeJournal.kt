@@ -11,7 +11,7 @@ import java.util.concurrent.atomic.AtomicInteger
  * tests stay self-contained (the workers idle-poll and never touch the
  * journal until the claim protocol lands).
  */
-internal class FakeJournal : Journal {
+internal open class FakeJournal : Journal {
 
     /** Number of step lookups served; lets specs observe that nothing polls the journal yet. */
     val lookups = AtomicInteger()

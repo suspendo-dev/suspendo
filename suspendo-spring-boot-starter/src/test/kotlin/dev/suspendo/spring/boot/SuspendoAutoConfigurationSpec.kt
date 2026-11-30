@@ -22,6 +22,8 @@ class SuspendoAutoConfigurationSpec : FunSpec({
         runner.run { context ->
             context.containsBean("suspendoLifecycle") shouldBe false
             context.containsBean("suspendoSettings") shouldBe false
+            context.containsBean("suspendoHealth") shouldBe false
+            context.containsBean("suspendoHealthIndicator") shouldBe false
             context.getBeanNamesForType(SuspendoLifecycle::class.java).isEmpty() shouldBe true
             context.getBeanNamesForType(SuspendoSettings::class.java).isEmpty() shouldBe true
             context.getBeanNamesForType(SuspendoProperties::class.java).isEmpty() shouldBe true
