@@ -24,6 +24,12 @@ class JournalProtocolSpec : FunSpec({
         journal.lookup(ref) shouldBe StepOutcome.Completed("""{"amount":42}""")
     }
 
+    test("a completed re-attempt supersedes a failed record — failed is not terminal") {
+        journal.fail(ref, StepOutcome.Failed("gateway down", retryable = false))
+        journal.complete(ref, StepOutcome.Completed("attempt-2"))
+        journal.lookup(ref) shouldBe StepOutcome.Completed("attempt-2")
+    }
+
     test("a failed step is journaled with retryability") {
         val failRef = StepRef(WorkflowId("wf-1"), "notify")
         journal.fail(failRef, StepOutcome.Failed("smtp down", retryable = true))
