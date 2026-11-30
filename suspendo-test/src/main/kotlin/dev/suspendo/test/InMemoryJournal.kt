@@ -26,7 +26,15 @@ public class InMemoryJournal : Journal {
     }
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
-        entries.putIfAbsent(ref, outcome)
+        // Completed is terminal (never overwritten); a Failed or absent record
+        // is superseded by the next attempt's completion — mirrors the engine
+        // semantics (see suspendo-core InMemoryJournal) so retries can succeed.
+        entries.compute(ref) { _, existing ->
+            when (existing) {
+                is StepOutcome.Completed -> existing
+                else -> outcome
+            }
+        }
     }
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {

@@ -43,12 +43,12 @@ public abstract class AbstractJournalContract(
         journal.lookup(failRef) shouldBe StepOutcome.Failed("smtp down", retryable = true)
     }
 
-    test("a completion never overwrites a failed outcome") {
-        // exactly-once holds on the FAILED path too: no late success sneaks in
+    test("a completed re-attempt supersedes a failed record — failed is not terminal") {
+        // retries require it: the next attempt's success replaces the failure
         val failRef = StepRef(WorkflowId("wf-2"), "charge")
         journal.fail(failRef, StepOutcome.Failed("gateway down", retryable = true))
-        journal.complete(failRef, StepOutcome.Completed("late success"))
-        journal.lookup(failRef) shouldBe StepOutcome.Failed("gateway down", retryable = true)
+        journal.complete(failRef, StepOutcome.Completed("attempt-2"))
+        journal.lookup(failRef) shouldBe StepOutcome.Completed("attempt-2")
     }
 
     test("steps are unique per workflow, not globally") {
