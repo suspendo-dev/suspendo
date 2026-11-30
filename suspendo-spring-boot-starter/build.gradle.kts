@@ -5,6 +5,7 @@ plugins {
     kotlin("jvm")
     kotlin("kapt")
     id("io.gitlab.arturbosch.detekt")
+    id("com.vanniktech.maven.publish")
     jacoco
 }
 

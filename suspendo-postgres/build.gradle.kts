@@ -4,6 +4,7 @@ import org.gradle.api.tasks.testing.TestResult
 plugins {
     kotlin("jvm")
     id("io.gitlab.arturbosch.detekt")
+    id("com.vanniktech.maven.publish")
 }
 
 detekt {

@@ -3,6 +3,7 @@ plugins {
     // Codegen for the admin routes' @Serializable JSON DTOs (issue #28).
     kotlin("plugin.serialization")
     id("io.gitlab.arturbosch.detekt")
+    id("com.vanniktech.maven.publish")
 }
 
 detekt {
