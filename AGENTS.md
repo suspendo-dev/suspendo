@@ -112,6 +112,18 @@ CI is green, the diff matches the issue scope, and verification section is
 plausible. There is no human review layer by design — the CI gates (tests +
 detekt strict + coverage floor) are the review.
 
+### Task sizing (project rule)
+
+- **One issue = one small PR.** Target diff ≤ ~400 changed lines. If an issue
+  grows beyond that mid-flight, stop, land what is testable, and split the
+  remainder into a follow-up issue — never grow the PR.
+- New tasks are sliced **ahead of demand**: the orchestrator keeps at least
+  2–3 ready-to-start issues queued per wave. Sources: the roadmap (docs
+  site), design-notes open questions, and follow-ups discovered during
+  merges. Every task becomes an issue with acceptance criteria **before** an
+  agent starts.
+- A task starts only when its dependencies are merged into `main`.
+
 ## Worktree mechanics (agent sessions)
 
 Agent sessions work in **isolated git worktrees** so parallel tasks never share
