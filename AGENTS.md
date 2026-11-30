@@ -174,9 +174,9 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   control flow, see KDoc), #19 Getting-started guide on the docs site.
   Queued: #20 `suspendo-micrometer` skeleton (blocked on the maven-publish
   wiring PR), SQLite backend, Spring starter slices, admin endpoints.
-- Infra: CI on every PR (Kotest + strict detekt + JaCoCo floor 0.40 — raise
-  towards 0.70 during M2), PR template with mandatory verification section,
-  worktree protocol for BOTH repos (library + docs), plain-text `Closes #N`
-  in PR bodies.
+- Infra: CI on every PR (Kotest + strict detekt + JaCoCo floor 0.70 —
+  raised 2026-11-30, actual 0.91), PR template with mandatory verification
+  section, worktree protocol for BOTH repos (library + docs), plain-text
+  `Closes #N` in PR bodies.
 - Entry point for a new session: milestone **M2 — operability**.
 - If this section is stale — it is your first task to fix it.
