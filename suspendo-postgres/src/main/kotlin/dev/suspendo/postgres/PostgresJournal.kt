@@ -30,6 +30,25 @@ public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_step_journal.sql"
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
+/** Name of the workflow run-header table created by [JOURNAL_DDL_RESOURCE] (issue #60). */
+internal const val WORKFLOW_TABLE_NAME: String = "suspendo_workflows"
+
+/**
+ * The workflow run-header upsert shared by every workflow-level status
+ * writer (issue #60): the header is the workflow-level verdict store, and
+ * this one statement carries every transition — `markRunning` keeps it
+ * RUNNING, [PostgresJournal.markWorkflowCompleted] finalizes a replayed run,
+ * `kill` finalizes a killed run, `retry` reopens a finalized run. The upsert
+ * is unconditional (any prior verdict is replaced) and the timestamp is
+ * written by Postgres `now()` only — the DB-clock contract.
+ */
+private val UPSERT_WORKFLOW_HEADER = """
+    INSERT INTO $WORKFLOW_TABLE_NAME (workflow_id, status, updated_at)
+    VALUES (?, ?, now())
+    ON CONFLICT (workflow_id) DO UPDATE
+    SET status = EXCLUDED.status, updated_at = now()
+""".trimIndent()
+
 /**
  * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
  * RUNNING rows count one more attempt (crash + replay), FAILED rows return to
@@ -79,14 +98,27 @@ private val FAIL_STEP = """
 
 private const val KILLED_ERROR_MESSAGE = "killed by admin"
 
+/**
+ * One PK probe against the run-header (issue #60) filters the candidate: a
+ * step row whose workflow finished (COMPLETED) or was finalized (FAILED) is
+ * never claimed, so an orphaned row a replayed body no longer calls cannot
+ * loop through claim → lease expiry → re-claim. Rows without a header —
+ * journals written before the table existed, or direct journal usage — are
+ * headerless and stay claimable (the pre-#60 semantics, unchanged).
+ */
 private val CLAIM_NEXT = """
     WITH candidate AS (
-        SELECT workflow_id, step_name
-        FROM $TABLE_NAME
-        WHERE status <> '${StepStatus.COMPLETED.name}'
-          AND NOT (status = '${StepStatus.FAILED.name}' AND retryable = false AND error_message = '$KILLED_ERROR_MESSAGE')
-          AND (lease_until IS NULL OR lease_until <= now())
-        ORDER BY lease_until ASC NULLS FIRST, updated_at ASC
+        SELECT s.workflow_id, s.step_name
+        FROM $TABLE_NAME s
+        WHERE s.status <> '${StepStatus.COMPLETED.name}'
+          AND NOT (s.status = '${StepStatus.FAILED.name}' AND s.retryable = false AND s.error_message = '$KILLED_ERROR_MESSAGE')
+          AND (s.lease_until IS NULL OR s.lease_until <= now())
+          AND NOT EXISTS (
+              SELECT 1 FROM $WORKFLOW_TABLE_NAME w
+              WHERE w.workflow_id = s.workflow_id
+                AND w.status IN ('${StepStatus.COMPLETED.name}', '${StepStatus.FAILED.name}')
+          )
+        ORDER BY s.lease_until ASC NULLS FIRST, s.updated_at ASC
         FOR UPDATE SKIP LOCKED
         LIMIT 1
     )
@@ -229,6 +261,20 @@ private val RUN_LISTING = """
  * the formatting (content is preserved), and a failure's detail lives in
  * `error_message`/`retryable` columns instead of the payload.
  *
+ * Workflow run-header (issue #60 — the minimal D10 v2 run-header pulled
+ * forward): the `suspendo_workflows` table records one workflow-level verdict
+ * per run. `markRunning` keeps it RUNNING; [markWorkflowCompleted] finalizes a
+ * replayed run whose body returned normally (the engine's verdict —
+ * `PostgresWorker` calls it on every adopted replay); `kill`/`retry`
+ * finalize/reopen it; [markWorkflowFailed] is the explicit terminal lever.
+ * [claimNext] skips rows whose header is terminal, which is what eliminates
+ * the deleted-step infinite re-claim loop. The header is a Postgres-journal
+ * protocol, deliberately not part of the shared `Journal` contract yet —
+ * `InMemoryJournal` and the testkit do not model workflow-level status (honest
+ * limitation, tracked for the full D10 v2). Runs resumed by a `TimerPoller`
+ * callback rather than adopted by a `PostgresWorker` keep their header RUNNING
+ * even when their replay finishes — only adopted replays finalize the header.
+ *
  * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
  */
 // TooManyFunctions: the class implements two interfaces — the full journal
@@ -253,7 +299,12 @@ public class PostgresJournal(
         }
     }
 
-    /** Records or re-counts the attempt now in flight and leases it; only a COMPLETED record is left untouched. */
+    /**
+     * Records or re-counts the attempt now in flight and leases it; only a
+     * COMPLETED record is left untouched. The same transaction upserts the
+     * workflow run-header (issue #60) to RUNNING — a run whose step is in
+     * flight is a run in flight.
+     */
     override suspend fun markRunning(ref: StepRef) {
         transaction(dataSource) { connection ->
             connection.prepareStatement(MARK_RUNNING).use { statement ->
@@ -263,6 +314,7 @@ public class PostgresJournal(
                 statement.setLong(4, leaseDuration.inWholeMilliseconds)
                 statement.executeUpdate()
             }
+            upsertWorkflowHeader(connection, ref.workflowId, StepStatus.RUNNING.name)
         }
     }
 
@@ -306,7 +358,16 @@ public class PostgresJournal(
         }
     }
 
-    /** Claims one due or lease-expired non-terminal step via `FOR UPDATE SKIP LOCKED` (D5). */
+    /**
+     * Claims one due or lease-expired non-terminal step via `FOR UPDATE SKIP
+     * LOCKED` (D5). A step row whose workflow run-header is terminal —
+     * COMPLETED or FAILED (issue #60) — is never claimed: the run has a
+     * workflow-level verdict, so rows its replayed body no longer calls
+     * cannot loop through claim → lease expiry → re-claim. Step rows without
+     * a header (journals written before `suspendo_workflows` existed, or
+     * direct journal usage) are headerless and stay claimable — the
+     * pre-#60 semantics, unchanged.
+     */
     public suspend fun claimNext(
         claimant: WorkerId = workerId,
         duration: Duration = leaseDuration,
@@ -320,6 +381,40 @@ public class PostgresJournal(
             }
         }
     }
+
+    /**
+     * Records the workflow-level verdict COMPLETED for [workflowId] (issue
+     * #60): [claimNext] skips every remaining non-completed step row of the
+     * run. Called by `PostgresWorker` when a replayed body returns normally —
+     * terminality is the engine's verdict (the body finishing), not a count
+     * of completed rows, so rows the body no longer calls (a step deleted
+     * upstream between deploys) stay in the journal as recorded and are never
+     * claimed again. Idempotent; an unknown workflow id creates its header.
+     */
+    public suspend fun markWorkflowCompleted(workflowId: WorkflowId): Unit =
+        markWorkflow(workflowId, StepStatus.COMPLETED.name)
+
+    /**
+     * Records the workflow-level verdict FAILED for [workflowId] (issue #60):
+     * [claimNext] skips every step row of the run from now on. This is the
+     * terminal lever for a run that must stop being adopted — an explicit
+     * host decision after bounded attempts, or the effect of admin `kill`,
+     * which applies the same verdict in its own transaction. Ordinary replay
+     * failures do **not** reach it: a failed step stays claimable by the
+     * journal's own contract ("failed is not terminal — the next attempt
+     * re-executes"), so automatic retry-by-readoption is preserved. The
+     * header stores the status only — per-step failure detail lives in the
+     * step rows; a host logs the failure's cause at its own call site.
+     * Idempotent; an unknown workflow id creates its header.
+     */
+    public suspend fun markWorkflowFailed(workflowId: WorkflowId): Unit =
+        markWorkflow(workflowId, StepStatus.FAILED.name)
+
+    /** Writes [status] as the run-header verdict for [workflowId]; one transaction ([UPSERT_WORKFLOW_HEADER]). */
+    private suspend fun markWorkflow(workflowId: WorkflowId, status: String): Unit =
+        transaction(dataSource) { connection ->
+            upsertWorkflowHeader(connection, workflowId, status)
+        }
 
     /** Extends an active, unexpired step lease still owned by [claimant]; returns `true` if renewed. */
     public suspend fun renewLease(
@@ -488,22 +583,31 @@ public class PostgresJournal(
 
     /**
      * Clears any expired lease and marks failed steps retryable so a worker
-     * can adopt [workflowId]; refuses with [AdminWriteResult.LIVE_LEASE] if a
-     * worker currently holds an unexpired lease.
+     * can adopt [workflowId]; the run-header (issue #60) is reopened to
+     * RUNNING in the same transaction — a retried run is claimable again even
+     * if a previous kill had finalized its header. Refuses with
+     * [AdminWriteResult.LIVE_LEASE] if a worker currently holds an unexpired
+     * lease.
      */
     override suspend fun retry(workflowId: WorkflowId): AdminWriteResult =
-        runAdminWrite(workflowId, RETRY_RUN)
+        runAdminWrite(workflowId, RETRY_RUN, StepStatus.RUNNING.name)
 
     /**
      * Marks non-completed steps of [workflowId] as non-retryable failures and
-     * clears any expired lease so [claimNext] never adopts the run again;
-     * refuses with [AdminWriteResult.LIVE_LEASE] if a worker currently holds
-     * an unexpired lease.
+     * clears any expired lease so [claimNext] never adopts the run again; the
+     * run-header (issue #60) is finalized to FAILED in the same transaction —
+     * the workflow-level mirror of the row-level kill. Refuses with
+     * [AdminWriteResult.LIVE_LEASE] if a worker currently holds an unexpired
+     * lease.
      */
     override suspend fun kill(workflowId: WorkflowId): AdminWriteResult =
-        runAdminWrite(workflowId, KILL_RUN)
+        runAdminWrite(workflowId, KILL_RUN, StepStatus.FAILED.name)
 
-    private suspend fun runAdminWrite(workflowId: WorkflowId, updateSql: String): AdminWriteResult =
+    private suspend fun runAdminWrite(
+        workflowId: WorkflowId,
+        updateSql: String,
+        headerStatus: String,
+    ): AdminWriteResult =
         transaction(dataSource) { connection ->
             var rowCount = 0
             var hasLiveLease = false
@@ -524,10 +628,20 @@ public class PostgresJournal(
                         statement.setString(1, workflowId.value)
                         statement.executeUpdate()
                     }
+                    upsertWorkflowHeader(connection, workflowId, headerStatus)
                     AdminWriteResult.ACCEPTED
                 }
             }
         }
+
+    /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
+    private fun upsertWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
+        connection.prepareStatement(UPSERT_WORKFLOW_HEADER).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.setString(2, status)
+            statement.executeUpdate()
+        }
+    }
 }
 
 /**

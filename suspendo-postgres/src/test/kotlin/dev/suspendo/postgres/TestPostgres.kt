@@ -4,6 +4,7 @@ import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TimerRef
+import dev.suspendo.core.WorkflowId
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
@@ -27,6 +28,12 @@ internal data class StoredRow(
 internal data class StoredTimer(
     val dueAt: OffsetDateTime?,
     val status: String,
+)
+
+/** One workflow run-header row as physically stored; assertions bypass the journal API with it. */
+internal data class StoredWorkflow(
+    val status: String,
+    val updatedAt: OffsetDateTime?,
 )
 
 /**
@@ -69,9 +76,12 @@ internal object TestPostgres {
     internal fun <T> withConnection(block: (Connection) -> T): T =
         DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use(block)
 
-    /** Clears every row from the journal table for tests that scan globally via claimNext. */
+    /** Clears every row from the journal and run-header tables for tests that scan globally via claimNext. */
     internal fun truncate(): Unit = withConnection { connection ->
-        connection.createStatement().use { it.execute("TRUNCATE TABLE $TABLE_NAME") }
+        connection.createStatement().use {
+            it.execute("TRUNCATE TABLE $TABLE_NAME")
+            it.execute("TRUNCATE TABLE $WORKFLOW_TABLE_NAME")
+        }
     }
 
     /** The journal row for [ref], read straight from the table. */
@@ -108,6 +118,22 @@ internal object TestPostgres {
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "count query returned no row" }
                 rows.getInt("row_count")
+            }
+        }
+    }
+
+    /** The run-header row for [workflowId], read straight from the table (issue #60). */
+    internal fun storedWorkflow(workflowId: WorkflowId): StoredWorkflow = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT status, updated_at FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
+        ).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "no run-header row for $workflowId" }
+                StoredWorkflow(
+                    status = rows.getString("status"),
+                    updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
+                )
             }
         }
     }

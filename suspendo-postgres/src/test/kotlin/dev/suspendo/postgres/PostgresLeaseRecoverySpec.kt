@@ -236,6 +236,63 @@ class PostgresLeaseRecoverySpec : FunSpec({
             loop.cancelAndJoin()
             TestPostgres.storedRow(ref).status shouldBe "COMPLETED"
         }
+
+        test("issue #60: deleted step leaves an orphan RUNNING row — one adoption finalizes the header, the loop is gone") {
+            val id = wfId("wf-hazard")
+            val orphan = StepRef(id, "notify")
+            val executed = mutableListOf<String>()
+
+            // v1 jar mid-flight: "charge" completed, "notify" RUNNING with an expired
+            // lease — the row a crash or a deploy leaves behind.
+            journal("worker-a").markRunning(orphan) // creates the run-header RUNNING
+            journal("worker-a").complete(StepRef(id, "charge"), StepOutcome.Completed("""{"charged": true}"""))
+            TestPostgres.shiftLease(orphan, -1)
+            TestPostgres.storedWorkflow(id).apply { status shouldBe "RUNNING"; updatedAt.shouldNotBeNull() }
+
+            // the v2 jar no longer calls "notify": the replayed body never touches the row
+            val workerB = PostgresWorker(journal("worker-b")) {
+                step("charge") { executed += "charge"; """{"charged": true}""" }
+                step("finalize") { executed += "finalize"; """{"done": true}""" }
+            }
+
+            workerB.adoptOnce().shouldNotBeNull().ref shouldBe orphan // bounded: exactly one adoption
+            workerB.adoptOnce().shouldBeNull() // header COMPLETED — the orphan is never re-claimed
+            workerB.adoptOnce().shouldBeNull()
+
+            executed shouldBe listOf("finalize") // charge skipped from the journal; notify never re-ran
+            TestPostgres.storedRow(orphan).status shouldBe "RUNNING" // the orphan row stays as recorded
+            TestPostgres.storedWorkflow(id).status shouldBe "COMPLETED" // the loop eliminator
+        }
+
+        test("issue #60: markWorkflowCompleted stops claiming the run even with a claimable row left") {
+            val j = journal("worker-a")
+            val id = wfId("wf-header-done")
+            val ref = StepRef(id, "charge")
+            j.markRunning(ref)
+            TestPostgres.shiftLease(ref, -1)
+
+            j.claimNext().shouldNotBeNull().workflowId shouldBe id // claimable while the header is RUNNING
+            j.markWorkflowCompleted(id)
+            j.claimNext().shouldBeNull() // terminal header excludes the run
+        }
+
+        test("issue #60: markWorkflowFailed excludes the run; headerless legacy rows stay claimable") {
+            val j = journal("worker-a")
+            val dead = wfId("wf-dead")
+            val legacy = wfId("wf-legacy")
+            val deadRef = StepRef(dead, "charge")
+            val legacyRef = StepRef(legacy, "charge")
+
+            j.markRunning(deadRef) // header RUNNING
+            TestPostgres.shiftLease(deadRef, -1)
+            // a row written without a run-header — a journal predating #60 (or direct usage)
+            j.fail(legacyRef, StepOutcome.Failed("written before run-headers existed", retryable = true))
+
+            j.markWorkflowFailed(dead) // a host's terminal verdict after bounded attempts
+
+            j.claimNext().shouldNotBeNull().workflowId shouldBe legacy // headerless row still claimable
+            j.claimNext().shouldBeNull() // the FAILED header excludes the dead run
+        }
     }
 })
 
