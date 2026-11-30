@@ -38,13 +38,17 @@ subprojects {
 
         plugins.withId("com.vanniktech.maven.publish") {
             configure<MavenPublishBaseExtension> {
-                // Maven Central target + GPG signing requirement. Neither
-                // engages on publishToMavenLocal, and signing only activates
-                // when the in-memory key configuration is present — SNAPSHOT
-                // builds and local verification never break when secrets are
-                // absent.
+                // Maven Central target + GPG signing requirement. Signing is
+                // attached ONLY when the in-memory key configuration is
+                // present (release workflow sets it as env vars); without
+                // it, publishToMavenLocal and other unsigned publishes never
+                // require a signatory — verified 2026-12-01: an unconditional
+                // signAllPublications() broke publishToMavenLocal for
+                // non-SNAPSHOT versions ("No configured signatory").
                 publishToMavenCentral()
-                signAllPublications()
+                if (providers.environmentVariable("ORG_GRADLE_PROJECT_signingInMemoryKey").isPresent) {
+                    signAllPublications()
+                }
 
                 pom {
                     // "Suspendo <module>": suspendo-core -> Suspendo Core,
