@@ -1,27 +1,36 @@
 package dev.suspendo.core
 
 /**
- * Entry point of the M1 engine (design notes, D2). Sketch of the DSL surface —
- * the runtime semantics live in the journal protocol, not in user code:
+ * Entry point of the M1 engine (design notes, D2).
  *
  * ```
- * suspendo.workflow("order-fulfillment") {
- *     val order  = step("fetch")  { repo.load(orderId) }
- *     val charge = step("charge", retry = Backoff.exponential()) { stripe.charge(order) }
- *     delayUntil("remind", 24.hours)
- *     step("notify") { mailer.send(order.email, "paid: ${charge.amount}") }
+ * Suspendo.workflow(WorkflowId("order-1"), journal) {
+ *     val charge = step("charge") { paymentGateway.charge(order) }
+ *     step("notify") { mailer.send(order.email, "paid: $charge") }
  * }
  * ```
  *
- * `step(name) { ... }`:
- *  1. looks up the journal — a *completed* record for `(workflowId, name)`
- *     returns the recorded payload without re-running the block;
- *  2. otherwise runs the block and journals the result. Replaying a step that
- *     was *running* at crash time re-executes the block: step bodies must be
- *     idempotent (documented loudly).
+ * Each [workflow] invocation runs the body against the given [Journal].
+ * Steps already recorded as completed for this [WorkflowId] are skipped —
+ * their recorded payloads are returned without re-running the block — so
+ * replaying the same workflow id after a crash resumes from exactly where
+ * the run stopped. See [WorkflowContext.step] for the full execution
+ * semantics and the step idempotency contract.
  *
- * Not implemented yet — this file is the M1 anchor for API discussions.
+ * `retry` and `delayUntil` from the early M1 sketch are separate issues —
+ * this object carries only the step execution semantics.
  */
 public object Suspendo {
     public const val VERSION: String = "0.0.1-SNAPSHOT"
+
+    /**
+     * Runs one workflow invocation: creates a fresh [WorkflowContext] (fresh
+     * per-invocation step-name registry) and executes [block]. Never blocks —
+     * everything is `suspend` on top of the [Journal] protocol (D1).
+     */
+    public suspend fun <T> workflow(
+        workflowId: WorkflowId,
+        journal: Journal,
+        block: suspend WorkflowContext.() -> T,
+    ): T = WorkflowContext(workflowId, journal).block()
 }
