@@ -97,7 +97,8 @@ class PostgresJournalAdminWriteOpsSpec : FunSpec({
         killedRow.leasedBy.shouldBeNull()
         killedRow.leaseUntil.shouldBeNull()
 
-        // Workers never adopt a killed run.
+        // Workers never adopt a killed run — the run-header is finalized too (issue #60).
+        TestPostgres.storedWorkflow(wf).status shouldBe StepStatus.FAILED.name
         journal("worker-b").claimNext().shouldBeNull()
     }
 
@@ -110,6 +111,22 @@ class PostgresJournalAdminWriteOpsSpec : FunSpec({
         j.kill(wf) shouldBe AdminWriteResult.LIVE_LEASE
         TestPostgres.storedRow(ref).status shouldBe StepStatus.RUNNING.name
         j.kill(WorkflowId("wf-missing")) shouldBe AdminWriteResult.NOT_FOUND
+    }
+
+    test("kill finalizes the run-header FAILED and retry reopens it RUNNING (issue #60)") {
+        val j = journal("worker-a")
+        val wf = WorkflowId("wf-kill-header")
+        val ref = StepRef(wf, "charge")
+        j.markRunning(ref)
+        TestPostgres.shiftLease(ref, offsetSeconds = -10)
+
+        j.kill(wf) shouldBe AdminWriteResult.ACCEPTED
+        TestPostgres.storedWorkflow(wf).status shouldBe StepStatus.FAILED.name
+        journal("worker-b").claimNext().shouldBeNull() // the FAILED header excludes the run
+
+        j.retry(wf) shouldBe AdminWriteResult.ACCEPTED
+        TestPostgres.storedWorkflow(wf).status shouldBe StepStatus.RUNNING.name
+        journal("worker-b").claimNext().shouldNotBeNull().workflowId shouldBe wf // adoptable again
     }
     }
 })

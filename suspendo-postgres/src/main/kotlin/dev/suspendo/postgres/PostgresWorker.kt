@@ -17,6 +17,16 @@ import kotlin.time.Duration
  *
  * Lease expiry is judged strictly by Postgres `now()`. [awaitInterval] is
  * injectable so tests can drive poll and heartbeat ticks with zero real sleeps.
+ *
+ * Workflow terminality (issue #60): a replay whose body returns normally
+ * finalizes the run-header via [PostgresJournal.markWorkflowCompleted] — the
+ * engine's verdict, not a count of completed rows — so [PostgresJournal.claimNext]
+ * stops claiming rows the replayed body no longer calls (a step deleted
+ * upstream between deploys), eliminating the infinite re-claim loop. Ordinary
+ * replay failures are not workflow-level verdicts: failed step rows stay
+ * claimable (retry-by-readoption, the D5 contract); a run only stops being
+ * adopted when its header is finalized — admin `kill`, or an explicit host
+ * call to [PostgresJournal.markWorkflowFailed].
  */
 public class PostgresWorker(
     private val journal: PostgresJournal,
@@ -64,6 +74,11 @@ public class PostgresWorker(
         }
         try {
             Suspendo.workflow(workflowId, executionJournal, block = workflow)
+            // A normal return is the workflow-level verdict COMPLETED (issue
+            // #60): claimNext stops claiming this run's remaining rows, so a
+            // journaled step the body no longer calls is orphaned once, never
+            // re-claimed forever.
+            executionJournal.markWorkflowCompleted(workflowId)
         } finally {
             heartbeat.cancel()
         }
