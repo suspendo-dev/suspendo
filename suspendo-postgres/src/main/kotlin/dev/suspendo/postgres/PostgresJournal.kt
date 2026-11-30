@@ -55,10 +55,10 @@ private val COMPLETE_STEP = """
  * no result.
  */
 private val FAIL_STEP = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, updated_at, leased_by, lease_until)
-    VALUES (?, ?, '${StepStatus.FAILED.name}', ?, ?, now(), NULL, NULL)
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, attempt, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.FAILED.name}', ?, ?, ?, now(), NULL, NULL)
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?,
+    SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?, attempt = ?,
         updated_at = now(), leased_by = NULL, lease_until = NULL
 """.trimIndent()
 
@@ -177,8 +177,10 @@ public class PostgresJournal(
                 statement.setString(2, ref.name)
                 statement.setString(3, outcome.message)
                 statement.setBoolean(4, outcome.retryable)
-                statement.setString(5, outcome.message)
-                statement.setBoolean(6, outcome.retryable)
+                statement.setInt(5, outcome.attempt)
+                statement.setString(6, outcome.message)
+                statement.setBoolean(7, outcome.retryable)
+                statement.setInt(8, outcome.attempt)
                 statement.executeUpdate()
             }
         }

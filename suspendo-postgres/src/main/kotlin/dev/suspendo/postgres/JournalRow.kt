@@ -12,7 +12,7 @@ import java.time.OffsetDateTime
 internal const val TABLE_NAME: String = "suspendo_step_journal"
 
 private val SELECT_OUTCOME = """
-    SELECT status, payload, error_message, retryable
+    SELECT status, payload, error_message, retryable, attempt
     FROM $TABLE_NAME
     WHERE workflow_id = ? AND step_name = ?
 """.trimIndent()
@@ -26,6 +26,7 @@ internal data class JournalRow(
     val payload: String?,
     val errorMessage: String?,
     val retryable: Boolean?,
+    val attempt: Int = 1,
 ) {
     /**
      * Maps the stored row to the core protocol outcome. A RUNNING row has no
@@ -34,7 +35,7 @@ internal data class JournalRow(
      */
     internal fun toOutcome(): StepOutcome? = when (status) {
         StepStatus.COMPLETED.name -> StepOutcome.Completed(payload)
-        StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true)
+        StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true, attempt)
         StepStatus.RUNNING.name -> null
         else -> error("corrupt journal row: unknown status '$status'")
     }
@@ -55,6 +56,7 @@ internal fun ResultSet.toJournalRow(): JournalRow = JournalRow(
     payload = getString("payload"),
     errorMessage = getString("error_message"),
     retryable = getObject("retryable") as Boolean?,
+    attempt = getInt("attempt"),
 )
 
 internal fun ResultSet.toClaimedRun(): ClaimedRun = ClaimedRun(

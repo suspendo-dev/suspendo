@@ -67,7 +67,15 @@ public abstract class JournalContractSpec(
         test("a failed step is journaled with retryability") {
             val ref = newRef("notify")
             journal.fail(ref, StepOutcome.Failed("smtp down", retryable = true))
-            journal.lookup(ref) shouldBe StepOutcome.Failed("smtp down", retryable = true)
+            journal.lookup(ref) shouldBe StepOutcome.Failed("smtp down", retryable = true, attempt = 1)
+        }
+
+        test("repeated failed attempts record the latest attempt count and retryability") {
+            val ref = newRef("retry-notify")
+            journal.fail(ref, StepOutcome.Failed("timeout 1", retryable = true, attempt = 1))
+            journal.lookup(ref) shouldBe StepOutcome.Failed("timeout 1", retryable = true, attempt = 1)
+            journal.fail(ref, StepOutcome.Failed("timeout 2", retryable = false, attempt = 2))
+            journal.lookup(ref) shouldBe StepOutcome.Failed("timeout 2", retryable = false, attempt = 2)
         }
 
         test("a non-retryable failure keeps its retryability flag") {

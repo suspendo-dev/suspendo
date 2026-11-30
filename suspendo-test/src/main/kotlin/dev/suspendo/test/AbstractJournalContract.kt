@@ -50,7 +50,15 @@ public abstract class AbstractJournalContract(
     test("a failed step is journaled with retryability") {
         val failRef = StepRef(WorkflowId("wf-1"), "notify")
         journal.fail(failRef, StepOutcome.Failed("smtp down", retryable = true))
-        journal.lookup(failRef) shouldBe StepOutcome.Failed("smtp down", retryable = true)
+        journal.lookup(failRef) shouldBe StepOutcome.Failed("smtp down", retryable = true, attempt = 1)
+    }
+
+    test("repeated failed attempts record the latest attempt count and retryability") {
+        val retryRef = StepRef(WorkflowId("wf-1"), "retry-notify")
+        journal.fail(retryRef, StepOutcome.Failed("timeout 1", retryable = true, attempt = 1))
+        journal.lookup(retryRef) shouldBe StepOutcome.Failed("timeout 1", retryable = true, attempt = 1)
+        journal.fail(retryRef, StepOutcome.Failed("timeout 2", retryable = false, attempt = 2))
+        journal.lookup(retryRef) shouldBe StepOutcome.Failed("timeout 2", retryable = false, attempt = 2)
     }
 
     test("a completed re-attempt supersedes a failed record — failed is not terminal") {
