@@ -1,5 +1,7 @@
 package dev.suspendo.core
 
+import java.time.Instant
+
 /** Identifies one logical workflow run across crashes and restarts. */
 @JvmInline
 public value class WorkflowId(public val value: String) {
@@ -24,12 +26,83 @@ public sealed interface StepOutcome {
     public data class Failed(public val message: String?, public val retryable: Boolean) : StepOutcome
 }
 
+/** Identifies one durable sleep inside a workflow run; timers are unique by name. */
+public data class TimerRef(public val workflowId: WorkflowId, public val name: String)
+
+public enum class TimerStatus {
+    /** Scheduled; the poller delivers it once [TimerRecord.dueAt] has passed. */
+    SCHEDULED,
+
+    /** Consumed by its workflow run; the poller will never deliver it again. */
+    FIRED,
+}
+
+/**
+ * Journal-recorded durable sleep (design notes, D4). The record is the sleep:
+ * appending it ends the run invocation, and the run resumes once the deadline
+ * has passed — nothing is parked and no coroutine sleeps.
+ */
+public data class TimerRecord(
+    public val ref: TimerRef,
+    public val dueAt: Instant,
+    public val status: TimerStatus,
+)
+
+/**
+ * Timer half of the journal protocol (design notes, D4) — the durable-sleep
+ * record model. Carried by [Journal] (every journal backend implements the
+ * full protocol), with the timer operations kept in their own interface: the
+ * step protocol (D3) and the timer protocol (D4) stay separately readable.
+ *
+ * The default implementations throw [UnsupportedOperationException] and
+ * carry **no behavior**: a storage backend overrides all four operations —
+ * the shared journal contract (`AbstractJournalContract` in suspendo-test)
+ * pins their canonical cases — and until then durable sleep fails fast at
+ * the call site instead of silently misbehaving.
+ */
+public interface TimerJournal {
+    /** Returns the timer recorded for [ref], or `null` if none was scheduled. */
+    public suspend fun lookupTimer(ref: TimerRef): TimerRecord? =
+        throw UnsupportedOperationException("this journal backend does not implement timers: lookupTimer")
+
+    /**
+     * Stores [record] as given, replacing any prior record at the same
+     * [TimerRef] (the engine only schedules a timer it observed absent, so
+     * replays never overwrite a record they did not schedule).
+     */
+    public suspend fun scheduleTimer(record: TimerRecord) {
+        throw UnsupportedOperationException("this journal backend does not implement timers: scheduleTimer")
+    }
+
+    /**
+     * Returns every `SCHEDULED` timer whose [TimerRecord.dueAt] is not after
+     * [now], ordered by due time, then workflow id and name — the delivery
+     * order of a scan is deterministic. The scan **never mutates**: a due
+     * record stays `SCHEDULED` until its resumed run consumes it via
+     * [markTimerFired], so delivery is at-least-once (a repeated scan
+     * re-delivers a timer the resumed run has not consumed yet).
+     */
+    public suspend fun pollDueTimers(now: Instant): List<TimerRecord> =
+        throw UnsupportedOperationException("this journal backend does not implement timers: pollDueTimers")
+
+    /**
+     * Marks the timer at [ref] as [TimerStatus.FIRED] — consumed, never
+     * polled again. Idempotent; an unknown [TimerRef] is a no-op.
+     */
+    public suspend fun markTimerFired(ref: TimerRef) {
+        throw UnsupportedOperationException("this journal backend does not implement timers: markTimerFired")
+    }
+}
+
 /**
  * Append-only step journal (design notes, D3). "A step completes exactly once"
  * is guaranteed by the backend via a transactional insert unique on [StepRef];
  * a duplicate [complete] must never overwrite an existing [StepOutcome.Completed].
+ *
+ * Extends [TimerJournal] (D4): a `Journal` is the full protocol — steps and
+ * durable sleeps.
  */
-public interface Journal {
+public interface Journal : TimerJournal {
     /** Returns the recorded outcome of the step, if it already completed or failed. */
     public suspend fun lookup(ref: StepRef): StepOutcome?
 

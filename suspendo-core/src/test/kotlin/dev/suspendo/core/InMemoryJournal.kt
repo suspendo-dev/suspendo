@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -9,10 +10,16 @@ import java.util.concurrent.ConcurrentHashMap
  * (absent or a non-terminal [StepOutcome.Failed]) is superseded by the next
  * attempt landing, so a step that failed and later succeeded on replay stays
  * completed.
+ *
+ * The timer operations (design notes D4) follow [Journal]'s documented
+ * contract: `pollDueTimers` delivers `SCHEDULED` timers at or after their
+ * deadline without mutating them, and `markTimerFired` consumes a timer.
  */
 public class InMemoryJournal : Journal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
+
+    private val timers = ConcurrentHashMap<TimerRef, TimerRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -31,5 +38,20 @@ public class InMemoryJournal : Journal {
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         entries[ref] = outcome
+    }
+
+    override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
+
+    override suspend fun scheduleTimer(record: TimerRecord) {
+        timers[record.ref] = record
+    }
+
+    override suspend fun pollDueTimers(now: Instant): List<TimerRecord> =
+        timers.values
+            .filter { it.status == TimerStatus.SCHEDULED && !now.isBefore(it.dueAt) }
+            .sortedWith(compareBy({ it.dueAt }, { it.ref.workflowId.value }, { it.ref.name }))
+
+    override suspend fun markTimerFired(ref: TimerRef) {
+        timers.compute(ref) { _, existing -> existing?.copy(status = TimerStatus.FIRED) }
     }
 }

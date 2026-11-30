@@ -3,6 +3,10 @@ package dev.suspendo.test
 import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.TimerRecord
+import dev.suspendo.core.TimerRef
+import dev.suspendo.core.TimerStatus
+import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
 /**
@@ -14,10 +18,16 @@ import java.util.concurrent.ConcurrentHashMap
  * Deliberately self-contained: the `dev.suspendo.core.InMemoryJournal` lives
  * in suspendo-core's *test* sourceset and is not published, so the testkit
  * carries its own copy until core promotes a shared one.
+ *
+ * The timer operations (design notes D4) follow [Journal]'s documented
+ * contract: `pollDueTimers` delivers `SCHEDULED` timers at or after their
+ * deadline without mutating them, and `markTimerFired` consumes a timer.
  */
 public class InMemoryJournal : Journal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
+
+    private val timers = ConcurrentHashMap<TimerRef, TimerRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -39,5 +49,20 @@ public class InMemoryJournal : Journal {
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         entries[ref] = outcome
+    }
+
+    override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
+
+    override suspend fun scheduleTimer(record: TimerRecord) {
+        timers[record.ref] = record
+    }
+
+    override suspend fun pollDueTimers(now: Instant): List<TimerRecord> =
+        timers.values
+            .filter { it.status == TimerStatus.SCHEDULED && !now.isBefore(it.dueAt) }
+            .sortedWith(compareBy({ it.dueAt }, { it.ref.workflowId.value }, { it.ref.name }))
+
+    override suspend fun markTimerFired(ref: TimerRef) {
+        timers.compute(ref) { _, existing -> existing?.copy(status = TimerStatus.FIRED) }
     }
 }
