@@ -35,9 +35,8 @@ tasks.withType<Test>().configureEach {
     finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
 }
 
-// CI coverage gate. Raised to 0.70 on 2026-11-30 (M2 start) as committed in
-// AGENTS.md — actual line coverage at raise time: 0.91 (core). Never lower
-// to make a PR pass.
+// CI coverage gate. Raised to 0.80 (M3, issue #56) — actual line coverage
+// at raise time: 0.91 (core). Never lower to make a PR pass.
 // NOTE: Kover 0.9 was evaluated first; its aggregation DSL is not ready for
 // this stack (Kotlin 2.4 + Gradle 9) — revisit when its docs stabilize.
 tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
@@ -45,7 +44,7 @@ tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
         rule {
             limit {
                 counter = "LINE"
-                minimum = "0.70".toBigDecimal()
+                minimum = "0.80".toBigDecimal()
             }
         }
     }
