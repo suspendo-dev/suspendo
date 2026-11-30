@@ -18,6 +18,8 @@ internal data class StoredRow(
     val errorMessage: String?,
     val retryable: Boolean?,
     val updatedAt: OffsetDateTime?,
+    val leasedBy: String?,
+    val leaseUntil: OffsetDateTime?,
 )
 
 /**
@@ -60,10 +62,15 @@ internal object TestPostgres {
     internal fun <T> withConnection(block: (Connection) -> T): T =
         DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use(block)
 
+    /** Clears every row from the journal table for tests that scan globally via claimNext. */
+    internal fun truncate(): Unit = withConnection { connection ->
+        connection.createStatement().use { it.execute("TRUNCATE TABLE $TABLE_NAME") }
+    }
+
     /** The journal row for [ref], read straight from the table. */
     internal fun storedRow(ref: StepRef): StoredRow = withConnection { connection ->
         connection.prepareStatement(
-            "SELECT status, attempt, payload, error_message, retryable, updated_at " +
+            "SELECT status, attempt, payload, error_message, retryable, updated_at, leased_by, lease_until " +
                 "FROM $TABLE_NAME WHERE workflow_id = ? AND step_name = ?",
         ).use { statement ->
             statement.setString(1, ref.workflowId.value)
@@ -77,6 +84,8 @@ internal object TestPostgres {
                     errorMessage = rows.getString("error_message"),
                     retryable = rows.getObject("retryable") as Boolean?,
                     updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
+                    leasedBy = rows.getString("leased_by"),
+                    leaseUntil = rows.getObject("lease_until", OffsetDateTime::class.java),
                 )
             }
         }
@@ -107,6 +116,37 @@ internal object TestPostgres {
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "no journal row for $ref" }
                 rows.getDouble("age")
+            }
+        }
+    }
+
+    /**
+     * Moves [ref]'s `lease_until` to `now() + offsetSeconds` inside Postgres so
+     * tests simulate expiry (negative offset) or near-expiry without sleeping.
+     */
+    internal fun shiftLease(ref: StepRef, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $TABLE_NAME SET lease_until = now() + (? * interval '1 second') " +
+                "WHERE workflow_id = ? AND step_name = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setString(2, ref.workflowId.value)
+            statement.setString(3, ref.name)
+            check(statement.executeUpdate() == 1) { "expected one row for $ref when shifting lease" }
+        }
+    }
+
+    /** Seconds remaining until `lease_until` in Postgres DB time, or `null` when unleased. */
+    internal fun leaseRemainingSeconds(ref: StepRef): Double? = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT extract(epoch FROM (lease_until - now())) AS remaining " +
+                "FROM $TABLE_NAME WHERE workflow_id = ? AND step_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "no journal row for $ref" }
+                (rows.getObject("remaining") as Number?)?.toDouble()
             }
         }
     }

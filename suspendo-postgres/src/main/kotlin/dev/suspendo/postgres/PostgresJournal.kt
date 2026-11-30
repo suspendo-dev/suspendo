@@ -4,21 +4,16 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
-import java.sql.ResultSet
 import java.sql.SQLException
 import javax.sql.DataSource
+import kotlin.time.Duration
 
 /** Classpath location of the DDL creating the journal table; apply it before use. */
 public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_step_journal.sql"
-
-private val SELECT_OUTCOME = """
-    SELECT status, payload, error_message, retryable
-    FROM $TABLE_NAME
-    WHERE workflow_id = ? AND step_name = ?
-""".trimIndent()
 
 /**
  * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
@@ -28,11 +23,12 @@ private val SELECT_OUTCOME = """
  * recorded result of a completed step is terminal.
  */
 private val MARK_RUNNING = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, updated_at)
-    VALUES (?, ?, '${StepStatus.RUNNING.name}', now())
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.RUNNING.name}', now(), ?, now() + (? * interval '1 millisecond'))
     ON CONFLICT (workflow_id, step_name) DO UPDATE
     SET status = '${StepStatus.RUNNING.name}', payload = NULL, error_message = NULL, retryable = NULL,
-        attempt = $TABLE_NAME.attempt + 1, updated_at = now()
+        attempt = $TABLE_NAME.attempt + 1, updated_at = now(),
+        leased_by = EXCLUDED.leased_by, lease_until = EXCLUDED.lease_until
     WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
@@ -45,10 +41,11 @@ private val MARK_RUNNING = """
  * by the WHERE, and both workers read back the winner's payload.
  */
 private val COMPLETE_STEP = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at)
-    VALUES (?, ?, '${StepStatus.COMPLETED.name}', CAST(? AS jsonb), now())
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.COMPLETED.name}', CAST(? AS jsonb), now(), NULL, NULL)
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), error_message = NULL, retryable = NULL, updated_at = now()
+    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), error_message = NULL,
+        retryable = NULL, updated_at = now(), leased_by = NULL, lease_until = NULL
     WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
@@ -58,10 +55,41 @@ private val COMPLETE_STEP = """
  * no result.
  */
 private val FAIL_STEP = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, updated_at)
-    VALUES (?, ?, '${StepStatus.FAILED.name}', ?, ?, now())
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.FAILED.name}', ?, ?, now(), NULL, NULL)
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?, updated_at = now()
+    SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?,
+        updated_at = now(), leased_by = NULL, lease_until = NULL
+""".trimIndent()
+
+private val CLAIM_NEXT = """
+    WITH candidate AS (
+        SELECT workflow_id, step_name
+        FROM $TABLE_NAME
+        WHERE status <> '${StepStatus.COMPLETED.name}' AND (lease_until IS NULL OR lease_until <= now())
+        ORDER BY lease_until ASC NULLS FIRST, updated_at ASC
+        FOR UPDATE SKIP LOCKED
+        LIMIT 1
+    )
+    UPDATE $TABLE_NAME j
+    SET leased_by = ?, lease_until = now() + (? * interval '1 millisecond'), updated_at = now()
+    FROM candidate
+    WHERE j.workflow_id = candidate.workflow_id AND j.step_name = candidate.step_name
+    RETURNING j.workflow_id, j.step_name, j.attempt, j.leased_by, j.lease_until
+""".trimIndent()
+
+private val RENEW_STEP_LEASE = """
+    UPDATE $TABLE_NAME
+    SET lease_until = now() + (? * interval '1 millisecond'), updated_at = now()
+    WHERE workflow_id = ? AND step_name = ? AND leased_by = ?
+      AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > now()
+""".trimIndent()
+
+private val RENEW_WORKFLOW_LEASE = """
+    UPDATE $TABLE_NAME
+    SET lease_until = now() + (? * interval '1 millisecond'), updated_at = now()
+    WHERE workflow_id = ? AND leased_by = ?
+      AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > now()
 """.trimIndent()
 
 /**
@@ -79,8 +107,8 @@ private val FAIL_STEP = """
  * the ON CONFLICT guard, which re-check the committed row.
  *
  * Clock contract (D4/D5): the journal never reads or stores application time.
- * Every `updated_at` is written by Postgres via `now()`, so later lease and
- * timer queries can compare timestamps against database time only.
+ * Every `updated_at` and `lease_until` is written by Postgres via `now()`, so
+ * lease and timer queries compare timestamps against database time only.
  *
  * Payloads are stored as `jsonb`: they must be valid JSON, Postgres normalizes
  * the formatting (content is preserved), and a failure's detail lives in
@@ -88,7 +116,15 @@ private val FAIL_STEP = """
  *
  * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
  */
-public class PostgresJournal(private val dataSource: DataSource) : Journal {
+public class PostgresJournal(
+    internal val dataSource: DataSource,
+    public val workerId: WorkerId = WorkerId.random(),
+    public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
+) : Journal {
+
+    init {
+        require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
+    }
 
     /** Returns the recorded outcome; `null` while the step is RUNNING or unknown. */
     override suspend fun lookup(ref: StepRef): StepOutcome? = withContext(Dispatchers.IO) {
@@ -97,12 +133,14 @@ public class PostgresJournal(private val dataSource: DataSource) : Journal {
         }
     }
 
-    /** Records or re-counts the attempt now in flight; only a COMPLETED record is left untouched. */
+    /** Records or re-counts the attempt now in flight and leases it; only a COMPLETED record is left untouched. */
     override suspend fun markRunning(ref: StepRef) {
         transaction(dataSource) { connection ->
             connection.prepareStatement(MARK_RUNNING).use { statement ->
                 statement.setString(1, ref.workflowId.value)
                 statement.setString(2, ref.name)
+                statement.setString(3, workerId.value)
+                statement.setLong(4, leaseDuration.inWholeMilliseconds)
                 statement.executeUpdate()
             }
         }
@@ -131,7 +169,7 @@ public class PostgresJournal(private val dataSource: DataSource) : Journal {
         checkNotNull(recorded) { "journal row for $ref disappeared after completion" }
     }
 
-    /** Journals the failure unconditionally; a failed row keeps no result payload. */
+    /** Journals the failure unconditionally; a failed row keeps no result payload or lease. */
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         transaction(dataSource) { connection ->
             connection.prepareStatement(FAIL_STEP).use { statement ->
@@ -142,6 +180,56 @@ public class PostgresJournal(private val dataSource: DataSource) : Journal {
                 statement.setString(5, outcome.message)
                 statement.setBoolean(6, outcome.retryable)
                 statement.executeUpdate()
+            }
+        }
+    }
+
+    /** Claims one due or lease-expired non-terminal step via `FOR UPDATE SKIP LOCKED` (D5). */
+    public suspend fun claimNext(
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): ClaimedRun? {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return transaction(dataSource) { connection ->
+            connection.prepareStatement(CLAIM_NEXT).use { statement ->
+                statement.setString(1, claimant.value)
+                statement.setLong(2, duration.inWholeMilliseconds)
+                statement.executeQuery().use { rows -> if (rows.next()) rows.toClaimedRun() else null }
+            }
+        }
+    }
+
+    /** Extends an active, unexpired step lease still owned by [claimant]; returns `true` if renewed. */
+    public suspend fun renewLease(
+        ref: StepRef,
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): Boolean {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return transaction(dataSource) { connection ->
+            connection.prepareStatement(RENEW_STEP_LEASE).use { statement ->
+                statement.setLong(1, duration.inWholeMilliseconds)
+                statement.setString(2, ref.workflowId.value)
+                statement.setString(3, ref.name)
+                statement.setString(4, claimant.value)
+                statement.executeUpdate() > 0
+            }
+        }
+    }
+
+    /** Extends any active non-terminal step lease for [workflowId] still owned by [claimant]. */
+    public suspend fun renewWorkflowLease(
+        workflowId: WorkflowId,
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): Boolean {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return transaction(dataSource) { connection ->
+            connection.prepareStatement(RENEW_WORKFLOW_LEASE).use { statement ->
+                statement.setLong(1, duration.inWholeMilliseconds)
+                statement.setString(2, workflowId.value)
+                statement.setString(3, claimant.value)
+                statement.executeUpdate() > 0
             }
         }
     }
@@ -174,20 +262,3 @@ private fun rollbackAndRethrow(connection: Connection, failure: SQLException): N
     }
     throw failure
 }
-
-/** Reads the journal row for [ref], or `null` when no row is recorded. */
-private fun readOutcome(connection: Connection, ref: StepRef): JournalRow? =
-    connection.prepareStatement(SELECT_OUTCOME).use { statement ->
-        statement.setString(1, ref.workflowId.value)
-        statement.setString(2, ref.name)
-        statement.executeQuery().use { rows ->
-            if (rows.next()) rows.toJournalRow() else null
-        }
-    }
-
-private fun ResultSet.toJournalRow(): JournalRow = JournalRow(
-    status = getString("status"),
-    payload = getString("payload"),
-    errorMessage = getString("error_message"),
-    retryable = getObject("retryable") as Boolean?,
-)

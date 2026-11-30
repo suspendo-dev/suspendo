@@ -18,15 +18,24 @@ nullable), while a `FAILED` outcome stores its detail in `error_message`
 not fit the payload column.
 
 Clock contract: the journal never touches the application clock — every
-`updated_at` is written by Postgres via `now()`. Later lease and timer
-queries (design notes D4/D5) can therefore compare database time only.
+`updated_at` and `lease_until` is written by Postgres via `now()`. Lease
+expiry and adoption (design notes D5) therefore compare database time only.
+
+Lease columns (D5, extended in place in V1 pre-release): `leased_by` (text,
+nullable) and `lease_until` (timestamptz, nullable) plus a partial index
+`suspendo_step_journal_due` over non-COMPLETED rows.
 
 ## Wiring
 
-Pass any pooled `javax.sql.DataSource`:
+Pass any pooled `javax.sql.DataSource` (optionally with a `WorkerId` and
+`leaseDuration`):
 
 ```kotlin
-val journal = PostgresJournal(dataSource)
+val journal = PostgresJournal(dataSource, workerId = WorkerId("worker-1"))
+val worker = PostgresWorker(journal) {
+    val charge = step("charge") { /* idempotent work */ }
+    step("notify") { /* idempotent work */ }
+}
 ```
 
 The module ships the JDBC driver (`org.postgresql:postgresql`) but no
@@ -56,11 +65,19 @@ database transaction at the default READ COMMITTED level.
   formatting, content is preserved, and round-trips are byte-stable when the
   payload is written in jsonb-canonical form.
 
+- `claimNext` / `renewLease` / `renewWorkflowLease` and `PostgresWorker`:
+  workers claim due or lease-expired non-COMPLETED rows with `FOR UPDATE SKIP
+  LOCKED` (expiry judged by Postgres `now()`), replay the workflow via
+  `Suspendo.workflow` (skipping COMPLETED steps, re-executing RUNNING/FAILED
+  steps), and renew the lease on a bounded heartbeat while in flight.
+
 ## Tests
 
-- Unit tests (`JournalRowMappingSpec`) run everywhere, no database needed.
+- Unit tests (`JournalRowMappingSpec`, `LeasePolicySpec`) run everywhere, no
+  database needed.
 - Integration tests (`PostgresJournalProtocolSpec`,
-  `PostgresJournalRowSemanticsSpec`, `PostgresJournalConcurrencySpec`) start a
-  real Postgres 18 via Testcontainers and therefore **require a running
-  Docker daemon**. Without Docker they register no tests and the build stays
-  green; CI (ubuntu runners with Docker) always executes them.
+  `PostgresJournalRowSemanticsSpec`, `PostgresJournalConcurrencySpec`,
+  `PostgresLeaseRecoverySpec`) start a real Postgres 18 via Testcontainers and
+  therefore **require a running Docker daemon**. Without Docker they register
+  no tests and the build stays green; CI (ubuntu runners with Docker) always
+  executes them.
