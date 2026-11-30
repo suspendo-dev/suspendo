@@ -10,5 +10,21 @@ detekt {
 
 dependencies {
     api(project(":suspendo-core"))
-    // M1: journal implementation on Postgres (design notes, D3) — pending
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+    // Embedded-first: ship the JDBC driver so adding this module is enough to
+    // talk to Postgres. Pooling stays a host-app concern — the journal takes a
+    // javax.sql.DataSource and owns no pool (see the module README).
+    api("org.postgresql:postgresql:42.7.15")
+
+    testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
+    testImplementation("io.kotest:kotest-assertions-core:6.2.7")
+    // Integration tests build a real pooled DataSource against Testcontainers
+    // Postgres; requires a local Docker daemon (see module README).
+    testImplementation("com.zaxxer:HikariCP:7.1.0")
+    testImplementation("org.testcontainers:testcontainers:1.21.4")
+    testImplementation("org.testcontainers:postgresql:1.21.4")
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
 }
