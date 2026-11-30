@@ -130,7 +130,7 @@ public class StepRetriesExhaustedException(
     public val stepName: String,
     public val attempts: Int,
     public val causes: List<Throwable>,
-) : RuntimeException(
+) : SuspendoException(
     "Step '$stepName' in workflow '$workflowId' failed after $attempts attempts: " +
         (causes.last().message ?: causes.last()::class.simpleName),
     causes.last(),

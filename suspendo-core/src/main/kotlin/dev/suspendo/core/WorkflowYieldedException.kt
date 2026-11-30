@@ -11,6 +11,13 @@ package dev.suspendo.core
  * catch it, log it, move on — the scheduled timer record in the [Journal] is
  * what wakes the run. Not an error: a yielded run is the expected outcome of
  * a workflow that slept.
+ *
+ * Intentionally does **not** extend [SuspendoException]: yielding for a
+ * durable sleep is internal control flow (analogous to
+ * `kotlinx.coroutines.CancellationException`), not a library failure. Keeping
+ * it outside the [SuspendoException] hierarchy ensures that user error
+ * handlers catching [SuspendoException] never accidentally swallow a healthy
+ * durable sleep.
  */
 public class WorkflowYieldedException(
     public val workflowId: WorkflowId,
