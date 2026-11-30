@@ -17,20 +17,35 @@ package dev.suspendo.core
  * the run stopped. See [WorkflowContext.step] for the full execution
  * semantics and the step idempotency contract.
  *
- * `retry` and `delayUntil` from the early M1 sketch are separate issues —
- * this object carries only the step execution semantics.
+ * A body that calls [WorkflowContext.delayUntil] while its timer is pending
+ * ends the invocation with a [WorkflowYieldedException] — the caller at the
+ * invocation boundary (worker loop, test) lets the run go and leaves the
+ * wake-up to the [TimerPoller].
+ *
+ * `retry` (issue #3) remains separate — this object carries the step and
+ * durable-sleep execution semantics.
  */
 public object Suspendo {
     public const val VERSION: String = "0.0.1-SNAPSHOT"
 
     /**
      * Runs one workflow invocation: creates a fresh [WorkflowContext] (fresh
-     * per-invocation step-name registry) and executes [block]. Never blocks —
+     * per-invocation name registries) and executes [block]. Never blocks —
      * everything is `suspend` on top of the [Journal] protocol (D1).
+     *
+     * The [clock] is the engine's time source — durable sleeps
+     * ([WorkflowContext.delayUntil]) read it. Production wiring passes
+     * [Clock.system] (the default); tests pass a virtual clock such as the
+     * suspendo-test `VirtualClock`.
      */
+    // LongParameterList: the fourth parameter is the injectable clock —
+    // virtual-time tests require it, and it defaults to Clock.system so
+    // existing call sites are unchanged.
+    @Suppress("LongParameterList")
     public suspend fun <T> workflow(
         workflowId: WorkflowId,
         journal: Journal,
+        clock: Clock = Clock.system,
         block: suspend WorkflowContext.() -> T,
-    ): T = WorkflowContext(workflowId, journal).block()
+    ): T = WorkflowContext(workflowId, journal, clock).block()
 }
