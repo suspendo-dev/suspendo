@@ -1,7 +1,9 @@
 # AGENTS.md — working conventions for Suspendo
 
 This file is the operating manual for anyone (human or agent) working on this
-repository. Read it before your first change.
+repository. Read it before your first change. The project targets
+**LLM-written code**: precise issues, small PRs, mechanical verification —
+read [CONTRIBUTING-style rules](#contribution-protocol) and follow them exactly.
 
 ## What this project is
 
@@ -10,17 +12,18 @@ Kotlin. Long-running work is split into `suspend` steps; every completed step
 is journaled; after a crash the workflow resumes from exactly where it
 stopped — completed steps are skipped, not re-run.
 
-Positioning: **coroutine-native, embedded (Postgres), Ktor-first**. The
-one-line pitch: *suspend a step, survive a crash.*
+Positioning: **coroutine-native, embedded (Postgres), Ktor-first**.
+One-line pitch: *suspend a step, survive a crash.*
 
 ## Where things live
 
 | Artifact | Location |
 |---|---|
 | Code (this repo) | Gradle multi-module: `suspendo-core`, `suspendo-postgres`, `suspendo-ktor`, `suspendo-test` |
+| Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, milestone **M1 — minimal durable core** |
+| Task slicing | GitHub issues in this repo, milestone **M1 — minimal durable core**, umbrella [#10](https://github.com/suspendo-dev/suspendo/issues/10) |
 
 Design decisions are numbered (D1–D6) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
@@ -29,13 +32,17 @@ stale design docs are treated as a bug.
 ## Build & verify
 
 ```bash
-./gradlew build              # compile + Kotest tests + detekt (strict)
-./gradlew :suspendo-core:test  # one module's tests only
+./gradlew build                     # compile + Kotest tests + detekt (strict)
+./gradlew build koverVerify koverXmlReport   # what CI runs (coverage gate)
+./gradlew :suspendo-core:test       # one module's tests only
 ```
 
-The build must stay **green** before every push: detekt is configured with
-`maxIssues: 0` and `warningsAsErrors: true` — any finding fails the build.
-Config changes (`config/detekt/detekt.yml`) require an issue first.
+The build must stay **green** before every push:
+
+- detekt: `maxIssues: 0`, `warningsAsErrors: true` — any finding fails the
+  build. Config (`config/detekt/detekt.yml`) changes require an issue first.
+- Coverage: Kover verify gate (overall line coverage floor in the root
+  `build.gradle.kts`). CI fails below it. XML report → `build/reports/kover/report.xml`.
 
 Note for fresh clones: run `gradle wrapper` once with any local Gradle to
 generate `./gradlew` if it is missing.
@@ -48,30 +55,88 @@ generate `./gradlew` if it is missing.
 - Public API: explicit visibility modifiers, KDoc on every public symbol,
   `@JvmInline value class` for identifier types.
 - Tests: **Kotest** (`FunSpec`), one spec per behavior/protocol, no JUnit-style
-  assertion libraries in production tests.
+  assertion libraries in production tests. New functionality ships with tests
+  in the same PR — no exceptions.
 - Exceptions in library code carry messages; no swallowed exceptions; no
   `TODO()` without a linked GitHub issue.
+- `suspendo-core` imports **no framework and no JDBC/JPA types** — the only
+  allowed third-party deps are kotlinx libraries. Storage and framework
+  integration live in their own modules.
 
-## Commits
+## Documentation sync (mandatory)
 
-- Imperative subject line, one logical change per commit.
-- Reference issues in the body or subject (`#12`); closing a task: `Fixes #12`.
-- This is our own project (no DCO requirement); commit identity:
-  `Inf1um <vadimlazuk5@gmail.com>`.
+- Any change to public API, behavior, or a design decision (D1–D6) must update
+  the docs site **in the same change**: clone
+  [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs),
+  edit the page, push — its Pages deploy is automatic. Reference the docs PR
+  in the code PR description.
+- New user-facing module or feature → add a section on the docs site before
+  the code PR merges (a stub is acceptable; a missing section is not).
+- Roadmap checkboxes on the docs site get updated when a task closes.
 
-## Task workflow (for agent sessions)
+## Coverage & tests policy
 
-1. Pick an open issue from the **M1** milestone (or the tracking issue).
-2. Re-read the linked design-notes section; if the issue contradicts it, stop
-   and raise it in the issue thread.
-3. Implement with tests first where practical; keep `./gradlew build` green.
-4. Push, open a PR (or push to `main` for small, verified changes — prefer PRs
-   once more than one session works in parallel).
-5. Close the issue in the commit message; update the tracking issue checkboxes.
+- Every new engine behavior needs a Kotest spec; protocol changes extend the
+  shared journal contract spec in `suspendo-test`.
+- The coverage floor is a hard CI gate: if your PR drops coverage below the
+  floor, add tests — never weaken the gate without an issue and orchestrator
+  approval.
 
-## Current state (2026-11-29)
+## Contribution protocol
 
-- M1 started: journal protocol types (`Journal`, `StepRef`, `StepOutcome`),
-  `InMemoryJournal`, Kotest protocol spec — green.
-- Next in M1: step engine, payload codec decision, retries, durable sleep,
-  Postgres journal, lease recovery, Ktor plugin, testkit, example app.
+- **One problem per PR.** A PR resolves exactly one issue: branch
+  `m1/<issue-number>-<short-slug>`, PR body starts with `Closes #N`.
+- **PR title**: Conventional Commits — `feat(core): ...`, `feat(postgres): ...`,
+  `fix(ktor): ...`, `test(test): ...`, `docs: ...`.
+- **PR body**: use the template. The *How it was verified* section is
+  mandatory — list the commands you ran and their results (a PR without it is
+  incomplete; CI/review will bounce it).
+- Write or reproduce the failing test first where practical; fix the cause,
+  and check whether the same cause breaks anything nearby.
+- Keep the diff focused on the issue's files; unrelated refactors go in their
+  own PR.
+- If a change needs a design decision you cannot make, stop and ask in the
+  issue thread — do not guess.
+
+### Files owned by the orchestrator (do not touch without a task)
+
+- root `build.gradle.kts`, `settings.gradle.kts` (add a module only if your
+  issue says so, then note it in the PR)
+- `.github/` workflows and templates, `config/detekt/detekt.yml`
+- `AGENTS.md`, this section, milestone/label administration
+
+### Merge policy
+
+PRs are merged by the **orchestrator** (not by the authoring agent) once:
+CI is green, the diff matches the issue scope, and verification section is
+plausible. There is no human review layer by design — the CI gates (tests +
+detekt strict + coverage floor) are the review.
+
+## Worktree mechanics (agent sessions)
+
+Agent sessions work in **isolated git worktrees** so parallel tasks never share
+a build directory:
+
+```bash
+cd C:/Users/User/zcode-hub/repos/suspendo
+git fetch origin
+git worktree add C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue> -b m1/<issue>-<slug> origin/main
+cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
+./gradlew build          # gradlew is committed; iterate here
+```
+
+- Before pushing: `git fetch origin && git rebase origin/main` (main moves —
+  other tasks land in parallel). On conflicts with another M1 branch, prefer
+  rebasing; if the conflict is a shared-file collision, coordinate through the
+  orchestrator.
+- Push and open the PR from the worktree; then clean up:
+  `git worktree remove <path>` from the main clone.
+
+## Current state (2026-11-30)
+
+- M1 in progress: journal protocol types + `InMemoryJournal` + Kotest spec;
+  build green (tests + strict detekt + Kover gate); CI on PRs.
+- Task slicing: issues #1–#9 + tracking #10 (milestone M1). Parallel agent
+  sessions are running wave 1 (#1, #2, #5, #7, #8); wave 2 (#3, #4, #6,
+  examples in `suspendo-dev/examples`) follows their merges.
+- If this section is stale — it is your first task to fix it.
