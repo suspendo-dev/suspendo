@@ -1,0 +1,115 @@
+package dev.suspendo.postgres
+
+import com.zaxxer.hikari.HikariConfig
+import com.zaxxer.hikari.HikariDataSource
+import dev.suspendo.core.StepRef
+import org.testcontainers.DockerClientFactory
+import org.testcontainers.containers.PostgreSQLContainer
+import org.testcontainers.utility.DockerImageName
+import java.sql.Connection
+import java.sql.DriverManager
+import java.time.OffsetDateTime
+
+/** One journal row as physically stored; assertions bypass the journal API with it. */
+internal data class StoredRow(
+    val status: String,
+    val attempt: Int,
+    val payload: String?,
+    val errorMessage: String?,
+    val retryable: Boolean?,
+    val updatedAt: OffsetDateTime?,
+)
+
+/**
+ * Testcontainers Postgres shared by every integration spec in this module,
+ * plus the assertion helpers that bypass the journal API. The container and
+ * pool are lazy: nothing starts unless a Docker daemon is present, and the
+ * pool's daemon threads die with the test JVM.
+ */
+internal object TestPostgres {
+
+    /** True when a usable Docker daemon is present; specs register no tests otherwise. */
+    val available: Boolean by lazy {
+        DockerClientFactory.instance().isDockerAvailable()
+    }
+
+    private val container: PostgreSQLContainer<Nothing> by lazy {
+        PostgreSQLContainer<Nothing>(DockerImageName.parse("postgres:18-alpine")).apply {
+            withDatabaseName("suspendo")
+            withUsername("suspendo")
+            withPassword("suspendo")
+            // validates the real DDL resource shipped in main sources
+            withInitScript(JOURNAL_DDL_RESOURCE)
+            start()
+        }
+    }
+
+    /** Pooled DataSource wired the way a host app would wire it in production. */
+    val dataSource: HikariDataSource by lazy {
+        val config = HikariConfig().apply {
+            jdbcUrl = container.jdbcUrl
+            username = container.username
+            password = container.password
+            maximumPoolSize = POOL_SIZE
+            poolName = "suspendo-integration"
+        }
+        HikariDataSource(config)
+    }
+
+    /** Opens a raw connection for assertions that must bypass the journal API. */
+    internal fun <T> withConnection(block: (Connection) -> T): T =
+        DriverManager.getConnection(container.jdbcUrl, container.username, container.password).use(block)
+
+    /** The journal row for [ref], read straight from the table. */
+    internal fun storedRow(ref: StepRef): StoredRow = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT status, attempt, payload, error_message, retryable, updated_at " +
+                "FROM $TABLE_NAME WHERE workflow_id = ? AND step_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "no journal row for $ref" }
+                StoredRow(
+                    status = rows.getString("status"),
+                    attempt = rows.getInt("attempt"),
+                    payload = rows.getString("payload"),
+                    errorMessage = rows.getString("error_message"),
+                    retryable = rows.getObject("retryable") as Boolean?,
+                    updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
+                )
+            }
+        }
+    }
+
+    /** Rows recorded for [ref] — proves "exactly one" at the storage level. */
+    internal fun journalRowCount(ref: StepRef): Int = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT count(*) AS row_count FROM $TABLE_NAME WHERE workflow_id = ? AND step_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "count query returned no row" }
+                rows.getInt("row_count")
+            }
+        }
+    }
+
+    /** Seconds between the row's updated_at (written by now()) and the database's current now(). */
+    internal fun secondsSinceLastUpdate(ref: StepRef): Double = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT extract(epoch FROM (now() - updated_at)) AS age " +
+                "FROM $TABLE_NAME WHERE workflow_id = ? AND step_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "no journal row for $ref" }
+                rows.getDouble("age")
+            }
+        }
+    }
+
+    private const val POOL_SIZE = 16
+}
