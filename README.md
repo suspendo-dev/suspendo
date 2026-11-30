@@ -2,9 +2,12 @@
 
 > Durable execution for Kotlin — suspend a step, survive a crash.
 
-**Status: design phase (pre-alpha).** No releases yet — see the
-[documentation site](https://suspendo-dev.github.io/suspendo-docs/) for the
-landscape analysis, design notes and roadmap.
+[![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
+[![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
+
+**Status: v0.1.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
+the getting-started guide, design notes and roadmap.
 
 ## What it is
 
@@ -15,10 +18,12 @@ completed steps are skipped, not re-run.
 
 - **Coroutine-native**: steps are `suspend` functions — no thread pools to size,
   no blocking, no annotation processors required.
-- **Embedded**: state lives in your existing Postgres. No orchestrator cluster,
-  no sidecar, no control plane to babysit.
-- **Ktor-first**: worker lifecycle plugs into application startup/shutdown
-  (drain-aware), metrics via Micrometer.
+- **Embedded**: state lives in your existing Postgres (or SQLite for tests and
+  small deployments). No orchestrator cluster, no sidecar, no control plane to
+  babysit.
+- **Ktor-first, Spring-ready**: worker lifecycle plugs into application
+  startup/shutdown (drain-aware) via a Ktor plugin or the Spring integration;
+  metrics via Micrometer.
 
 ```kotlin
 suspendo.workflow("order-fulfillment") {
@@ -33,31 +38,71 @@ suspendo.workflow("order-fulfillment") {
 
 *(API sketch — not final, see the [design notes](https://suspendo-dev.github.io/suspendo-docs/design-notes/))*
 
-## Why
+## Why Suspendo
 
 A [landscape review](https://suspendo-dev.github.io/suspendo-docs/landscape/)
-(verified 2026-11-28) found no
-Kotlin-native durable execution library: Temporal has no coroutine support,
-DBOS/JobRunr/Restate ship Java-idiomatic SDKs (annotations, blocking lambdas,
-dedicated thread pools). Suspendo takes the coroutine model as the primary
-abstraction instead of bolting it on.
+(verified 2026-11-28) found no Kotlin-native durable execution library.
+Suspendo takes the coroutine model as the primary abstraction instead of
+bolting it on.
+
+**vs DBOS Transact.** DBOS ships durable workflows on Postgres through a
+Java-first SDK: workflows are annotated Java methods, steps run on dedicated
+thread pools, and there is no suspend support. In Suspendo a step is a plain
+`suspend` function — no annotations, no executor to size, and concurrency is
+the coroutine machinery you already use.
+
+**vs Temporal.** Temporal is the dominant enterprise orchestrator, and it
+requires running a cluster; its Kotlin module is DSL sugar over the Java SDK,
+with coroutines in workflow code officially unsupported. Suspendo is embedded:
+the journal lives in your existing Postgres, and there is no control plane to
+operate.
 
 ## Modules
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery | 🚧 M1 started |
-| `suspendo-postgres` | journal & lease storage on Postgres | planned |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown | planned |
-| `suspendo-micrometer` | gauges: active/in-flight/failed workflows | planned |
-| `suspendo-test` | testkit with virtual time and fault injection | planned |
+| `suspendo-core` | workflow/step model, journal protocol, engine, recovery | 0.1.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.1.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.1.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes | 0.1.0 |
+| `suspendo-micrometer` | gauges: active/in-flight/failed workflows | 0.1.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration | 0.1.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.1.0 |
+| `suspendo-bench` | JMH journal-throughput benchmarks (internal) | 0.1.0 |
+
+Runnable examples live in the separate
+[suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo —
+currently `ktor-postgres` (order workflow on a real Postgres via docker-compose).
+
+## Benchmarks
+
+Journal throughput per operation, measured by the `suspendo-bench` module —
+JMH over the journal protocol only, no engine internals.
+
+> **Directional only.** One developer machine: AMD Ryzen 7 7700 (8 cores),
+> 31 GiB RAM, Windows 11, JDK 21, Postgres 18 in a Testcontainers container.
+> These are not lab numbers or capacity claims — use them to compare backends
+> and operation shapes, and run `./gradlew :suspendo-bench:jmhRun` on your own
+> hardware for numbers that mean something to you. Full methodology and result
+> tables: [benchmarks](https://suspendo-dev.github.io/suspendo-docs/benchmarks/).
+
+| Journal operation | in-memory (testkit baseline) | SQLite (file-backed) | Postgres |
+|---|---|---|---|
+| `completeStep` — 2 writes, ≈1024-char payload | 5,032,562 ± 371,452 ops/s | 900 ± 9 ops/s | 417 ± 14 ops/s |
+| `scheduleTimer` — 1 write | 4,407,327 ± 292,171 ops/s | 1,827 ± 84 ops/s | 1,033 ± 10 ops/s |
+| `pollDueTimers` scan, K = 1000 (read-only) | 9,153 ± 482 scans/s | 1,320 ± 56 scans/s | 1,140 ± 40 scans/s |
+
+`completeStep` is the full per-step durability cost (the running mark plus the
+completion); `scheduleTimer` is a single write. The Postgres scenario needs a
+local Docker daemon.
 
 ## Roadmap
 
 See the [roadmap](https://suspendo-dev.github.io/suspendo-docs/roadmap/).
-Next milestone: **M1 — minimal durable core** (journal protocol, step engine,
-recovery, retries, durable sleep) — the Gradle skeleton and the first journal
-types are in.
+M1 (minimal durable core) and M2 (operability) are shipped in 0.1.0.
+Next milestone: **M3 — robustness & reach** (cancellation semantics,
+per-step timeouts, side-effect and versioning design docs, Spring health,
+more examples).
 
 ## License
 
