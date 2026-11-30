@@ -15,4 +15,5 @@ include(
     "suspendo-micrometer",
     "suspendo-spring",
     "suspendo-spring-boot-starter",
+    "suspendo-bench",
 )
