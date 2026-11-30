@@ -1,11 +1,15 @@
 package dev.suspendo.core
 
+import kotlin.time.Duration
+import kotlinx.coroutines.delay as coroutineDelay
+
 /**
  * Entry point of the M1 engine (design notes, D2).
  *
  * ```
  * Suspendo.workflow(WorkflowId("order-1"), journal) {
- *     val charge = step("charge") { paymentGateway.charge(order) }
+ *     val charge = step("charge", retry = Backoff.exponential()) { paymentGateway.charge(order) }
+ *     delayUntil("remind", java.time.Duration.ofHours(24))
  *     step("notify") { mailer.send(order.email, "paid: $charge") }
  * }
  * ```
@@ -14,16 +18,13 @@ package dev.suspendo.core
  * Steps already recorded as completed for this [WorkflowId] are skipped —
  * their recorded payloads are returned without re-running the block — so
  * replaying the same workflow id after a crash resumes from exactly where
- * the run stopped. See [WorkflowContext.step] for the full execution
- * semantics and the step idempotency contract.
+ * the run stopped. See [WorkflowContext.step] for the full execution, retry,
+ * and step idempotency contract.
  *
  * A body that calls [WorkflowContext.delayUntil] while its timer is pending
  * ends the invocation with a [WorkflowYieldedException] — the caller at the
  * invocation boundary (worker loop, test) lets the run go and leaves the
  * wake-up to the [TimerPoller].
- *
- * `retry` (issue #3) remains separate — this object carries the step and
- * durable-sleep execution semantics.
  */
 public object Suspendo {
     public const val VERSION: String = "0.0.1-SNAPSHOT"
@@ -37,15 +38,19 @@ public object Suspendo {
      * ([WorkflowContext.delayUntil]) read it. Production wiring passes
      * [Clock.system] (the default); tests pass a virtual clock such as the
      * suspendo-test `VirtualClock`.
+     *
+     * [delay] is invoked between retry attempts (defaults to
+     * `kotlinx.coroutines.delay`); tests inject a virtual-time functor so retry
+     * suites never sleep for real (design notes, D8).
      */
-    // LongParameterList: the fourth parameter is the injectable clock —
-    // virtual-time tests require it, and it defaults to Clock.system so
-    // existing call sites are unchanged.
+    // LongParameterList: clock and delay are injectable runtime seams for
+    // virtual-time tests; both have production defaults so callers omit them.
     @Suppress("LongParameterList")
     public suspend fun <T> workflow(
         workflowId: WorkflowId,
         journal: Journal,
         clock: Clock = Clock.system,
+        delay: suspend (Duration) -> Unit = { coroutineDelay(it) },
         block: suspend WorkflowContext.() -> T,
-    ): T = WorkflowContext(workflowId, journal, clock).block()
+    ): T = WorkflowContext(workflowId, journal, clock, delay).block()
 }

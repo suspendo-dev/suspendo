@@ -2,6 +2,7 @@ package dev.suspendo.core
 
 import kotlinx.coroutines.CancellationException
 import java.time.Duration
+import kotlin.time.Duration as RetryDuration
 
 /**
  * Receiver of a [Suspendo.workflow] body — the handle through which workflow
@@ -19,6 +20,7 @@ public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
     private val journal: Journal,
     public val clock: Clock,
+    private val delayFn: suspend (RetryDuration) -> Unit,
 ) {
 
     private val declaredStepNames = mutableSetOf<String>()
@@ -26,29 +28,37 @@ public class WorkflowContext internal constructor(
     private val declaredTimerNames = mutableSetOf<String>()
 
     /**
-     * Executes one durable step (design notes, D2 + D3).
+     * Executes one durable step (design notes, D2 + D3 + D8).
      *
      * Journal semantics for `([workflowId], [name])`:
      *  1. A *completed* record short-circuits the step — the recorded payload
      *     is returned and [block] is **never run**.
      *  2. No record (or a *failed* record, which is not terminal) → the step
-     *     runs: [Journal.markRunning] is journaled first, then [block] runs.
-     *     - Success → the payload is journaled as `Completed` and returned.
-     *     - [block] throws → a `Failed` record is journaled and the original
-     *       exception propagates unchanged. A failed record is not terminal:
-     *       the next replay re-executes the block (an automatic retry policy
-     *       is a separate M1 issue).
-     *     - [CancellationException] propagates **without** journaling a
-     *       failure — a cancelled step is unfinished, not failed, so a later
-     *       replay re-executes it (full cancellation semantics: design notes,
-     *       open question 2).
+     *     runs up to `[retry].maxAttempts` times: [Journal.markRunning] is
+     *     journaled before each attempt, then [block] runs.
+     *     - Success → the payload is journaled as `Completed` (superseding any
+     *       earlier `Failed` attempt) and returned.
+     *     - [block] throws → a `Failed(message, retryable, attempt)` record is
+     *       journaled with `retryable = attempt < retry.maxAttempts`. If
+     *       attempts remain, the engine waits via its injectable delay functor
+     *       for `retry.delayAfter(attempt)` and tries again; once exhausted,
+     *       single-attempt steps (`maxAttempts == 1`) rethrow the original
+     *       exception unchanged, while multi-attempt steps fail with
+     *       [StepRetriesExhaustedException] carrying all attempt causes.
+     *     - [CancellationException] propagates immediately **without**
+     *       journaling a failure and **without** retrying — a cancelled step is
+     *       unfinished, not failed, so a later replay re-executes it (design
+     *       notes, open question 2).
+     *
+     * Retry attempt counting is scoped to one workflow invocation in M1
+     * (cross-restart retry budgets belong to recovery, design notes D5).
      *
      * # IDEMPOTENCY — READ BEFORE WRITING STEP BODIES
      *
-     * A crash between the block's side effects and the journal write is
-     * indistinguishable from a step that was still *running*: on replay the
-     * block **re-executes with no memory of the interrupted attempt**. Every
-     * step body must therefore be idempotent — or its external effects must
+     * A crash between the block's side effects and the journal write — or a
+     * retry after a partial failure — re-executes [block] with no memory of
+     * the interrupted attempt. Every step body (especially any step opting
+     * into [retry]) must therefore be idempotent, or its external effects must
      * be deduplicated with an idempotency key of `workflowId + step name`.
      * This is the workflow author's responsibility — the same contract
      * DBOS/Restate give their users; the engine cannot make arbitrary code
@@ -64,11 +74,16 @@ public class WorkflowContext internal constructor(
      * currency is the journal's `String?` end to end.
      *
      * A [WorkflowYieldedException] escaping [block] (a durable sleep started
-     * inside a step) propagates **without** journaling a failure — a yielded
-     * step is asleep, not failed; the resumed run re-executes it and the
-     * sleep continues from the journal record (see [delayUntil]).
+     * inside a step) propagates immediately **without** journaling a failure
+     * and **without** retrying — a yielded step is asleep, not failed; the
+     * resumed run re-executes it and the sleep continues from the journal
+     * record (see [delayUntil]).
      */
-    public suspend fun step(name: String, block: suspend () -> String?): String? {
+    public suspend fun step(
+        name: String,
+        retry: RetryPolicy = RetryPolicy.none,
+        block: suspend () -> String?,
+    ): String? {
         if (!declaredStepNames.add(name)) {
             throw DuplicateStepException(workflowId, name)
         }
@@ -77,23 +92,49 @@ public class WorkflowContext internal constructor(
         if (recorded is StepOutcome.Completed) {
             return recorded.payload
         }
-        journal.markRunning(ref)
-        val result = runCatching { block() }
-        return result.fold(
-            onSuccess = { payload ->
-                journal.complete(ref, StepOutcome.Completed(payload))
-                payload
-            },
-            onFailure = { throwable ->
-                if (throwable !is CancellationException && throwable !is WorkflowYieldedException) {
-                    // a cancelled step is unfinished, not failed — no Failed record;
-                    // a yielded step is asleep, not failed — no Failed record either
-                    journal.fail(ref, StepOutcome.Failed(throwable.message, retryable = false))
-                }
-                throw throwable
-            },
-        )
+        return executeWithRetries(ref, retry, block)
     }
+
+    private suspend fun executeWithRetries(
+        ref: StepRef,
+        retry: RetryPolicy,
+        block: suspend () -> String?,
+    ): String? {
+        val causes = mutableListOf<Throwable>()
+        for (attempt in 1..retry.maxAttempts) {
+            journal.markRunning(ref)
+            val result = runCatching { block() }
+            if (result.isSuccess) {
+                val payload = result.getOrNull()
+                journal.complete(ref, StepOutcome.Completed(payload))
+                return payload
+            }
+            val failure = result.exceptionOrNull() ?: error("failed step result without exception")
+            if (failure is CancellationException || failure is WorkflowYieldedException) {
+                // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
+                throw failure
+            }
+            val willRetry = attempt < retry.maxAttempts
+            journal.fail(ref, StepOutcome.Failed(failure.message, retryable = willRetry, attempt = attempt))
+            causes += failure
+            if (willRetry) {
+                delayFn(retry.delayAfter(attempt))
+            }
+        }
+        throw exhaustedException(ref, causes)
+    }
+
+    private fun exhaustedException(ref: StepRef, causes: List<Throwable>): Throwable =
+        if (causes.size == 1) {
+            causes.single()
+        } else {
+            StepRetriesExhaustedException(
+                workflowId = ref.workflowId,
+                stepName = ref.name,
+                attempts = causes.size,
+                causes = causes.toList(),
+            )
+        }
 
     /**
      * Durable sleep (design notes, D4): a journaled timer, not a parked

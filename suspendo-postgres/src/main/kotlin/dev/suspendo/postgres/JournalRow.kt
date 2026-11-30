@@ -15,6 +15,7 @@ internal data class JournalRow(
     val payload: String?,
     val errorMessage: String?,
     val retryable: Boolean?,
+    val attempt: Int = 1,
 ) {
     /**
      * Maps the stored row to the core protocol outcome. A RUNNING row has no
@@ -23,7 +24,7 @@ internal data class JournalRow(
      */
     internal fun toOutcome(): StepOutcome? = when (status) {
         StepStatus.COMPLETED.name -> StepOutcome.Completed(payload)
-        StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true)
+        StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true, attempt)
         StepStatus.RUNNING.name -> null
         else -> error("corrupt journal row: unknown status '$status'")
     }
