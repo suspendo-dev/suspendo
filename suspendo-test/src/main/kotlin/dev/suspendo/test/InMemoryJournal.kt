@@ -1,6 +1,8 @@
 package dev.suspendo.test
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunSummary
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -25,11 +27,13 @@ import java.util.concurrent.ConcurrentHashMap
  * contract: `pollDueTimers` delivers `SCHEDULED` timers at or after their
  * deadline without mutating them, and `markTimerFired` consumes a timer.
  *
- * Opts in to the optional [StepStatusCounts] capability (issue #20): counts
- * mirror the recorded outcomes — [StepStatus.RUNNING] is never reported
- * because [markRunning] records nothing durable in-memory.
+ * Opts in to the optional [StepStatusCounts] (issue #20) and [RunListing]
+ * (issue #26) capabilities, aggregating over the recorded outcomes:
+ * [StepStatus.RUNNING] is never reported because [markRunning] records
+ * nothing durable in-memory, and listed runs carry no timestamps or leases
+ * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts {
+public class InMemoryJournal : Journal, StepStatusCounts, RunListing {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -63,6 +67,23 @@ public class InMemoryJournal : Journal, StepStatusCounts {
             is StepOutcome.Failed -> StepStatus.FAILED
         }
     }.eachCount()
+
+    /** Lists the recorded outcomes grouped per run; no timestamps or leases exist in-memory. */
+    override suspend fun runs(): List<RunSummary> =
+        entries.entries.groupBy({ it.key.workflowId }) { (_, outcome) ->
+            when (outcome) {
+                is StepOutcome.Completed -> StepStatus.COMPLETED
+                is StepOutcome.Failed -> StepStatus.FAILED
+            }
+        }.map { (workflowId, statuses) ->
+            RunSummary(
+                workflowId = workflowId,
+                statusCounts = statuses.groupingBy { it }.eachCount(),
+                lastActivityAt = null,
+                leasedBy = null,
+                leaseUntil = null,
+            )
+        }.sortedBy { it.workflowId.value }
 
     override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
 

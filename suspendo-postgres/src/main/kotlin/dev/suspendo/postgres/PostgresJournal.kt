@@ -1,6 +1,8 @@
 package dev.suspendo.postgres
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunSummary
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -10,6 +12,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.SQLException
+import java.time.OffsetDateTime
 import javax.sql.DataSource
 import kotlin.time.Duration
 
@@ -100,6 +103,26 @@ private val STATUS_COUNTS = """
 """.trimIndent()
 
 /**
+ * One row per workflow run: pivoted per-status counts (`FILTER`, so statuses
+ * without rows come back as 0 and are dropped in Kotlin), the latest row
+ * write as last activity, and the run's lease judged by database time — only
+ * unexpired leases (`lease_until > now()`) surface. `ORDER BY workflow_id`
+ * pins the deterministic listing order.
+ */
+private val RUN_LISTING = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > now()) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > now()) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    ORDER BY workflow_id ASC
+""".trimIndent()
+
+/**
  * [Journal] implementation on Postgres over plain JDBC — no ORM (design notes,
  * D3).
  *
@@ -124,14 +147,15 @@ private val STATUS_COUNTS = """
  * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
  */
 // TooManyFunctions: the class implements two interfaces — the full journal
-// protocol (Journal) plus the optional StepStatusCounts capability (issue #20)
-// — so its eight public operations are the combined surface, not bloat.
+// protocol (Journal) plus the optional read capabilities StepStatusCounts
+// (issue #20) and RunListing (issue #26) — so its nine public operations are
+// the combined surface, not bloat.
 @Suppress("TooManyFunctions")
 public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts {
+) : Journal, StepStatusCounts, RunListing {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -264,6 +288,39 @@ public class PostgresJournal(
                             val status = StepStatus.entries.firstOrNull { it.name == statusName }
                                 ?: error("corrupt journal row: unknown status '$statusName'")
                             put(status, rows.getInt("row_count"))
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Lists every run in one grouped scan — the read side of the optional
+     * [RunListing] capability (issue #26). Statuses without rows are absent
+     * from a run's counts (SQL `GROUP BY` semantics); the lease pair reflects
+     * only unexpired leases (judged by Postgres `now()`, the database clock
+     * contract), and runs are ordered by workflow id ascending.
+     */
+    override suspend fun runs(): List<RunSummary> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(RUN_LISTING).use { statement ->
+                statement.executeQuery().use { rows ->
+                    buildList {
+                        while (rows.next()) {
+                            add(
+                                RunSummary(
+                                    workflowId = WorkflowId(rows.getString("workflow_id")),
+                                    statusCounts = buildMap {
+                                        rows.getInt("running_count").takeIf { it > 0 }?.let { put(StepStatus.RUNNING, it) }
+                                        rows.getInt("completed_count").takeIf { it > 0 }?.let { put(StepStatus.COMPLETED, it) }
+                                        rows.getInt("failed_count").takeIf { it > 0 }?.let { put(StepStatus.FAILED, it) }
+                                    },
+                                    lastActivityAt = rows.getObject("last_activity_at", OffsetDateTime::class.java).toInstant(),
+                                    leasedBy = rows.getString("leased_by"),
+                                    leaseUntil = rows.getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),
+                                ),
+                            )
                         }
                     }
                 }
