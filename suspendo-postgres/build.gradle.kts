@@ -1,3 +1,6 @@
+import org.gradle.api.tasks.testing.TestDescriptor
+import org.gradle.api.tasks.testing.TestResult
+
 plugins {
     kotlin("jvm")
     id("io.gitlab.arturbosch.detekt")
@@ -27,4 +30,20 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    testLogging {
+        events("FAILED", "SKIPPED")
+    }
+    // One total line per test run: makes the count visible in CI logs, so a
+    // Docker-less runner cannot silently skip the Testcontainers specs.
+    afterSuite(
+        KotlinClosure2<TestDescriptor, TestResult, Unit>({ desc, result ->
+            if (desc.parent == null) {
+                println(
+                    "TEST SUMMARY ${desc.displayName}: ${result.resultType} — " +
+                        "${result.testCount} tests, ${result.successfulTestCount} passed, " +
+                        "${result.failedTestCount} failed, ${result.skippedTestCount} skipped",
+                )
+            }
+        }),
+    )
 }
