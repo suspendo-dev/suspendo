@@ -1,0 +1,189 @@
+package dev.suspendo.spring
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.comparables.shouldBeGreaterThan
+import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
+import org.springframework.context.SmartLifecycle
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration.Companion.seconds
+
+class SuspendoLifecycleSpec : FunSpec({
+
+    test("start launches the configured workers; stop drains and releases them") {
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 3, drainTimeoutMillis = 1000),
+        )
+
+        lifecycle.start()
+
+        lifecycle.isRunning() shouldBe true
+        lifecycle.workerJobs().size shouldBe 3
+        lifecycle.workerJobs().all { it.isActive } shouldBe true
+
+        lifecycle.stop()
+
+        lifecycle.isRunning() shouldBe false
+        // no leaked coroutines: drain joined every worker before stop returned
+        lifecycle.workerJobs().all { it.isCompleted } shouldBe true
+    }
+
+    test("start is idempotent — no duplicate workers") {
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 2, drainTimeoutMillis = 1000),
+        )
+        lifecycle.start()
+        lifecycle.start()
+
+        lifecycle.workerJobs().size shouldBe 2
+        lifecycle.stop()
+    }
+
+    test("stop waits for in-flight work, accepts no new work, then runs the callback") {
+        val inFlightStarted = CompletableDeferred<Unit>()
+        val inFlightFinish = CompletableDeferred<Unit>()
+        var polls = 0
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 5000),
+            poll = {
+                polls++
+                if (polls == 1) {
+                    inFlightStarted.complete(Unit)
+                    inFlightFinish.await() // simulated long in-flight step
+                    true
+                } else {
+                    false
+                }
+            },
+        )
+        lifecycle.start()
+        inFlightStarted.await()
+
+        val callbackRan = AtomicBoolean(false)
+        coroutineScope {
+            val stop = async { lifecycle.stop { callbackRan.set(true) } }
+            withTimeout(5.seconds) { while (!lifecycle.isDraining()) delay(5) }
+            // draining began while the step is still in flight
+            lifecycle.workerJobs().single().isActive shouldBe true
+            inFlightFinish.complete(Unit)
+            stop.await()
+        }
+
+        polls shouldBe 1 // no new work pulled after draining began
+        callbackRan.get() shouldBe true
+        lifecycle.workerJobs().single().isCompleted shouldBe true
+    }
+
+    test("stop is bounded by the drain timeout; held in-flight work is released by close") {
+        val pollEntered = CompletableDeferred<Unit>()
+        val neverFinish = CompletableDeferred<Unit>()
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 50),
+            poll = {
+                pollEntered.complete(Unit)
+                neverFinish.await()
+                true
+            },
+        )
+        lifecycle.start()
+        pollEntered.await()
+
+        withTimeout(5.seconds) { lifecycle.stop { } }
+
+        lifecycle.isRunning() shouldBe false
+        // close after the timed-out drain cancels the held worker
+        withTimeout(5.seconds) { lifecycle.workerJobs().forEach { it.join() } }
+        lifecycle.workerJobs().single().isActive shouldBe false
+    }
+
+    test("stop without start still runs the callback and touches no workers") {
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 1000),
+        )
+
+        val callbackRan = AtomicBoolean(false)
+        lifecycle.stop { callbackRan.set(true) }
+
+        callbackRan.get() shouldBe true
+        lifecycle.workerJobs() shouldBe emptyList()
+        lifecycle.isRunning() shouldBe false
+    }
+
+    test("double stop is safe — the drain runs once, callbacks always run") {
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 1000),
+        )
+        lifecycle.start()
+        val secondCallbackRan = AtomicBoolean(false)
+
+        lifecycle.stop()
+        lifecycle.stop { secondCallbackRan.set(true) }
+
+        secondCallbackRan.get() shouldBe true
+        lifecycle.workerJobs().all { it.isCompleted } shouldBe true
+    }
+
+    test("phase places the drain ahead of typical web-server shutdown phases") {
+        val lifecycle = SuspendoLifecycle(
+            journal = FakeJournal(),
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 1000),
+        )
+
+        // Spring Boot web-server lifecycles: graceful shutdown at
+        // DEFAULT_PHASE - 1024, server stop at DEFAULT_PHASE - 2048
+        // (WebServerApplicationContext). Higher phase stops earlier, so the
+        // drain must complete before either.
+        lifecycle.phase shouldBe SmartLifecycle.DEFAULT_PHASE
+        lifecycle.phase shouldBeGreaterThan (SmartLifecycle.DEFAULT_PHASE - 1024)
+        lifecycle.isAutoStartup shouldBe true
+    }
+
+    test("a failing poll kills only its own worker") {
+        val errors = CopyOnWriteArrayList<Throwable>()
+        val failingPollEntered = CompletableDeferred<Unit>()
+        val firstPoll = AtomicBoolean(true)
+        val host = PollingWorkerHost(
+            workerCount = 2,
+            poll = {
+                if (firstPoll.compareAndSet(true, false)) {
+                    failingPollEntered.complete(Unit)
+                    error("poll failed")
+                }
+                false
+            },
+            onWorkerError = { errors += it },
+        )
+        host.start()
+        failingPollEntered.await()
+        withTimeout(5.seconds) { while (errors.isEmpty()) delay(5) }
+
+        errors.single().message shouldBe "poll failed"
+        // the sibling keeps polling; the dead worker does not hang the drain
+        host.workerJobs().count { it.isActive } shouldBe 1
+        host.drain(5.seconds) shouldBe DrainResult.Drained
+        host.close()
+    }
+
+    test("settings reject non-positive values") {
+        shouldThrow<IllegalArgumentException> {
+            SuspendoSettings(workers = 0, drainTimeoutMillis = 1000)
+        }.message shouldBe "Suspendo `workers` must be positive, got 0"
+
+        shouldThrow<IllegalArgumentException> {
+            SuspendoSettings(workers = 1, drainTimeoutMillis = 0)
+        }.message shouldBe "Suspendo `drain-timeout-millis` must be positive, got 0"
+    }
+})

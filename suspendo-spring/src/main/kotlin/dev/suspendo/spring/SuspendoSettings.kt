@@ -1,0 +1,51 @@
+package dev.suspendo.spring
+
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
+import org.springframework.beans.factory.annotation.Value
+
+/**
+ * Slice-1 settings of the Spring integration: worker count and shutdown drain
+ * timeout.
+ *
+ * Binding story (deliberately honest for slice 1): this is a plain bean, not
+ * a Boot `@ConfigurationProperties` POJO — the binding annotation lives in
+ * spring-boot, which this module does not depend on. When Spring instantiates
+ * the bean (component scan or `registerBean(SuspendoSettings::class.java)`
+ * without a supplier), the [Value] placeholders resolve from the environment
+ * with the defaults shown below. Constructing it directly
+ * (`SuspendoSettings(workers = 4, drainTimeoutMillis = 30_000)`) works too.
+ * Boot `@ConfigurationProperties("suspendo")` binding (duration styles and
+ * all) arrives with the Spring Boot autoconfiguration slice.
+ */
+public class SuspendoSettings(
+    /**
+     * Number of worker coroutines pulling work; the `suspendo.workers`
+     * property, 4 by default.
+     */
+    // @param: use-site target: without it Kotlin also propagates @Value to
+    // the backing fields, and Spring's field injection would silently
+    // overwrite instance-supplier-created values with placeholder defaults.
+    @param:Value("\${suspendo.workers:4}")
+    public val workers: Int,
+
+    /**
+     * Upper bound for the shutdown drain, in milliseconds (see
+     * [SuspendoLifecycle] for the phase interplay with a web server); the
+     * `suspendo.drain-timeout-millis` property, 30000 by default.
+     */
+    @param:Value("\${suspendo.drain-timeout-millis:30000}")
+    public val drainTimeoutMillis: Long,
+) {
+
+    init {
+        require(workers > 0) { "Suspendo `workers` must be positive, got $workers" }
+        require(drainTimeoutMillis > 0) {
+            "Suspendo `drain-timeout-millis` must be positive, got $drainTimeoutMillis"
+        }
+    }
+
+    /** [drainTimeoutMillis] as a [Duration] — the unit the worker host consumes. */
+    public val drainTimeout: Duration
+        get() = drainTimeoutMillis.milliseconds
+}

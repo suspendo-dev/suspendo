@@ -13,4 +13,5 @@ include(
     "suspendo-ktor",
     "suspendo-test",
     "suspendo-micrometer",
+    "suspendo-spring",
 )

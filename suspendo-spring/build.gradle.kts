@@ -1,0 +1,62 @@
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
+plugins {
+    kotlin("jvm")
+    id("io.gitlab.arturbosch.detekt")
+    jacoco
+}
+
+detekt {
+    buildUponDefaultConfig = true
+    config.setFrom(rootProject.files("config/detekt/detekt.yml"))
+}
+
+dependencies {
+    // Journal types appear in the public API (SuspendoLifecycle.journal) —
+    // same reasoning as suspendo-postgres / suspendo-ktor.
+    api(project(":suspendo-core"))
+    // SmartLifecycle, @Configuration/@Bean and @Value are this module's whole
+    // purpose (framework binding); expose spring-context to consumers.
+    // Latest stable 6.x on Maven Central (7.x requires a migration — slice 2+).
+    api("org.springframework:spring-context:6.2.19")
+    // Worker coroutines and the runBlocking drain bridge stay implementation
+    // details, out of the module's public signature.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+
+    testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
+    testImplementation("io.kotest:kotest-assertions-core:6.2.7")
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    testLogging {
+        events("FAILED", "SKIPPED")
+    }
+    // coverage report after every test run; XML consumed by CI
+    finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
+}
+
+// Same gate as the M2 raise (suspendo-core floor is 0.70; never lower to
+// make a PR pass).
+tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.70".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn("jacocoTestCoverageVerification")
+}
+
+tasks.named<JacocoReport>("jacocoTestReport") {
+    reports {
+        xml.required = true
+        html.required = true
+    }
+}
