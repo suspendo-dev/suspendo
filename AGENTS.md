@@ -150,11 +150,21 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-11-30)
+## Current state (2026-11-30 — M1 closed, M2 opened)
 
-- M1 in progress: journal protocol types + `InMemoryJournal` + Kotest spec;
-  build green (tests + strict detekt + Kover gate); CI on PRs.
-- Task slicing: issues #1–#9 + tracking #10 (milestone M1). Parallel agent
-  sessions are running wave 1 (#1, #2, #5, #7, #8); wave 2 (#3, #4, #6,
-  examples in `suspendo-dev/examples`) follows their merges.
+- **M1 — minimal durable core: DONE.** All 8 issues merged via PRs #11–#17 and
+  #21: payload codec (D7), step engine (D2), testkit + shared journal contract,
+  ktor plugin (drain-aware, ktor 3.6.2), PostgresJournal (Testcontainers),
+  lease recovery (SKIP LOCKED, DB-clock only), retries (D8 — opt-in per step),
+  durable timers (D4).
+- **M2 — operability: opened.** Landed: #18 unified `SuspendoException`
+  hierarchy (`WorkflowYieldedException` deliberately OUTSIDE it — internal
+  control flow, see KDoc), #19 Getting-started guide on the docs site.
+  Queued: #20 `suspendo-micrometer` skeleton (blocked on the maven-publish
+  wiring PR), SQLite backend, Spring starter slices, admin endpoints.
+- Infra: CI on every PR (Kotest + strict detekt + JaCoCo floor 0.40 — raise
+  towards 0.70 during M2), PR template with mandatory verification section,
+  worktree protocol for BOTH repos (library + docs), plain-text `Closes #N`
+  in PR bodies.
+- Entry point for a new session: milestone **M2 — operability**.
 - If this section is stale — it is your first task to fix it.
