@@ -1,6 +1,10 @@
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
 plugins {
     kotlin("jvm")
     id("io.gitlab.arturbosch.detekt")
+    jacoco
 }
 
 detekt {
@@ -10,5 +14,43 @@ detekt {
 
 dependencies {
     api(project(":suspendo-core"))
-    // M1: testkit — virtual time, crash injection (roadmap) — pending
+
+    // The testkit ships Kotest spec bases (AbstractJournalContract): consumers
+    // compile against Kotest types, so Kotest rides on the api configuration.
+    api("io.kotest:kotest-runner-junit5:6.2.7")
+    api("io.kotest:kotest-assertions-core:6.2.7")
+
+    // runWorkflow drives workflow bodies on a virtual-time scheduler
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+
+    testImplementation(kotlin("test"))
+}
+
+tasks.withType<Test>().configureEach {
+    useJUnitPlatform()
+    // coverage report after every test run; XML consumed by CI
+    finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
+}
+
+// Same gate as suspendo-core (floor calibrated at 0.40 line coverage for M1).
+tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.40".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn("jacocoTestCoverageVerification")
+}
+
+tasks.named<JacocoReport>("jacocoTestReport") {
+    reports {
+        xml.required = true
+        html.required = true
+    }
 }

@@ -20,6 +20,9 @@ dependencies {
     testImplementation(kotlin("test"))
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
+
+    // dogfooding: the journal contract spec subclasses the shared testkit base
+    testImplementation(project(":suspendo-test"))
 }
 
 tasks.withType<Test>().configureEach {
