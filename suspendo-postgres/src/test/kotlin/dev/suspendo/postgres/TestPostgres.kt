@@ -3,6 +3,7 @@ package dev.suspendo.postgres
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.TimerRef
 import org.testcontainers.DockerClientFactory
 import org.testcontainers.containers.PostgreSQLContainer
 import org.testcontainers.utility.DockerImageName
@@ -20,6 +21,12 @@ internal data class StoredRow(
     val updatedAt: OffsetDateTime?,
     val leasedBy: String?,
     val leaseUntil: OffsetDateTime?,
+)
+
+/** One timer row as physically stored; assertions bypass the journal API with it. */
+internal data class StoredTimer(
+    val dueAt: OffsetDateTime?,
+    val status: String,
 )
 
 /**
@@ -148,6 +155,55 @@ internal object TestPostgres {
                 check(rows.next()) { "no journal row for $ref" }
                 (rows.getObject("remaining") as Number?)?.toDouble()
             }
+        }
+    }
+
+    /** The timer row for [ref], read straight from the timer table. */
+    internal fun storedTimer(ref: TimerRef): StoredTimer = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT due_at, status FROM $TIMER_TABLE_NAME WHERE workflow_id = ? AND timer_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "no timer row for $ref" }
+                StoredTimer(
+                    dueAt = rows.getObject("due_at", OffsetDateTime::class.java),
+                    status = rows.getString("status"),
+                )
+            }
+        }
+    }
+
+    /** Rows recorded for [ref] — proves "exactly one" at the storage level. */
+    internal fun timerRowCount(ref: TimerRef): Int = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT count(*) AS row_count FROM $TIMER_TABLE_NAME WHERE workflow_id = ? AND timer_name = ?",
+        ).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "count query returned no row" }
+                rows.getInt("row_count")
+            }
+        }
+    }
+
+    /**
+     * Moves [ref]'s `due_at` to `now() + offsetSeconds` inside Postgres so
+     * tests open and close the delivery gate on the database clock — the
+     * due-time boundary is exercised via SQL-side timestamps, never sleeps
+     * and never application-wall-time arithmetic.
+     */
+    internal fun shiftTimerDue(ref: TimerRef, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $TIMER_TABLE_NAME SET due_at = now() + (? * interval '1 second') " +
+                "WHERE workflow_id = ? AND timer_name = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setString(2, ref.workflowId.value)
+            statement.setString(3, ref.name)
+            check(statement.executeUpdate() == 1) { "expected one row for $ref when shifting due_at" }
         }
     }
 
