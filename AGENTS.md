@@ -191,8 +191,10 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **M2 — operability: opened.** Landed: #18 unified `SuspendoException`
   hierarchy (`WorkflowYieldedException` deliberately OUTSIDE it — internal
   control flow, see KDoc), #19 Getting-started guide on the docs site.
-  Queued: #20 `suspendo-micrometer` skeleton (blocked on the maven-publish
-  wiring PR), SQLite backend, Spring starter slices, admin endpoints.
+    Landed instead: micrometer (#24), SQLite (#29), Spring slice 1 (#31),
+  slice 2 Boot starter (#33), admin read/write (#30/#32), run listing (#27),
+  benchmark (#39), maven-publish + Central namespace verified. Queued: #34
+  Postgres TimerJournal (in review), Spring slice 2 Boot health indicator.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo floor 0.70 —
   raised 2026-11-30, actual 0.91), PR template with mandatory verification
   section, worktree protocol for BOTH repos (library + docs), plain-text
