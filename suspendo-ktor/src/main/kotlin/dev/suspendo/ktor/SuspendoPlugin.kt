@@ -1,8 +1,13 @@
 package dev.suspendo.ktor
 
 import dev.suspendo.core.AdminWriteOps
+import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.TimerPoller
+import dev.suspendo.core.TimerRecord
+import dev.suspendo.core.TimerRef
+import dev.suspendo.core.WorkflowId
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationPlugin
@@ -15,9 +20,18 @@ import io.ktor.server.application.log
 import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 /**
  * Attribute key under which the installed plugin exposes its [WorkerHost],
@@ -34,6 +48,15 @@ public val SuspendoWorkerHostKey: AttributeKey<WorkerHost> = AttributeKey("Suspe
 public val SuspendoDrainResultKey: AttributeKey<DrainResult> = AttributeKey("SuspendoDrainResult")
 
 /**
+ * Attribute key under which the plugin exposes the [kotlinx.coroutines.Job] of
+ * its timer poller (the scan loop started by [TimerPoller.start]), when the
+ * `timers { ... }` block is enabled: `application.attributes[SuspendoTimerPollerJobKey]`.
+ * Absent when the block is not enabled; present (and active) from
+ * `ApplicationStarted`, cancelled by shutdown.
+ */
+public val SuspendoTimerPollerJobKey: AttributeKey<Job> = AttributeKey("SuspendoTimerPollerJob")
+
+/**
  * Configuration of the read-only admin routes (issue #28), enabled via
  * `admin { ... }` on [SuspendoConfig]. Disabled by default — security-first,
  * like cohort's endpoints: an operator opts in explicitly.
@@ -44,6 +67,32 @@ public class AdminConfig {
      * Path prefix the admin routes mount under. Defaults to `/admin`.
      */
     public var basePath: String = "/admin"
+}
+
+/**
+ * Configuration of the durable-timer poller (design notes D4), enabled via
+ * `timers { ... }` on [SuspendoConfig]. Disabled by default — an application
+ * without durable sleeps pays for no timer scans.
+ */
+public class TimersConfig {
+
+    /**
+     * How often the poller scans the journal for due timers. A timer fires
+     * within `[dueAt, dueAt + scanInterval]` — the interval is the worst-case
+     * lateness, so size it to the latency budget (the cost is one
+     * `pollDueTimers` query per scan per host). Defaults to 5 seconds.
+     */
+    public var scanInterval: Duration = 5.seconds
+
+    /**
+     * Re-invokes the workflow a due timer belongs to — the host owns the
+     * workflow bodies, so resumption is a callback (the resumed run replays
+     * from the top, completed steps are skipped, and the sleep continues past
+     * its deadline). Required. Invoked on the plugin's timer scope; the plugin
+     * launches each resumption as its own coroutine, so a failing run is
+     * logged and isolated — it never kills the scan loop.
+     */
+    public var resume: (suspend (TimerRecord) -> Unit)? = null
 }
 
 /**
@@ -92,6 +141,26 @@ public class SuspendoConfig {
     public fun admin(block: AdminConfig.() -> Unit) {
         admin = (admin ?: AdminConfig()).apply(block)
     }
+
+    /**
+     * Durable-timer poller configuration (design notes D4); `null` — the
+     * default — keeps it disabled (no timer scans). Enabling with a journal
+     * that does not implement the timer operations fails fast at startup
+     * (see [Suspendo]).
+     */
+    public var timers: TimersConfig? = null
+
+    /**
+     * Enables and configures the durable-timer poller (design notes D4): a
+     * scan loop over [TimersConfig.scanInterval] that delivers every due
+     * timer to [TimersConfig.resume], started with the application and
+     * cancelled before the workers drain. Repeat calls reconfigure the same
+     * [TimersConfig]. Enabling with a journal that lacks the timer
+     * capability fails fast at startup (see [Suspendo]).
+     */
+    public fun timers(block: TimersConfig.() -> Unit) {
+        timers = (timers ?: TimersConfig()).apply(block)
+    }
 }
 
 /**
@@ -102,13 +171,18 @@ public class SuspendoConfig {
  * Lifecycle wiring:
  * - `ApplicationStarted` — raised after all modules (and this plugin) have
  *   installed and before the engine starts accepting traffic; workers
- *   [start][WorkerHost.start] here. (`ApplicationStarting` fires *before*
+ *   [start][WorkerHost.start] here, and so does the timer poller when the
+ *   `timers { ... }` block is enabled. (`ApplicationStarting` fires *before*
  *   module loading in Ktor, so a plugin installed the usual way — inside a
  *   module — would never see it.)
- * - `ApplicationStopping` — workers [drain][WorkerHost.drain] for
- *   [SuspendoConfig.drainTimeout], then are released ([close][WorkerHost.close]);
+ * - `ApplicationStopping` — first the timer poller's scan loop is cancelled
+ *   (when enabled), so no new runs are resumed during the drain; then workers
+ *   [drain][WorkerHost.drain] for [SuspendoConfig.drainTimeout] and are
+ *   released ([close][WorkerHost.close]) — the documented safe order
+ *   (docs site: *Timer poller wiring*).
  * - `ApplicationStopped` — `close` again as a backstop, so no worker
- *   coroutine can outlive the application.
+ *   coroutine can outlive the application; the timer scope is cancelled here
+ *   too, after the drain.
  *
  * Interplay with `server.stop(gracePeriod, timeout)`: Ktor's `gracePeriod` and
  * `timeout` govern in-flight *requests* only — the engine stops the connectors
@@ -134,6 +208,17 @@ public class SuspendoConfig {
  * installs kotlinx-serialization JSON content negotiation, and mounts the
  * read-only listing routes under [AdminConfig.basePath] — see
  * [suspendoAdminRoutes].
+ *
+ * Durable timers (design notes D4) are opt-in via `timers { scanInterval = ...;
+ * resume = { ... } }` — disabled by default (no scans). When enabled, the
+ * plugin runs the [TimerPoller] scan loop on a dedicated supervised scope:
+ * started at `ApplicationStarted`, its job cancelled at `ApplicationStopping`
+ * *before* the worker drain, the scope cancelled at `ApplicationStopped`. Each
+ * due timer is delivered to [TimersConfig.resume] as its own coroutine on that
+ * scope, so a failing run is logged and isolated — it never kills the loop.
+ * Enabling with a journal that does not implement the timer operations fails
+ * fast at install time (see [requireTimerCapability]) — mirroring the admin
+ * capability check above.
  */
 public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin(
     name = "Suspendo",
@@ -172,6 +257,11 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
         }
     }
 
+    // Timer poller (design notes D4) — wired BEFORE the worker subscriptions
+    // below so its ApplicationStopping handler (cancel the scan loop) runs
+    // first and the drain handler second: the documented safe shutdown order.
+    config.timers?.let { installTimerPoller(application, journal, it) }
+
     val host: WorkerHost = PollingWorkerHost(
         workerCount = config.workers,
         poll = { false }, // temporary stub: the claim protocol lands with the engine (#1)
@@ -199,5 +289,88 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
 
     application.monitor.subscribe(ApplicationStopped) {
         host.close()
+    }
+}
+
+/**
+ * Wires the plugin-owned [TimerPoller] (design notes D4) for a non-null
+ * `timers { ... }` configuration — called from the [Suspendo] plugin body
+ * before the worker subscriptions, so the shutdown handlers subscribe in the
+ * documented order: poller cancelled first, workers drain second.
+ *
+ * Fails fast at install time on a non-positive [TimersConfig.scanInterval], a
+ * missing [TimersConfig.resume] callback (the host owns the workflow bodies,
+ * so resumption is a callback), and a journal that does not implement the
+ * timer operations — mirroring the admin capability checks.
+ */
+private fun installTimerPoller(application: Application, journal: Journal, timers: TimersConfig) {
+    require(timers.scanInterval.isPositive()) {
+        "Suspendo timers `scanInterval` must be positive, got ${timers.scanInterval}"
+    }
+    val resume = checkNotNull(timers.resume) {
+        "Suspendo timers require a `resume` callback — the host owns the workflow bodies, so resumption " +
+            "is a callback: set `resume = { timer -> ... }` inside timers { ... } or remove the timers block"
+    }
+    requireTimerCapability(journal)
+
+    // One supervised scope for the scan loop and every run it resumes, deliberately
+    // independent of the application's coroutine context (same policy as the workers).
+    // A failing resumption fails only its own coroutine and is logged here; the scan
+    // loop keeps running. The scope is cancelled at ApplicationStopped, after the drain.
+    val scope = CoroutineScope(
+        SupervisorJob() +
+            CoroutineName("suspendo-timer-poller") +
+            CoroutineExceptionHandler { _, throwable ->
+                if (throwable !is CancellationException) {
+                    application.log.error("Suspendo timer resumption failed", throwable)
+                }
+            },
+    )
+    val poller = TimerPoller(
+        journal = journal,
+        clock = Clock.system,
+        scanInterval = timers.scanInterval.toJavaDuration(),
+        // Launch, never run inline (timer-poller-wiring docs): a failing run
+        // fails its own coroutine on the scope, not the scan loop.
+        resume = { timer -> scope.launch { resume(timer) } },
+    )
+
+    application.monitor.subscribe(ApplicationStarted) {
+        application.attributes.put(SuspendoTimerPollerJobKey, poller.start(scope))
+    }
+    application.monitor.subscribe(ApplicationStopping) {
+        // Cancels the job, not the scope: runs the poller already resumed keep
+        // going through the drain; the scope itself is cancelled at
+        // ApplicationStopped, after the drain (the third step of the documented
+        // shutdown order).
+        application.attributes.getOrNull(SuspendoTimerPollerJobKey)?.cancel()
+    }
+    application.monitor.subscribe(ApplicationStopped) {
+        scope.cancel() // backstop: no scan or resumed run outlives the application
+    }
+}
+
+/**
+ * Fail-fast capability check for the `timers { ... }` block: a journal that
+ * does not implement the timer operations must be rejected at startup, not on
+ * the first scan.
+ *
+ * [Journal] *extends* `dev.suspendo.core.TimerJournal`, so every journal
+ * implements the interface statically — the capability is behavioral: a backend
+ * that has not implemented the timer operations inherits [TimerJournal]'s
+ * throwing defaults. A read-only probe of [TimerJournal.lookupTimer] with a
+ * synthetic ref distinguishes the two: a capable backend returns (null for an
+ * unknown ref), an incapable one throws `UnsupportedOperationException`.
+ */
+private fun requireTimerCapability(journal: Journal) {
+    val probeRef = TimerRef(WorkflowId("suspendo-timer-capability-probe"), "probe")
+    try {
+        runBlocking { journal.lookupTimer(probeRef) }
+    } catch (e: UnsupportedOperationException) {
+        throw IllegalStateException(
+            "Suspendo timers require a journal implementing the timer protocol (dev.suspendo.core.TimerJournal) " +
+                "— ${journal::class.qualifiedName} does not — use a capable backend or remove the timers block",
+            e,
+        )
     }
 }
