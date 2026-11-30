@@ -11,8 +11,9 @@ import java.util.UUID
 /**
  * Postgres-specific row semantics beyond the backend-neutral protocol
  * contract (Testcontainers; requires a Docker daemon — see the module README):
- * attempt counting, database-owned updated_at, jsonb payload normalization,
- * and the physical shape of a FAILED row.
+ * attempt counting, the FAILED-record lifecycle (not terminal: re-runs return
+ * to RUNNING and completions supersede failures), database-owned updated_at,
+ * jsonb payload normalization, and the physical shape of a FAILED row.
  */
 class PostgresJournalRowSemanticsSpec : FunSpec({
 
@@ -30,6 +31,29 @@ class PostgresJournalRowSemanticsSpec : FunSpec({
             val row = TestPostgres.storedRow(ref)
             row.status shouldBe "COMPLETED"
             row.attempt shouldBe 2
+        }
+
+        test("markRunning returns a FAILED step to RUNNING — failed is not terminal") {
+            val ref = newRef("charge")
+            journal.fail(ref, StepOutcome.Failed("gateway down", retryable = false))
+            journal.markRunning(ref) // the re-execution attempt begins
+            journal.lookup(ref).shouldBeNull()
+            val row = TestPostgres.storedRow(ref)
+            row.status shouldBe "RUNNING"
+            row.attempt shouldBe 2 // the re-attempt is counted
+            row.errorMessage.shouldBeNull()
+            row.retryable.shouldBeNull()
+        }
+
+        test("a completion superseding a failure clears the failure detail") {
+            val ref = newRef("charge")
+            journal.fail(ref, StepOutcome.Failed("gateway down", retryable = true))
+            journal.complete(ref, StepOutcome.Completed(RETRY_PAYLOAD))
+            val row = TestPostgres.storedRow(ref)
+            row.status shouldBe "COMPLETED"
+            row.payload shouldBe RETRY_PAYLOAD
+            row.errorMessage.shouldBeNull()
+            row.retryable.shouldBeNull()
         }
 
         test("updated_at is written by the database clock, never the app") {
@@ -58,3 +82,4 @@ class PostgresJournalRowSemanticsSpec : FunSpec({
 })
 
 private const val CANONICAL_PAYLOAD = """{"amount": 42}"""
+private const val RETRY_PAYLOAD = """{"attempt": 2}"""

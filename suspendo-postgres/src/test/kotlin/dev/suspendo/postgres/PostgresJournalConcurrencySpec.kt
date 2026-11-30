@@ -20,7 +20,9 @@ import java.util.UUID
  * Workers are parked on a gate so every completion is truly in flight at the
  * same moment, then released simultaneously: the unique index on
  * (workflow_id, step_name) plus the ON CONFLICT guard must let exactly one
- * worker record its result, with that same result visible to all of them.
+ * worker record its result, with that same result visible to all of them —
+ * for an unjournaled step, a RUNNING step, and a FAILED step (failed is not
+ * terminal, but only one re-attempt's completion may land).
  */
 class PostgresJournalConcurrencySpec : FunSpec({
 
@@ -46,6 +48,23 @@ class PostgresJournalConcurrencySpec : FunSpec({
         test("racing completions of a RUNNING step: the row is completed exactly once") {
             val ref = StepRef(WorkflowId("wf-race-" + UUID.randomUUID()), "charge")
             journal.markRunning(ref)
+            val payloads = (1..WORKERS).map { """{"worker": "$it"}""" }
+
+            val outcomes = raceComplete(journal, ref, payloads)
+
+            TestPostgres.journalRowCount(ref) shouldBe 1
+            val winner = checkNotNull((journal.lookup(ref) as? StepOutcome.Completed)?.payload) {
+                "the step must be completed after the race"
+            }
+            payloads.contains(winner) shouldBe true
+            outcomes.forEach { observed ->
+                observed shouldBe StepOutcome.Completed(winner)
+            }
+        }
+
+        test("racing completions of a FAILED step: the re-attempt supersedes it exactly once") {
+            val ref = StepRef(WorkflowId("wf-race-" + UUID.randomUUID()), "charge")
+            journal.fail(ref, StepOutcome.Failed("gateway down", retryable = false))
             val payloads = (1..WORKERS).map { """{"worker": "$it"}""" }
 
             val outcomes = raceComplete(journal, ref, payloads)

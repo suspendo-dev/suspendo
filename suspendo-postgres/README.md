@@ -39,15 +39,17 @@ database transaction at the default READ COMMITTED level.
 
 - `lookup` returns the recorded outcome; `null` while the step is RUNNING or
   unknown.
-- `markRunning` inserts a RUNNING row (attempt 1) or counts one more attempt
-  on an already-RUNNING row (crash + replay); it never resurrects a COMPLETED
-  or FAILED row.
+- `markRunning` records the attempt now in flight: inserts a RUNNING row
+  (attempt 1), counts one more attempt on an already-RUNNING row (crash +
+  replay), and returns a FAILED row to RUNNING with its failure cleared
+  (failed is not terminal — the next attempt re-executes). A COMPLETED row is
+  never touched: the recorded result of a completed step is terminal.
 - `complete` runs one transaction: an `INSERT ... ON CONFLICT` upsert that
-  only transitions absent/RUNNING rows to COMPLETED, followed by a read-back
-  of the committed row in the same transaction. Two racing workers can never
-  record different results — the loser's upsert branch is filtered out by the
-  `WHERE status = 'RUNNING'` guard — and a duplicate completion never
-  overwrites a recorded outcome.
+  transitions any non-COMPLETED row (absent, RUNNING, FAILED) to COMPLETED,
+  followed by a read-back of the committed row in the same transaction. Two
+  racing workers can never record different results — the loser's upsert
+  branch is filtered out by the `WHERE status <> 'COMPLETED'` guard — and a
+  duplicate completion never overwrites the recorded outcome.
 - `fail` upserts unconditionally (a failure replaces whatever was recorded,
   clearing any result payload) — matching `InMemoryJournal`.
 - Payloads are `jsonb`: they must be valid JSON; Postgres normalizes their

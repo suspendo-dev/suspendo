@@ -11,7 +11,10 @@ import java.util.UUID
 
 /**
  * The journal protocol contract (issue #5) every backend must satisfy,
- * mirroring the InMemoryJournal spec in suspendo-core.
+ * mirroring the InMemoryJournal spec in suspendo-core, including its final
+ * completion rule: an existing Completed record is terminal, while a Failed
+ * record is superseded by the next attempt's completion (failed re-executes
+ * on replay).
  *
  * Kept local to suspendo-postgres for now: issue #8 will publish the shared
  * contract spec in suspendo-test, and a follow-up replaces this base with it.
@@ -54,11 +57,11 @@ public abstract class JournalContractSpec(
             journal.lookup(ref) shouldBe StepOutcome.Completed(CANONICAL_PAYLOAD)
         }
 
-        test("completion cannot overwrite a recorded failure") {
+        test("a completed re-attempt supersedes a failed record — failed is not terminal") {
             val ref = newRef("charge")
-            journal.fail(ref, StepOutcome.Failed("smtp down", retryable = true))
-            journal.complete(ref, StepOutcome.Completed(CANONICAL_PAYLOAD))
-            journal.lookup(ref) shouldBe StepOutcome.Failed("smtp down", retryable = true)
+            journal.fail(ref, StepOutcome.Failed("gateway down", retryable = false))
+            journal.complete(ref, StepOutcome.Completed(RETRY_PAYLOAD))
+            journal.lookup(ref) shouldBe StepOutcome.Completed(RETRY_PAYLOAD)
         }
 
         test("a failed step is journaled with retryability") {
@@ -89,16 +92,10 @@ public abstract class JournalContractSpec(
             journal.markRunning(ref)
             journal.lookup(ref) shouldBe StepOutcome.Completed(CANONICAL_PAYLOAD)
         }
-
-        test("markRunning on a failed step keeps the recorded outcome") {
-            val ref = newRef("charge")
-            journal.fail(ref, StepOutcome.Failed("boom", retryable = false))
-            journal.markRunning(ref)
-            journal.lookup(ref) shouldBe StepOutcome.Failed("boom", retryable = false)
-        }
     }
 })
 
 private const val CANONICAL_PAYLOAD = """{"amount": 42}"""
 private const val DUPLICATE_PAYLOAD = """{"amount": 43}"""
+private const val RETRY_PAYLOAD = """{"attempt": 2}"""
 private const val OTHER_PAYLOAD = """{"amount": 7}"""

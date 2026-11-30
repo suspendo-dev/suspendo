@@ -21,30 +21,35 @@ private val SELECT_OUTCOME = """
 """.trimIndent()
 
 /**
- * RUNNING is idempotent: absent row inserts attempt 1, an existing RUNNING row
- * counts one more attempt (crash + replay), and COMPLETED/FAILED rows are
- * never touched — a late markRunning must not resurrect a journaled outcome.
+ * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
+ * RUNNING rows count one more attempt (crash + replay), FAILED rows return to
+ * RUNNING (failed is not terminal — the next attempt re-executes) with their
+ * recorded failure cleared. Only COMPLETED rows are never touched — the
+ * recorded result of a completed step is terminal.
  */
 private val MARK_RUNNING = """
     INSERT INTO $TABLE_NAME (workflow_id, step_name, status, updated_at)
     VALUES (?, ?, '${StepStatus.RUNNING.name}', now())
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET attempt = $TABLE_NAME.attempt + 1, updated_at = now()
-    WHERE $TABLE_NAME.status = '${StepStatus.RUNNING.name}'
+    SET status = '${StepStatus.RUNNING.name}', payload = NULL, error_message = NULL, retryable = NULL,
+        attempt = $TABLE_NAME.attempt + 1, updated_at = now()
+    WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
 /**
- * COMPLETED is journal-exactly-once: absent or RUNNING rows transition to
- * COMPLETED with the given payload; an existing COMPLETED (or FAILED) row is
- * left untouched, so a duplicate completion can never overwrite the recorded
- * result — the racing loser's DO UPDATE branch is filtered out by the WHERE.
+ * COMPLETED is journal-exactly-once: absent, RUNNING, or FAILED rows
+ * transition to COMPLETED with the given payload (a failed record is not
+ * terminal — the re-attempt's completion supersedes it), while an existing
+ * COMPLETED row is left untouched: a duplicate completion can never overwrite
+ * the recorded result — the racing loser's DO UPDATE branch is filtered out
+ * by the WHERE, and both workers read back the winner's payload.
  */
 private val COMPLETE_STEP = """
     INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at)
     VALUES (?, ?, '${StepStatus.COMPLETED.name}', CAST(? AS jsonb), now())
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), updated_at = now()
-    WHERE $TABLE_NAME.status = '${StepStatus.RUNNING.name}'
+    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), error_message = NULL, retryable = NULL, updated_at = now()
+    WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
 /**
@@ -92,7 +97,7 @@ public class PostgresJournal(private val dataSource: DataSource) : Journal {
         }
     }
 
-    /** Records or re-counts a RUNNING attempt; never resurrects a journaled outcome. */
+    /** Records or re-counts the attempt now in flight; only a COMPLETED record is left untouched. */
     override suspend fun markRunning(ref: StepRef) {
         transaction(dataSource) { connection ->
             connection.prepareStatement(MARK_RUNNING).use { statement ->
@@ -108,6 +113,9 @@ public class PostgresJournal(private val dataSource: DataSource) : Journal {
      * above plus a read-back of the committed row in the same transaction —
      * two racing workers observe the same recorded result, and the read-back
      * failing to find a row means the journal is corrupt (loud failure).
+     *
+     * An existing COMPLETED record is terminal and never overwritten; a
+     * FAILED record (or a RUNNING attempt) is superseded by this completion.
      */
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
         val recorded = transaction(dataSource) { connection ->
