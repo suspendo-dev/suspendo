@@ -1,13 +1,18 @@
 package dev.suspendo.ktor
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.RunListing
+import io.ktor.serialization.kotlinx.json.json
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationPlugin
 import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopped
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.createApplicationPlugin
+import io.ktor.server.application.install
 import io.ktor.server.application.log
+import io.ktor.server.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.server.routing.routing
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.runBlocking
 import kotlin.time.Duration
@@ -26,6 +31,19 @@ public val SuspendoWorkerHostKey: AttributeKey<WorkerHost> = AttributeKey("Suspe
  * stopped: `application.attributes[SuspendoDrainResultKey]`.
  */
 public val SuspendoDrainResultKey: AttributeKey<DrainResult> = AttributeKey("SuspendoDrainResult")
+
+/**
+ * Configuration of the read-only admin routes (issue #28), enabled via
+ * `admin { ... }` on [SuspendoConfig]. Disabled by default — security-first,
+ * like cohort's endpoints: an operator opts in explicitly.
+ */
+public class AdminConfig {
+
+    /**
+     * Path prefix the admin routes mount under. Defaults to `/admin`.
+     */
+    public var basePath: String = "/admin"
+}
 
 /**
  * Configuration of the [Suspendo] plugin:
@@ -56,6 +74,23 @@ public class SuspendoConfig {
      * with `server.stop(gracePeriod, timeout)`). Defaults to 30 seconds.
      */
     public var drainTimeout: Duration = 30.seconds
+
+    /**
+     * Admin routes configuration (issue #28); `null` — the default — keeps
+     * them disabled (no routes registered).
+     */
+    public var admin: AdminConfig? = null
+
+    /**
+     * Enables and configures the read-only admin routes (issue #28):
+     * `GET {basePath}/runs` and `GET {basePath}/runs/{workflowId}` served
+     * from the journal's `RunListing` capability. Repeat calls reconfigure
+     * the same [AdminConfig]. Enabling with a journal that lacks the
+     * capability fails fast at startup (see [Suspendo]).
+     */
+    public fun admin(block: AdminConfig.() -> Unit) {
+        admin = (admin ?: AdminConfig()).apply(block)
+    }
 }
 
 /**
@@ -91,6 +126,13 @@ public class SuspendoConfig {
  * Workers run in a dedicated supervised scope, deliberately independent of the
  * application's coroutine context — Ktor cancelling its own context at stop
  * does not cancel them; the handlers above are the only thing that does.
+ *
+ * Admin routes (issue #28) are opt-in via `admin { basePath = ... }` —
+ * disabled by default. When enabled, the plugin fails fast here (install
+ * time) unless the configured journal implements `dev.suspendo.core.RunListing`,
+ * installs kotlinx-serialization JSON content negotiation, and mounts the
+ * read-only listing routes under [AdminConfig.basePath] — see
+ * [suspendoAdminRoutes].
  */
 public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin(
     name = "Suspendo",
@@ -100,8 +142,29 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
 
     require(config.workers > 0) { "Suspendo `workers` must be positive, got ${config.workers}" }
     check(config.drainTimeout.isPositive()) { "Suspendo `drainTimeout` must be positive, got $config.drainTimeout" }
-    checkNotNull(config.journal) {
+    val journal: Journal = checkNotNull(config.journal) {
         "Suspendo requires a journal — set `journal = ...` inside install(Suspendo) { ... }"
+    }
+
+    val admin = config.admin
+    if (admin != null) {
+        require(admin.basePath.isNotBlank()) {
+            "Suspendo admin `basePath` must not be blank, got ${admin.basePath}"
+        }
+        check(journal is RunListing) {
+            "Suspendo admin routes require a journal implementing dev.suspendo.core.RunListing " +
+                "(${journal::class.qualifiedName} does not) — use a capable backend or disable admin"
+        }
+        // The admin routes serve JSON via Ktor's standard content negotiation
+        // (issue #28). Installing here keeps `install(Suspendo)` self-contained;
+        // if the application configures its own ContentNegotiation *after*
+        // installing Suspendo, that configuration wins and serves these routes.
+        application.install(ContentNegotiation) {
+            json()
+        }
+        application.routing {
+            suspendoAdminRoutes(basePath = admin.basePath, listing = journal)
+        }
     }
 
     val host: WorkerHost = PollingWorkerHost(
