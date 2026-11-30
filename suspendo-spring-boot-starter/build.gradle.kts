@@ -48,13 +48,14 @@ tasks.withType<Test>().configureEach {
     finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
 }
 
-// Same gate as the M2 raise (floor is 0.70; never lower to make a PR pass).
+// Same gate as suspendo-core (floor raised to 0.80 in issue #56; never lower
+// to make a PR pass).
 tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
     violationRules {
         rule {
             limit {
                 counter = "LINE"
-                minimum = "0.70".toBigDecimal()
+                minimum = "0.80".toBigDecimal()
             }
         }
     }

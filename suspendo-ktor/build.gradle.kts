@@ -1,9 +1,13 @@
+import org.gradle.testing.jacoco.tasks.JacocoCoverageVerification
+import org.gradle.testing.jacoco.tasks.JacocoReport
+
 plugins {
     kotlin("jvm")
     // Codegen for the admin routes' @Serializable JSON DTOs (issue #28).
     kotlin("plugin.serialization")
     id("io.gitlab.arturbosch.detekt")
     id("com.vanniktech.maven.publish")
+    jacoco
 }
 
 detekt {
@@ -31,4 +35,30 @@ dependencies {
 
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
+    // coverage report after every test run; XML consumed by CI
+    finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
+}
+
+// Same gate as suspendo-core (floor 0.80 in issue #56; never lower to make a
+// PR pass).
+tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
+    violationRules {
+        rule {
+            limit {
+                counter = "LINE"
+                minimum = "0.80".toBigDecimal()
+            }
+        }
+    }
+}
+
+tasks.named("check") {
+    dependsOn("jacocoTestCoverageVerification")
+}
+
+tasks.named<JacocoReport>("jacocoTestReport") {
+    reports {
+        xml.required = true
+        html.required = true
+    }
 }

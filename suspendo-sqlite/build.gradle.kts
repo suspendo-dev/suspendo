@@ -38,13 +38,14 @@ tasks.withType<Test>().configureEach {
     finalizedBy("jacocoTestReport", "jacocoTestCoverageVerification")
 }
 
-// Same gate as the other modules (floor calibrated at 0.40 line coverage).
+// Same gate as the other modules (floor raised to 0.80 in issue #56; never
+// lower to make a PR pass).
 tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
     violationRules {
         rule {
             limit {
                 counter = "LINE"
-                minimum = "0.40".toBigDecimal()
+                minimum = "0.80".toBigDecimal()
             }
         }
     }
