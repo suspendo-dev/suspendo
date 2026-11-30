@@ -105,6 +105,25 @@ generate `./gradlew` if it is missing.
 - `.github/` workflows and templates, `config/detekt/detekt.yml`
 - `AGENTS.md`, this section, milestone/label administration
 
+### Release secrets (owner to fill)
+
+The release workflow (`.github/workflows/release.yml`, trigger: tags `v*`)
+reads these repository secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
+properties (vanniktech publishing convention). The owner creates them in
+**Settings → Secrets and variables → Actions** — never commit the values:
+
+| Repository secret | Purpose |
+|---|---|
+| `ORG_GRADLE_PROJECT_mavenCentralUsername` | Central Portal user token (username part) |
+| `ORG_GRADLE_PROJECT_mavenCentralPassword` | Central Portal user token (password part) |
+| `ORG_GRADLE_PROJECT_signingInMemoryKey` | ASCII-armored private GPG key (`gpg --export-secret-keys --armor <key id>`) |
+| `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | The GPG key's passphrase (only if the key has one) |
+
+Optional: `ORG_GRADLE_PROJECT_signingInMemoryKeyId` — only when the secret key
+contains more than one subkey and the wrong one is picked. The namespace
+`io.github.suspendo-dev` must be verified once on the Central Portal before
+the first release.
+
 ### Merge policy
 
 **Internal PRs** (authored by our agents via the project account): merged by
