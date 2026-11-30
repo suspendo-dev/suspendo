@@ -112,6 +112,10 @@ CI is green, the diff matches the issue scope, and verification section is
 plausible. There is no human review layer by design — the CI gates (tests +
 detekt strict + coverage floor) are the review.
 
+`main` is branch-protected: pull request + green `build` check required,
+force-push and deletion disabled, approvals not required (CI is the reviewer).
+The orchestrator retains an admin bypass for hotfixes — use it sparingly.
+
 ### Task sizing (project rule)
 
 - **One issue = one small PR.** Target diff ≤ ~400 changed lines. If an issue
