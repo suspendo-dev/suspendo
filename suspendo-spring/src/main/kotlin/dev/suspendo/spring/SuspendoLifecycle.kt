@@ -1,0 +1,86 @@
+package dev.suspendo.spring
+
+import dev.suspendo.core.Journal
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.runBlocking
+import org.apache.commons.logging.LogFactory
+import org.springframework.context.SmartLifecycle
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Spring lifecycle adapter for the Suspendo workers (slice 1 of the Spring
+ * integration): a [SmartLifecycle] that starts the worker coroutines at
+ * context refresh and stops them with drain-aware shutdown semantics — stop
+ * pulling new work, wait for in-flight work (bounded), release. Mirrors the
+ * ktor plugin's `ApplicationStarted`/`ApplicationStopping` wiring.
+ *
+ * Phase decision — [getPhase] returns [SmartLifecycle.DEFAULT_PHASE]
+ * (`Integer.MAX_VALUE`), deliberately the highest conventional phase.
+ * Spring stops `SmartLifecycle` beans in *descending* phase order, and the
+ * web-server lifecycles an application typically runs below it sit at
+ * `SmartLifecycle.DEFAULT_PHASE - 1024` (graceful shutdown) and
+ * `DEFAULT_PHASE - 2048` (server stop) in Spring Boot (verified against
+ * `WebServerApplicationContext`). Workers therefore drain *before* the web
+ * layer begins shutting down: no worker keeps polling into a dying process,
+ * and because the drain is bounded by [SuspendoSettings.drainTimeout], the
+ * context can never hang on us. The trade-off — HTTP requests arriving during
+ * our drain may enqueue steps whose workers are already winding down — is
+ * safe by the journal protocol (the step engine replays unfinished steps on
+ * the next start), only wasteful.
+ *
+ * `stop` blocks the caller for up to [SuspendoSettings.drainTimeout] (the
+ * suspend drain is bridged with `runBlocking`, like the ktor plugin's
+ * handlers), then always calls [WorkerHost.close] — even after a timeout — so
+ * no worker coroutine can outlive the context. Workers run in a dedicated
+ * supervised scope, independent of any application coroutine context.
+ */
+public class SuspendoLifecycle(
+    /**
+     * The journal the workers poll. Exposed for diagnostics; workers pull
+     * from it once the engine claim protocol lands (slice 2+) — until then
+     * they idle-poll exactly like the ktor plugin's M1 stub.
+     */
+    public val journal: Journal,
+    private val settings: SuspendoSettings,
+    private val poll: suspend () -> Boolean = { false },
+) : SmartLifecycle {
+
+    private val host: PollingWorkerHost = PollingWorkerHost(workerCount = settings.workers, poll = poll)
+    private val running = AtomicBoolean(false)
+
+    override fun start() {
+        if (running.compareAndSet(false, true)) host.start()
+    }
+
+    override fun stop() {
+        if (!running.compareAndSet(true, false)) {
+            // Not started, or already stopped — SmartLifecycle allows stop
+            // without a prior start. No-op; the default stop(callback) still
+            // runs its callback because it delegates here.
+            return
+        }
+        val result = runBlocking { host.drain(settings.drainTimeout) }
+        if (result == DrainResult.TimedOut) {
+            log.warn(
+                "Suspendo drain timed out after ${settings.drainTimeout} — in-flight workers were cancelled"
+            )
+        }
+        host.close()
+    }
+
+    override fun isRunning(): Boolean = running.get()
+
+    override fun isAutoStartup(): Boolean = true
+
+    override fun getPhase(): Int = SmartLifecycle.DEFAULT_PHASE
+
+    /** Jobs of the launched workers; internal, for tests and diagnostics. */
+    internal fun workerJobs(): List<Job> = host.workerJobs()
+
+    /** Whether draining has begun; internal, for tests. */
+    internal fun isDraining(): Boolean = host.isDraining()
+
+    private companion object {
+        private val log = LogFactory.getLog(SuspendoLifecycle::class.java)
+    }
+}
