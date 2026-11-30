@@ -107,14 +107,22 @@ generate `./gradlew` if it is missing.
 
 ### Merge policy
 
-PRs are merged by the **orchestrator** (not by the authoring agent) once:
-CI is green, the diff matches the issue scope, and verification section is
-plausible. There is no human review layer by design — the CI gates (tests +
-detekt strict + coverage floor) are the review.
+**Internal PRs** (authored by our agents via the project account): merged by
+the **orchestrator** once CI is green, the diff matches the issue scope, and
+the verification section is plausible. There is no human review layer here by
+design — the CI gates (tests + detekt strict + coverage floor) are the review.
 
-`main` is branch-protected: pull request + green `build` check required,
-force-push and deletion disabled, approvals not required (CI is the reviewer).
-The orchestrator retains an admin bypass for hotfixes — use it sparingly.
+**External PRs** (from anyone outside the project account): **the owner
+(`@Inf1um`) is the reviewer.** CODEOWNERS (`* @Inf1um`) + branch protection
+require the owner's approval on every PR, and a non-collaborator cannot
+approve their own contribution — so an external PR physically cannot merge
+without the owner's review. The orchestrator and agents must NEVER merge or
+admin-bypass an external PR; if one arrives, label it and notify the owner.
+
+`main` is branch-protected: pull request + green `build` check + owner
+approval required, force-push and deletion disabled. The orchestrator retains
+an admin bypass for internal hotfixes and internal PR merges — use it
+sparingly and never for external contributions.
 
 ### Task sizing (project rule)
 
