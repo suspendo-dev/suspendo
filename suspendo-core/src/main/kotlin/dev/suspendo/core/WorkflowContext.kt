@@ -1,8 +1,12 @@
 package dev.suspendo.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.TimeoutCancellationException
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.withTimeout
 import java.time.Duration
-import kotlin.time.Duration as RetryDuration
+import kotlin.coroutines.coroutineContext
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Receiver of a [Suspendo.workflow] body — the handle through which workflow
@@ -20,7 +24,7 @@ public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
     private val journal: Journal,
     public val clock: Clock,
-    private val delayFn: suspend (RetryDuration) -> Unit,
+    private val delayFn: suspend (KotlinDuration) -> Unit,
 ) {
 
     private val declaredStepNames = mutableSetOf<String>()
@@ -28,7 +32,7 @@ public class WorkflowContext internal constructor(
     private val declaredTimerNames = mutableSetOf<String>()
 
     /**
-     * Executes one durable step (design notes, D2 + D3 + D8).
+     * Executes one durable step (design notes, D2 + D3 + D8 + D9).
      *
      * Journal semantics for `([workflowId], [name])`:
      *  1. A *completed* record short-circuits the step — the recorded payload
@@ -45,10 +49,25 @@ public class WorkflowContext internal constructor(
      *       single-attempt steps (`maxAttempts == 1`) rethrow the original
      *       exception unchanged, while multi-attempt steps fail with
      *       [StepRetriesExhaustedException] carrying all attempt causes.
+     *     - [block] exceeds [timeout] → the block coroutine is cancelled
+     *       (`kotlinx.coroutines.withTimeout`, measured **per attempt** — each
+     *       retry gets a fresh window) and the timeout is journaled as a
+     *       `Failed(timeout message, retryable, attempt)` and treated exactly
+     *       like a thrown failure: it shares the retry budget and attempt
+     *       counter with thrown failures, and as the final failure it surfaces
+     *       as [StepTimedOutException] (single-attempt) or as the last cause of
+     *       [StepRetriesExhaustedException] (multi-attempt). The default
+     *       [KotlinDuration.INFINITE] disables the timeout entirely — steps
+     *       that do not opt in keep the exact pre-timeout semantics.
      *     - [CancellationException] propagates immediately **without**
      *       journaling a failure and **without** retrying — a cancelled step is
      *       unfinished, not failed, so a later replay re-executes it (design
-     *       notes, open question 2).
+     *       notes, open question 2). This covers **external** cancellation
+     *       only; the engine's own timeout cancellation is converted to a step
+     *       failure (above). An outer `withTimeout` cancelling the whole
+     *       workflow counts as external: it reaches the engine as a
+     *       [TimeoutCancellationException], but only after this coroutine is
+     *       already cancelled, which is how the two are told apart.
      *
      * Retry attempt counting is scoped to one workflow invocation in M1
      * (cross-restart retry budgets belong to recovery, design notes D5).
@@ -63,6 +82,17 @@ public class WorkflowContext internal constructor(
      * This is the workflow author's responsibility — the same contract
      * DBOS/Restate give their users; the engine cannot make arbitrary code
      * idempotent.
+     *
+     * ## Timeout does not un-happen anything
+     *
+     * A [timeout] fires by **cancelling** the block coroutine — and
+     * cancellation is cooperative: the block stops at its next suspension
+     * point, but a side effect it already performed (an HTTP call sent, a row
+     * written, an email dispatched) **has happened**. The journaled timeout
+     * failure and any retry then run the body again on top of those effects.
+     * A step that sets [timeout] — even more than one that only opts into
+     * [retry] — must be idempotent under partial execution, or its effects
+     * must carry an idempotency key of `workflowId + step name`.
      *
      * Step names are unique per workflow invocation: registering [name] twice
      * in one run fails fast with [DuplicateStepException] (the journal is
@@ -79,8 +109,14 @@ public class WorkflowContext internal constructor(
      * resumed run re-executes it and the sleep continues from the journal
      * record (see [delayUntil]).
      */
+    // LongParameterList: timeout and retry are independent opt-in knobs of a
+    // durable step (D8 + D9); every caller uses named arguments, so the
+    // defaults keep the plain `step(name) { ... }` shape. Same rationale as
+    // Suspendo.workflow's suppress.
+    @Suppress("LongParameterList")
     public suspend fun step(
         name: String,
+        timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         block: suspend () -> String?,
     ): String? {
@@ -92,37 +128,91 @@ public class WorkflowContext internal constructor(
         if (recorded is StepOutcome.Completed) {
             return recorded.payload
         }
-        return executeWithRetries(ref, retry, block)
+        return executeWithRetries(ref, timeout, retry, block)
     }
 
+    // LongParameterList: private mirror of the `step` signature — timeout and
+    // retry are the same independent opt-in knobs, threaded through untouched.
+    @Suppress("LongParameterList")
     private suspend fun executeWithRetries(
         ref: StepRef,
+        timeout: KotlinDuration,
         retry: RetryPolicy,
         block: suspend () -> String?,
     ): String? {
         val causes = mutableListOf<Throwable>()
         for (attempt in 1..retry.maxAttempts) {
             journal.markRunning(ref)
-            val result = runCatching { block() }
+            val result = runAttempt(timeout, block)
             if (result.isSuccess) {
                 val payload = result.getOrNull()
                 journal.complete(ref, StepOutcome.Completed(payload))
                 return payload
             }
             val failure = result.exceptionOrNull() ?: error("failed step result without exception")
-            if (failure is CancellationException || failure is WorkflowYieldedException) {
+            val effectiveFailure = classifyFailure(failure, ref, timeout)
+            if (effectiveFailure == null) {
                 // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
                 throw failure
             }
             val willRetry = attempt < retry.maxAttempts
-            journal.fail(ref, StepOutcome.Failed(failure.message, retryable = willRetry, attempt = attempt))
-            causes += failure
+            journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt))
+            causes += effectiveFailure
             if (willRetry) {
                 delayFn(retry.delayAfter(attempt))
             }
         }
         throw exhaustedException(ref, causes)
     }
+
+    /**
+     * The engine's verdict on a failed attempt (design notes, D9): a
+     * [StepTimedOutException] when the engine's own timeout fired; `null` when
+     * the failure must propagate unchanged — an external cancellation of the
+     * run (host shutdown, admin kill) or a durable-sleep yield; the failure
+     * itself for anything thrown by the body. An outer `withTimeout` around
+     * the whole workflow also cancels this coroutine, so "a timeout that fired
+     * while the coroutine is still active" is exactly what separates our
+     * timeout from an external cancellation.
+     */
+    private suspend fun classifyFailure(failure: Throwable, ref: StepRef, timeout: KotlinDuration): Throwable? {
+        if (failure is TimeoutCancellationException && coroutineContext.isActive) {
+            return StepTimedOutException(ref.workflowId, ref.name, timeout)
+        }
+        if (failure is CancellationException || failure is WorkflowYieldedException) return null
+        return failure
+    }
+
+    /**
+     * Runs one attempt of [block] under [timeout] and reports its outcome as a
+     * [Result]. The block's failure is carried across `withTimeout`'s coroutine
+     * boundary as a **value** ([CapturedStepResult]), not rethrown from inside
+     * it — kotlinx stack-trace recovery clones every exception that crosses a
+     * coroutine boundary, and step failures must keep their original identity
+     * (D8: single-attempt steps rethrow "the original exception unchanged").
+     * The boundary's own failures — this timeout firing or an outer
+     * `withTimeout` cancelling the run — are caught as throwables exactly as
+     * thrown ([TimeoutCancellationException] is never cloned by recovery).
+     */
+    // TooGenericExceptionCaught: a step attempt must capture *any* failure the
+    // body throws and carry it across the withTimeout boundary as a value —
+    // rethrowing it there is exactly what recovery would clone.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun runAttempt(timeout: KotlinDuration, block: suspend () -> String?): Result<String?> =
+        try {
+            when (val captured = withTimeout(timeout) {
+                try {
+                    CapturedStepResult.Success(block())
+                } catch (original: Throwable) {
+                    CapturedStepResult.Failure(original)
+                }
+            }) {
+                is CapturedStepResult.Success -> Result.success(captured.payload)
+                is CapturedStepResult.Failure -> Result.failure(captured.original)
+            }
+        } catch (boundary: Throwable) {
+            Result.failure(boundary)
+        }
 
     private fun exhaustedException(ref: StepRef, causes: List<Throwable>): Throwable =
         if (causes.size == 1) {
@@ -185,4 +275,19 @@ public class WorkflowContext internal constructor(
         }
         throw WorkflowYieldedException(workflowId, ref)
     }
+}
+
+/**
+ * A step attempt's outcome carried as a value across `withTimeout`'s coroutine
+ * boundary ([WorkflowContext.runAttempt]) so the block's own exception never
+ * crosses the boundary as a thrown exception — kotlinx stack-trace recovery
+ * would clone it and break the "original exception unchanged" contract (D8).
+ * Internal control-flow detail of the step engine, not part of the API.
+ */
+private sealed interface CapturedStepResult {
+    /** The block returned a payload — the attempt completed inside its window. */
+    data class Success(val payload: String?) : CapturedStepResult
+
+    /** The block threw — [original] is rethrown outside the boundary untouched. */
+    data class Failure(val original: Throwable) : CapturedStepResult
 }
