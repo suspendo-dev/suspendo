@@ -17,7 +17,7 @@ public enum class StepStatus {
 
 /**
  * Journal-recorded outcome of a step. [Completed] carries the serialized
- * result payload (design notes, open question 1: payload vs memo-only).
+ * result payload (design notes, D7: serialized step result payloads).
  */
 public sealed interface StepOutcome {
     public data class Completed(public val payload: String?) : StepOutcome
