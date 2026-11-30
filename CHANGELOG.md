@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `publishToMavenLocal` no longer requires signing keys for non-SNAPSHOT versions — the documented getting-started bootstrap works without any signing setup.
+
 ## 0.1.0 (2026-11-30)
 
 First usable milestone: a durable step engine with Postgres and SQLite journals,
