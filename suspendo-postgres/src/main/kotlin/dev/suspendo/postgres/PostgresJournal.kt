@@ -9,17 +9,26 @@ import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
+import dev.suspendo.core.TimerRecord
+import dev.suspendo.core.TimerRef
+import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
+import java.sql.ResultSet
 import java.sql.SQLException
+import java.time.Instant
 import java.time.OffsetDateTime
+import java.time.ZoneOffset
 import javax.sql.DataSource
 import kotlin.time.Duration
 
-/** Classpath location of the DDL creating the journal table; apply it before use. */
+/** Classpath location of the DDL creating the journal tables; apply it before use. */
 public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_step_journal.sql"
+
+/** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
+internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
 /**
  * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
@@ -131,6 +140,44 @@ private val RENEW_WORKFLOW_LEASE = """
       AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > now()
 """.trimIndent()
 
+/** Stores the record as given — the upsert replaces any prior record at the same timer ref. */
+private val SCHEDULE_TIMER = """
+    INSERT INTO $TIMER_TABLE_NAME (workflow_id, timer_name, due_at, status)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (workflow_id, timer_name) DO UPDATE
+    SET due_at = excluded.due_at, status = excluded.status
+""".trimIndent()
+
+private val LOOKUP_TIMER = """
+    SELECT workflow_id, timer_name, due_at, status
+    FROM $TIMER_TABLE_NAME
+    WHERE workflow_id = ? AND timer_name = ?
+""".trimIndent()
+
+/**
+ * The durable-sleep scan (design notes, D4): one indexed read over the
+ * partial `SCHEDULED` index, deterministic delivery order, no mutation. The
+ * deadline must have passed by **both** clocks that own the decision — the
+ * scan's `?` instant (the protocol's delivery point, fed by the engine clock)
+ * and Postgres `now()` (the D5 database-clock contract) — so a host ahead of
+ * the database never fires a timer early, and a host behind only ever fires
+ * late. A due record stays `SCHEDULED` until its resumed run consumes it via
+ * [MARK_TIMER_FIRED], so delivery is at-least-once.
+ */
+private val POLL_DUE_TIMERS = """
+    SELECT workflow_id, timer_name, due_at, status
+    FROM $TIMER_TABLE_NAME
+    WHERE status = '${TimerStatus.SCHEDULED.name}' AND due_at <= ? AND due_at <= now()
+    ORDER BY due_at ASC, workflow_id ASC, timer_name ASC
+""".trimIndent()
+
+/** Idempotent consume: an already-FIRED row stays FIRED; an unknown ref matches no row. */
+private val MARK_TIMER_FIRED = """
+    UPDATE $TIMER_TABLE_NAME
+    SET status = '${TimerStatus.FIRED.name}'
+    WHERE workflow_id = ? AND timer_name = ?
+""".trimIndent()
+
 private val STATUS_COUNTS = """
     SELECT status, count(*) AS row_count
     FROM $TABLE_NAME
@@ -171,9 +218,12 @@ private val RUN_LISTING = """
  * COMMITTED level — the completion race is resolved by the unique index and
  * the ON CONFLICT guard, which re-check the committed row.
  *
- * Clock contract (D4/D5): the journal never reads or stores application time.
- * Every `updated_at` and `lease_until` is written by Postgres via `now()`, so
- * lease and timer queries compare timestamps against database time only.
+ * Clock contract (D4/D5): lease times are owned strictly by the database —
+ * every `updated_at` and `lease_until` is written by Postgres via `now()` and
+ * compared against `now()` only, the application never passes those
+ * timestamps. Timer rows carry the due instant the engine scheduled (the
+ * `TimerRecord` the protocol hands over) and their delivery is additionally
+ * gated by Postgres `now()` — see [pollDueTimers].
  *
  * Payloads are stored as `jsonb`: they must be valid JSON, Postgres normalizes
  * the formatting (content is preserved), and a failure's detail lives in
@@ -182,9 +232,9 @@ private val RUN_LISTING = """
  * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
  */
 // TooManyFunctions: the class implements two interfaces — the full journal
-// protocol (Journal) plus the optional read capabilities StepStatusCounts
-// (issue #20) and RunListing (issue #26) — so its nine public operations are
-// the combined surface, not bloat.
+// protocol (Journal, step + timer halves) plus the optional read capabilities
+// StepStatusCounts (issue #20) and RunListing (issue #26) — so its thirteen
+// public operations are the combined surface, not bloat.
 @Suppress("TooManyFunctions")
 public class PostgresJournal(
     internal val dataSource: DataSource,
@@ -302,6 +352,79 @@ public class PostgresJournal(
                 statement.setString(2, workflowId.value)
                 statement.setString(3, claimant.value)
                 statement.executeUpdate() > 0
+            }
+        }
+    }
+
+    /** Returns the timer recorded for [ref], or `null` if none was scheduled. */
+    override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(LOOKUP_TIMER).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.executeQuery().use { rows -> if (rows.next()) rows.toTimerRecord() else null }
+            }
+        }
+    }
+
+    /**
+     * Stores [record] as given, replacing any prior record at the same
+     * [TimerRef] (the engine only schedules a timer it observed absent, so
+     * replays never overwrite a record they did not schedule). The upsert
+     * runs in one transaction; the `(workflow_id, timer_name)` primary key is
+     * the uniqueness guarantee behind the replace.
+     */
+    override suspend fun scheduleTimer(record: TimerRecord) {
+        transaction(dataSource) { connection ->
+            connection.prepareStatement(SCHEDULE_TIMER).use { statement ->
+                statement.setString(1, record.ref.workflowId.value)
+                statement.setString(2, record.ref.name)
+                statement.setObject(3, OffsetDateTime.ofInstant(record.dueAt, ZoneOffset.UTC))
+                statement.setString(4, record.status.name)
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Returns every `SCHEDULED` timer whose deadline has passed by both clocks
+     * that own the delivery decision: the scan's [now] — the protocol's
+     * delivery point, fed by the engine clock — and Postgres `now()`, the
+     * database clock contract (D5). A host clock ahead of the database can
+     * therefore never deliver a timer whose due time Postgres has not
+     * confirmed, while a host behind only ever delivers late — never early.
+     *
+     * One indexed read over the partial `due_at WHERE status = 'SCHEDULED'`
+     * index, ordered by due time then workflow id and name — the delivery
+     * order of a scan is deterministic. The scan **never mutates**: a due
+     * record stays `SCHEDULED` until its resumed run consumes it via
+     * [markTimerFired], so delivery is at-least-once (a repeated scan
+     * re-delivers a timer the resumed run has not consumed yet).
+     */
+    override suspend fun pollDueTimers(now: Instant): List<TimerRecord> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(POLL_DUE_TIMERS).use { statement ->
+                statement.setObject(1, OffsetDateTime.ofInstant(now, ZoneOffset.UTC))
+                statement.executeQuery().use { rows ->
+                    buildList { while (rows.next()) add(rows.toTimerRecord()) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Marks the timer at [ref] as [TimerStatus.FIRED] — consumed, never
+     * polled again. Idempotent: firing an already-FIRED record leaves it
+     * FIRED, and an unknown [TimerRef] is a no-op. The status flip is one
+     * transactional update against the `(workflow_id, timer_name)` primary
+     * key, so racing consumers serialize on the row.
+     */
+    override suspend fun markTimerFired(ref: TimerRef) {
+        transaction(dataSource) { connection ->
+            connection.prepareStatement(MARK_TIMER_FIRED).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.executeUpdate()
             }
         }
     }
@@ -434,3 +557,19 @@ private fun rollbackAndRethrow(connection: Connection, failure: SQLException): N
     }
     throw failure
 }
+
+/** Reads the timer row under the cursor as a [TimerRecord]. */
+private fun ResultSet.toTimerRecord(): TimerRecord = TimerRecord(
+    ref = TimerRef(WorkflowId(getString("workflow_id")), getString("timer_name")),
+    dueAt = getObject("due_at", OffsetDateTime::class.java).toInstant(),
+    status = toTimerStatus(getString("status")),
+)
+
+/**
+ * Maps a stored status name to the protocol status; an unknown name means the
+ * row was written by something other than this journal and fails loudly
+ * (corrupt-journal guard, mirroring [JournalRow.toOutcome]).
+ */
+private fun toTimerStatus(statusName: String): TimerStatus =
+    TimerStatus.entries.firstOrNull { it.name == statusName }
+        ?: error("corrupt timer row: unknown status '$statusName'")
