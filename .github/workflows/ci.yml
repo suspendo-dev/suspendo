@@ -26,3 +26,4 @@ jobs:
         with:
           name: coverage-report
           path: suspendo-core/build/reports/jacoco/test/jacocoTestReport.xml
+          if-no-files-found: error
