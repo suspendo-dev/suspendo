@@ -13,7 +13,7 @@ import kotlinx.serialization.json.Json
  * journal should not silently omit fields — a missing field would decode to
  * whatever the *current* default is instead of the recorded value. Pass a
  * relaxed `Json` (e.g. `ignoreUnknownKeys = true`) to tolerate recorded
- * payloads from newer step result schemas (design notes, open question 4).
+ * payloads from newer step result schemas (design notes, D10 workflow versioning: payload evolution via `@SerialName`/optional fields).
  */
 public class JsonStepCodec(
     private val json: Json = Json { encodeDefaults = true },

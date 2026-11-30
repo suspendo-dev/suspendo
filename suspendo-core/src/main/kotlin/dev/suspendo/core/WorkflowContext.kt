@@ -18,7 +18,7 @@ import kotlin.time.Duration as KotlinDuration
  *
  * M1 execution model: steps run sequentially inside the workflow body.
  * Concurrent `step` calls within one workflow are a later-milestone concern
- * (design notes, open question 2).
+ * (deferred to a later milestone — see the design notes, "Deferred (deliberately)").
  */
 public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
@@ -32,7 +32,7 @@ public class WorkflowContext internal constructor(
     private val declaredTimerNames = mutableSetOf<String>()
 
     /**
-     * Executes one durable step (design notes, D2 + D3 + D8 + D9).
+     * Executes one durable step (design notes, D2 + D3 + D8 + D11).
      *
      * Journal semantics for `([workflowId], [name])`:
      *  1. A *completed* record short-circuits the step — the recorded payload
@@ -62,7 +62,7 @@ public class WorkflowContext internal constructor(
      *     - [CancellationException] propagates immediately **without**
      *       journaling a failure and **without** retrying — a cancelled step is
      *       unfinished, not failed, so a later replay re-executes it (design
-     *       notes, open question 2). This covers **external** cancellation
+     *       notes, D9). This covers **external** cancellation
      *       only; the engine's own timeout cancellation is converted to a step
      *       failure (above). An outer `withTimeout` cancelling the whole
      *       workflow counts as external: it reaches the engine as a
@@ -110,7 +110,7 @@ public class WorkflowContext internal constructor(
      * record (see [delayUntil]).
      */
     // LongParameterList: timeout and retry are independent opt-in knobs of a
-    // durable step (D8 + D9); every caller uses named arguments, so the
+    // durable step (D8 + D11); every caller uses named arguments, so the
     // defaults keep the plain `step(name) { ... }` shape. Same rationale as
     // Suspendo.workflow's suppress.
     @Suppress("LongParameterList")
@@ -166,7 +166,7 @@ public class WorkflowContext internal constructor(
     }
 
     /**
-     * The engine's verdict on a failed attempt (design notes, D9): a
+     * The engine's verdict on a failed attempt (design notes, D11): a
      * [StepTimedOutException] when the engine's own timeout fired; `null` when
      * the failure must propagate unchanged — an external cancellation of the
      * run (host shutdown, admin kill) or a durable-sleep yield; the failure
