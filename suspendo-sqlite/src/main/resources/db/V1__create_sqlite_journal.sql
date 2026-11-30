@@ -1,0 +1,50 @@
+-- Suspendo step + timer journal for SQLite (design notes D3/D4/D5).
+-- SqliteJournal applies this file once at construction — every statement is
+-- CREATE ... IF NOT EXISTS, so construction is idempotent and an embedded
+-- database needs zero setup. The schema is shipped as a resource for
+-- inspection (divergence from PostgresJournal documented in the README:
+-- the Postgres backend never auto-migrates, this one does, by design).
+--
+-- Clock contract: SQLite is embedded and has no separate database clock.
+-- Timestamps are INTEGER epoch milliseconds written from the journal's
+-- injected dev.suspendo.core.Clock, and lease/timer queries compare against
+-- that same clock (PostgresJournal instead owns time via now()).
+--
+-- Storage types: SQLite has no BOOLEAN (retryable is INTEGER 0/1/NULL) and
+-- no native instant type (epoch millis). Payloads are verbatim TEXT.
+--
+-- PRIMARY KEY (workflow_id, step_name) and (workflow_id, timer_name) provide
+-- the UNIQUE constraints the journal protocol needs.
+-- NOTE for maintainers: comments here must not contain a semicolon character
+-- — the journal executes this file statement-by-statement, split on that
+-- character.
+
+CREATE TABLE IF NOT EXISTS suspendo_step_journal (
+    workflow_id   TEXT    NOT NULL,
+    step_name     TEXT    NOT NULL,
+    status        TEXT    NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED')),
+    payload       TEXT    NULL,
+    error_message TEXT    NULL,
+    retryable     INTEGER NULL,
+    attempt       INTEGER NOT NULL DEFAULT 1,
+    updated_at    INTEGER NOT NULL,
+    leased_by     TEXT    NULL,
+    lease_until   INTEGER NULL,
+    PRIMARY KEY (workflow_id, step_name)
+);
+
+CREATE INDEX IF NOT EXISTS suspendo_step_journal_due
+    ON suspendo_step_journal (lease_until ASC, updated_at ASC)
+    WHERE status <> 'COMPLETED';
+
+CREATE TABLE IF NOT EXISTS suspendo_timer_journal (
+    workflow_id TEXT    NOT NULL,
+    timer_name  TEXT    NOT NULL,
+    due_at      INTEGER NOT NULL,
+    status      TEXT    NOT NULL CHECK (status IN ('SCHEDULED', 'FIRED')),
+    PRIMARY KEY (workflow_id, timer_name)
+);
+
+CREATE INDEX IF NOT EXISTS suspendo_timer_journal_due
+    ON suspendo_timer_journal (due_at ASC)
+    WHERE status = 'SCHEDULED';
