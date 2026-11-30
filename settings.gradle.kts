@@ -14,4 +14,5 @@ include(
     "suspendo-test",
     "suspendo-micrometer",
     "suspendo-spring",
+    "suspendo-spring-boot-starter",
 )
