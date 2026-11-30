@@ -143,6 +143,12 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   orchestrator.
 - Push and open the PR from the worktree; then clean up:
   `git worktree remove <path>` from the main clone.
+- **The docs repo (`suspendo-docs`) follows the same rule**: doc edits happen
+  on a branch via a worktree of `C:/Users/User/zcode-hub/repos/suspendo-docs`
+  — never by checking out branches in its main clone (lesson 2026-11-30:
+  a shared docs checkout lost a push to a stale agent branch).
+- **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
+  wrapping it in a markdown link suppresses GitHub's auto-close.
 
 ## Current state (2026-11-30)
 
