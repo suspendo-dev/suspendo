@@ -19,11 +19,22 @@ public enum class StepStatus {
 
 /**
  * Journal-recorded outcome of a step. [Completed] carries the serialized
- * result payload (design notes, D7: serialized step result payloads).
+ * result payload (design notes, D7: serialized step result payloads). [Failed]
+ * carries the failure detail, whether the active retry policy still has
+ * attempts remaining ([Failed.retryable], design notes D8), and the 1-based
+ * [Failed.attempt] number that failed.
  */
 public sealed interface StepOutcome {
     public data class Completed(public val payload: String?) : StepOutcome
-    public data class Failed(public val message: String?, public val retryable: Boolean) : StepOutcome
+    public data class Failed(
+        public val message: String?,
+        public val retryable: Boolean,
+        public val attempt: Int = 1,
+    ) : StepOutcome {
+        init {
+            require(attempt >= 1) { "attempt must be at least 1, got $attempt" }
+        }
+    }
 }
 
 /** Identifies one durable sleep inside a workflow run; timers are unique by name. */

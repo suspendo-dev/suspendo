@@ -18,8 +18,9 @@ class JournalRowMappingSpec : FunSpec({
         JournalRow("COMPLETED", null, null, null).toOutcome() shouldBe StepOutcome.Completed(null)
     }
 
-    test("a FAILED row maps to Failed with message and retryability") {
-        JournalRow("FAILED", null, "smtp down", true).toOutcome() shouldBe StepOutcome.Failed("smtp down", true)
+    test("a FAILED row maps to Failed with message, retryability, and attempt") {
+        JournalRow("FAILED", null, "smtp down", true, attempt = 3)
+            .toOutcome() shouldBe StepOutcome.Failed("smtp down", retryable = true, attempt = 3)
     }
 
     test("a FAILED row with null retryable maps to non-retryable") {
