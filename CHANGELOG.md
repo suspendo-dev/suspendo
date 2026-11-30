@@ -1,0 +1,79 @@
+# Changelog
+
+All notable changes to Suspendo are documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## 0.1.0 (unreleased)
+
+First usable milestone: a durable step engine with Postgres and SQLite journals,
+a Ktor plugin, admin/observability endpoints, Micrometer gauges, Spring and Boot
+starter integrations, and a testkit for crash simulation.
+
+### Features
+
+Core engine (`suspendo-core`):
+
+- Durable step engine — a workflow is split into `suspend` steps; every
+  completed step is journaled, and after a crash completed steps are skipped on
+  replay so execution resumes exactly where it stopped ([#12](https://github.com/suspendo-dev/suspendo/pull/12)).
+- Step payload codec with a default JSON implementation — step arguments and
+  results are persisted into the journal and survive a restart
+  ([#11](https://github.com/suspendo-dev/suspendo/pull/11)).
+- Per-step retry policies with journaled attempts — opt-in exponential backoff
+  on a per-step basis, with every attempt recorded for replay
+  ([#17](https://github.com/suspendo-dev/suspendo/pull/17)).
+- Durable timers — `delayUntil(...)` sleeps that survive crashes, driven by a
+  journal-backed timer poller ([#16](https://github.com/suspendo-dev/suspendo/pull/16)).
+- Unified exception hierarchy — library failures extend `SuspendoException`, so
+  application code catches one exception type instead of implementation details
+  ([#22](https://github.com/suspendo-dev/suspendo/pull/22)).
+- Testkit (`suspendo-test`) — virtual clock, a `runWorkflow` helper and crash
+  simulation that kills a worker mid-workflow, so recovery paths are testable
+  without real infrastructure ([#14](https://github.com/suspendo-dev/suspendo/pull/14)).
+
+### Integrations
+
+- **Ktor plugin** (`suspendo-ktor`) — workflow workers start and stop with the
+  application and shut down drain-aware: in-flight runs finish before the
+  process exits ([#15](https://github.com/suspendo-dev/suspendo/pull/15)).
+  Read-only admin routes list runs over HTTP
+  ([#30](https://github.com/suspendo-dev/suspendo/pull/30)); admin write
+  operations retry or kill a run, built on the lease primitives
+  ([#32](https://github.com/suspendo-dev/suspendo/pull/32)).
+- **Postgres journal** (`suspendo-postgres`) — journal storage on your existing
+  Postgres with transactional step completion
+  ([#13](https://github.com/suspendo-dev/suspendo/pull/13)). Lease-based
+  recovery adopts runs orphaned by a crashed worker (`SKIP LOCKED`, DB clock
+  only) ([#21](https://github.com/suspendo-dev/suspendo/pull/21)); a run
+  listing read API exposes history for observability
+  ([#27](https://github.com/suspendo-dev/suspendo/pull/27)).
+- **SQLite journal** (`suspendo-sqlite`) — a lightweight second backend for
+  tests and small deployments: counts, timers and serialized-writer claims
+  ([#29](https://github.com/suspendo-dev/suspendo/pull/29)).
+- **Micrometer** (`suspendo-micrometer`) — journal and workflow status gauges
+  (active / in-flight / failed) ready to export to your metrics stack
+  ([#24](https://github.com/suspendo-dev/suspendo/pull/24)).
+- **Spring** (`suspendo-spring`, `suspendo-spring-boot-starter`) — a
+  `SmartLifecycle` worker host that starts and drains workers with the Spring
+  application context ([#31](https://github.com/suspendo-dev/suspendo/pull/31)),
+  plus a Boot autoconfiguration starter with properties binding
+  ([#33](https://github.com/suspendo-dev/suspendo/pull/33)).
+
+### Documentation
+
+- Documentation site at [suspendo-dev.github.io/suspendo-docs](https://suspendo-dev.github.io/suspendo-docs/):
+  getting-started guide ([#19](https://github.com/suspendo-dev/suspendo/issues/19))
+  plus per-module pages — step engine, Ktor plugin, Postgres journal, SQLite
+  backend, metrics, run listing, Spring integration — alongside the landscape
+  review, design notes and roadmap.
+
+### Infrastructure
+
+- CI on every pull request: Kotest test suite, strict detekt (`maxIssues: 0`,
+  warnings as errors) and a coverage floor gate (raised to 0.70; actual line
+  coverage 0.91).
+- Maven publish wiring so modules can be consumed locally via Maven Local
+  ([#23](https://github.com/suspendo-dev/suspendo/pull/23)).
+- Pull request template with a mandatory "How it was verified" section.

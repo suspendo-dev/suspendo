@@ -62,3 +62,7 @@ types are in.
 ## License
 
 [Apache-2.0](LICENSE).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md) for what landed in each release.
