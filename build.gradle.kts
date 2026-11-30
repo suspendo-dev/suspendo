@@ -34,7 +34,7 @@ subprojects {
     if (name in publishedModules) {
         val module = name
         group = "io.github.suspendo-dev"
-        version = "0.0.1-SNAPSHOT"
+        version = "0.1.0"
 
         plugins.withId("com.vanniktech.maven.publish") {
             configure<MavenPublishBaseExtension> {
