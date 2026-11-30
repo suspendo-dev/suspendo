@@ -10,6 +10,6 @@ package dev.suspendo.core
 public class DuplicateStepException(
     public val workflowId: WorkflowId,
     public val stepName: String,
-) : IllegalStateException(
+) : SuspendoException(
     "Duplicate step name '$stepName' in workflow '$workflowId' — step names must be unique per workflow run",
 )

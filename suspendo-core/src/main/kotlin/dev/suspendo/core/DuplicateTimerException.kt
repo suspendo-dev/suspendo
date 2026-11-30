@@ -11,6 +11,6 @@ package dev.suspendo.core
 public class DuplicateTimerException(
     public val workflowId: WorkflowId,
     public val timerName: String,
-) : IllegalStateException(
+) : SuspendoException(
     "Duplicate timer name '$timerName' in workflow '$workflowId' — timer names must be unique per workflow run",
 )

@@ -55,7 +55,7 @@ public interface StepCodec {
 public class PayloadDecodeException(
     message: String,
     cause: Throwable,
-) : IllegalStateException(message, cause)
+) : SuspendoException(message, cause)
 
 /**
  * [StepCodec] entry points with the serializer derived from the compile-time
