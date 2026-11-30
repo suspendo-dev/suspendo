@@ -1,0 +1,513 @@
+package dev.suspendo.sqlite
+
+import dev.suspendo.core.Clock
+import dev.suspendo.core.Journal
+import dev.suspendo.core.StepOutcome
+import dev.suspendo.core.StepRef
+import dev.suspendo.core.StepStatus
+import dev.suspendo.core.StepStatusCounts
+import dev.suspendo.core.TimerRecord
+import dev.suspendo.core.TimerRef
+import dev.suspendo.core.TimerStatus
+import dev.suspendo.core.WorkflowId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import org.sqlite.SQLiteConfig
+import java.sql.Connection
+import java.sql.DriverManager
+import java.sql.SQLException
+import java.time.Instant
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
+
+/** Classpath location of the DDL creating the journal tables, applied once at construction. */
+public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_sqlite_journal.sql"
+
+/**
+ * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
+ * RUNNING rows count one more attempt (crash + replay), FAILED rows return to
+ * RUNNING (failed is not terminal — the next attempt re-executes) with their
+ * recorded failure cleared. Only COMPLETED rows are never touched — the
+ * recorded result of a completed step is terminal. Timestamps are epoch
+ * millis of the journal's [Clock]; the lease belongs to the writer running
+ * this statement.
+ */
+private val MARK_RUNNING = """
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.RUNNING.name}', ?, ?, ?)
+    ON CONFLICT (workflow_id, step_name) DO UPDATE
+    SET status = '${StepStatus.RUNNING.name}', payload = NULL, error_message = NULL, retryable = NULL,
+        attempt = $TABLE_NAME.attempt + 1, updated_at = ?,
+        leased_by = excluded.leased_by, lease_until = excluded.lease_until
+    WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
+""".trimIndent()
+
+/**
+ * COMPLETED is journal-exactly-once: absent, RUNNING, or FAILED rows
+ * transition to COMPLETED with the given payload (a failed record is not
+ * terminal — the re-attempt's completion supersedes it), while an existing
+ * COMPLETED row is left untouched: a duplicate completion can never overwrite
+ * the recorded result — the racing loser's DO UPDATE branch is filtered out
+ * by the WHERE, and both writers read back the winner's payload.
+ */
+private val COMPLETE_STEP = """
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at)
+    VALUES (?, ?, '${StepStatus.COMPLETED.name}', ?, ?)
+    ON CONFLICT (workflow_id, step_name) DO UPDATE
+    SET status = '${StepStatus.COMPLETED.name}', payload = ?, error_message = NULL, retryable = NULL,
+        updated_at = ?, leased_by = NULL, lease_until = NULL
+    WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
+""".trimIndent()
+
+/**
+ * FAILED upserts unconditionally (matching InMemoryJournal: fail overwrites
+ * whatever was recorded) and clears any result payload — a failed row keeps
+ * no result and no lease.
+ */
+private val FAIL_STEP = """
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, attempt, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.FAILED.name}', ?, ?, ?, ?, NULL, NULL)
+    ON CONFLICT (workflow_id, step_name) DO UPDATE
+    SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?, attempt = ?,
+        updated_at = ?, leased_by = NULL, lease_until = NULL
+""".trimIndent()
+
+/**
+ * The claim scan (design notes, D5) runs inside a `BEGIN IMMEDIATE`
+ * transaction — SQLite's single-writer rule makes the scan-then-lease pair
+ * atomic, the analogue of `FOR UPDATE SKIP LOCKED` (issue #25). NULL sorts
+ * first in SQLite ASC order, so unleased rows claim before leased ones, then
+ * by `updated_at` — the stalest work first.
+ */
+private val CLAIM_CANDIDATE = """
+    SELECT workflow_id, step_name, attempt
+    FROM $TABLE_NAME
+    WHERE status <> '${StepStatus.COMPLETED.name}' AND (lease_until IS NULL OR lease_until <= ?)
+    ORDER BY lease_until ASC, updated_at ASC
+    LIMIT 1
+""".trimIndent()
+
+/** The lease write half of the claim — same `BEGIN IMMEDIATE` transaction as [CLAIM_CANDIDATE]. */
+private val CLAIM_LEASE = """
+    UPDATE $TABLE_NAME
+    SET leased_by = ?, lease_until = ?, updated_at = ?
+    WHERE workflow_id = ? AND step_name = ?
+""".trimIndent()
+
+private val RENEW_STEP_LEASE = """
+    UPDATE $TABLE_NAME
+    SET lease_until = ?, updated_at = ?
+    WHERE workflow_id = ? AND step_name = ? AND leased_by = ?
+      AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > ?
+""".trimIndent()
+
+private val RENEW_WORKFLOW_LEASE = """
+    UPDATE $TABLE_NAME
+    SET lease_until = ?, updated_at = ?
+    WHERE workflow_id = ? AND leased_by = ?
+      AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > ?
+""".trimIndent()
+
+private val STATUS_COUNTS = """
+    SELECT status, count(*) AS row_count
+    FROM $TABLE_NAME
+    GROUP BY status
+""".trimIndent()
+
+/** Stores the record as given — the upsert replaces any prior record at the same timer ref. */
+private val SCHEDULE_TIMER = """
+    INSERT INTO $TIMER_TABLE_NAME (workflow_id, timer_name, due_at, status)
+    VALUES (?, ?, ?, ?)
+    ON CONFLICT (workflow_id, timer_name) DO UPDATE
+    SET due_at = excluded.due_at, status = excluded.status
+""".trimIndent()
+
+private val LOOKUP_TIMER = """
+    SELECT workflow_id, timer_name, due_at, status
+    FROM $TIMER_TABLE_NAME
+    WHERE workflow_id = ? AND timer_name = ?
+""".trimIndent()
+
+/** The scan never mutates — delivery stays at-least-once until markTimerFired. */
+private val POLL_DUE_TIMERS = """
+    SELECT workflow_id, timer_name, due_at, status
+    FROM $TIMER_TABLE_NAME
+    WHERE status = '${TimerStatus.SCHEDULED.name}' AND due_at <= ?
+    ORDER BY due_at ASC, workflow_id ASC, timer_name ASC
+""".trimIndent()
+
+private val MARK_TIMER_FIRED = """
+    UPDATE $TIMER_TABLE_NAME
+    SET status = '${TimerStatus.FIRED.name}'
+    WHERE workflow_id = ? AND timer_name = ?
+""".trimIndent()
+
+/**
+ * [Journal] implementation on SQLite over plain JDBC (org.xerial:sqlite-jdbc)
+ * — no ORM (design notes, D3). Implements the full protocol: steps (D3),
+ * durable timers (D4), step leases with claim/renew (D5) and the optional
+ * [StepStatusCounts] capability (issue #20) — the "try Suspendo without a
+ * server" backend for dev and small single-host deployments.
+ *
+ * Concurrency model (issue #25 — SQLite has no `FOR UPDATE SKIP LOCKED`):
+ * every write runs in a `BEGIN IMMEDIATE` transaction — the SQLite write lock
+ * is taken up front, so the claim's scan-then-lease pair cannot interleave
+ * with another writer; contenders wait out the write lock on `busy_timeout`
+ * and then read the freshly committed lease. Reads run outside the write
+ * lock, and WAL journaling (file databases) keeps readers and the writer from
+ * blocking each other. Supported deployment: one JVM process with any number
+ * of worker coroutines; a few processes on one host work too (writers queue
+ * on SQLite's file lock). See the module README for the honest limits.
+ *
+ * Threading: one journal instance owns exactly one connection, and every
+ * operation serializes on a coroutine [Mutex], so a journal is safe to share
+ * across coroutines. All JDBC calls run inside `withContext(Dispatchers.IO)`.
+ *
+ * Clock contract (D4/D5, divergence from PostgresJournal): SQLite is embedded
+ * and has no separate database clock. The journal takes a [Clock]
+ * (`Clock.system` by default) and writes/judges every `updated_at` and
+ * `lease_until` against it; tests inject a virtual clock and move it — never
+ * a real sleep.
+ *
+ * Payloads are stored verbatim as TEXT — no JSON validation (the Postgres
+ * `jsonb` backend is the enforcing one); failures live in separate
+ * `error_message`/`retryable` columns.
+ *
+ * The schema ([JOURNAL_DDL_RESOURCE], `CREATE ... IF NOT EXISTS`) is applied
+ * once at construction — an embedded database needs zero setup, so unlike
+ * PostgresJournal this backend auto-provisions by design. Construction opens
+ * the connection and blocks briefly.
+ */
+// TooManyFunctions: the class implements the full journal protocol (Journal,
+// which includes TimerJournal) plus the optional StepStatusCounts capability
+// (issue #20) and the claim/renew lease surface — thirteen public operations
+// are the combined surface, not bloat.
+@Suppress("TooManyFunctions")
+public class SqliteJournal(
+    /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
+    public val jdbcUrl: String,
+    public val workerId: WorkerId = WorkerId.random(),
+    public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
+    public val clock: Clock = Clock.system,
+) : Journal, StepStatusCounts, AutoCloseable {
+
+    private val mutex = Mutex()
+
+    private val connection: Connection
+
+    init {
+        require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
+        connection = openConnection()
+        ensureSchema()
+    }
+
+    /** Returns the recorded outcome; `null` while the step is RUNNING or unknown. */
+    override suspend fun lookup(ref: StepRef): StepOutcome? = read { database ->
+        readOutcome(database, ref)?.toOutcome()
+    }
+
+    /** Records or re-counts the attempt now in flight and leases it; only a COMPLETED record is left untouched. */
+    override suspend fun markRunning(ref: StepRef) {
+        write { database ->
+            val now = clock.now().toEpochMilli()
+            database.prepareStatement(MARK_RUNNING).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.setLong(3, now)
+                statement.setString(4, workerId.value)
+                statement.setLong(5, leaseDuration.inWholeMilliseconds)
+                statement.setLong(6, now)
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Journals the completed outcome in one transaction: the guarded upsert
+     * above plus a read-back of the committed row in the same transaction —
+     * two racing writers observe the same recorded result, and the read-back
+     * failing to find a row means the journal is corrupt (loud failure).
+     *
+     * An existing COMPLETED record is terminal and never overwritten; a
+     * FAILED record (or a RUNNING attempt) is superseded by this completion.
+     */
+    override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
+        val recorded = write { database ->
+            val now = clock.now().toEpochMilli()
+            database.prepareStatement(COMPLETE_STEP).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.setString(3, outcome.payload)
+                statement.setLong(4, now)
+                statement.setString(5, outcome.payload)
+                statement.setLong(6, now)
+                statement.executeUpdate()
+            }
+            readOutcome(database, ref)
+        }
+        checkNotNull(recorded) { "journal row for $ref disappeared after completion" }
+    }
+
+    /** Journals the failure unconditionally; a failed row keeps no result payload or lease. */
+    override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
+        write { database ->
+            val now = clock.now().toEpochMilli()
+            database.prepareStatement(FAIL_STEP).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.setString(3, outcome.message)
+                statement.setInt(4, if (outcome.retryable) 1 else 0)
+                statement.setInt(5, outcome.attempt)
+                statement.setLong(6, now)
+                statement.setString(7, outcome.message)
+                statement.setInt(8, if (outcome.retryable) 1 else 0)
+                statement.setInt(9, outcome.attempt)
+                statement.setLong(10, now)
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Claims one due or lease-expired non-terminal step: the candidate scan
+     * and the lease write run in one `BEGIN IMMEDIATE` transaction, so among
+     * all writers contending on this database exactly one claims the row
+     * (SQLite serializes writers where Postgres uses `SKIP LOCKED`).
+     */
+    public suspend fun claimNext(
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): ClaimedRun? {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return write { database ->
+            val now = clock.now()
+            val leaseUntil = now.plusMillis(duration.inWholeMilliseconds)
+            database.prepareStatement(CLAIM_CANDIDATE).use { statement ->
+                statement.setLong(1, now.toEpochMilli())
+                statement.executeQuery().use { rows ->
+                    if (!rows.next()) return@write null
+                    val claimed = rows.toClaimedRun(claimant, leaseUntil)
+                    database.prepareStatement(CLAIM_LEASE).use { update ->
+                        update.setString(1, claimant.value)
+                        update.setLong(2, leaseUntil.toEpochMilli())
+                        update.setLong(3, now.toEpochMilli())
+                        update.setString(4, claimed.workflowId.value)
+                        update.setString(5, claimed.stepName)
+                        update.executeUpdate()
+                    }
+                    claimed
+                }
+            }
+        }
+    }
+
+    /** Extends an active, unexpired step lease still owned by [claimant]; returns `true` if renewed. */
+    public suspend fun renewLease(
+        ref: StepRef,
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): Boolean {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return write { database ->
+            val now = clock.now()
+            database.prepareStatement(RENEW_STEP_LEASE).use { statement ->
+                statement.setLong(1, now.plusMillis(duration.inWholeMilliseconds).toEpochMilli())
+                statement.setLong(2, now.toEpochMilli())
+                statement.setString(3, ref.workflowId.value)
+                statement.setString(4, ref.name)
+                statement.setString(5, claimant.value)
+                statement.setLong(6, now.toEpochMilli())
+                statement.executeUpdate() > 0
+            }
+        }
+    }
+
+    /** Extends any active non-terminal step lease for [workflowId] still owned by [claimant]. */
+    public suspend fun renewWorkflowLease(
+        workflowId: WorkflowId,
+        claimant: WorkerId = workerId,
+        duration: Duration = leaseDuration,
+    ): Boolean {
+        require(duration.inWholeMilliseconds > 0) { "lease duration must be at least 1ms, got $duration" }
+        return write { database ->
+            val now = clock.now()
+            database.prepareStatement(RENEW_WORKFLOW_LEASE).use { statement ->
+                statement.setLong(1, now.plusMillis(duration.inWholeMilliseconds).toEpochMilli())
+                statement.setLong(2, now.toEpochMilli())
+                statement.setString(3, workflowId.value)
+                statement.setString(4, claimant.value)
+                statement.setLong(5, now.toEpochMilli())
+                statement.executeUpdate() > 0
+            }
+        }
+    }
+
+    /**
+     * Counts journal rows per status in one grouped scan — the read side of
+     * the optional [StepStatusCounts] capability (issue #20). Statuses without
+     * rows are absent from the result (SQL `GROUP BY` semantics); a status
+     * written by something other than this journal fails loudly, mirroring the
+     * corrupt-row guard in [JournalRow.toOutcome].
+     */
+    override suspend fun statusCounts(): Map<StepStatus, Int> = read { database ->
+        database.prepareStatement(STATUS_COUNTS).use { statement ->
+            statement.executeQuery().use { rows ->
+                buildMap {
+                    while (rows.next()) {
+                        val statusName = rows.getString("status")
+                        val status = StepStatus.entries.firstOrNull { it.name == statusName }
+                            ?: error("corrupt journal row: unknown status '$statusName'")
+                        put(status, rows.getInt("row_count"))
+                    }
+                }
+            }
+        }
+    }
+
+    /** Returns the timer recorded for [ref], or `null` if none was scheduled. */
+    override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = read { database ->
+        database.prepareStatement(LOOKUP_TIMER).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.name)
+            statement.executeQuery().use { rows ->
+                if (rows.next()) rows.toTimerRecord() else null
+            }
+        }
+    }
+
+    /**
+     * Stores [record] as given, replacing any prior record at the same
+     * [TimerRef] (the engine only schedules a timer it observed absent, so
+     * replays never overwrite a record they did not schedule).
+     */
+    override suspend fun scheduleTimer(record: TimerRecord) {
+        write { database ->
+            database.prepareStatement(SCHEDULE_TIMER).use { statement ->
+                statement.setString(1, record.ref.workflowId.value)
+                statement.setString(2, record.ref.name)
+                statement.setLong(3, record.dueAt.toEpochMilli())
+                statement.setString(4, record.status.name)
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /**
+     * Returns every `SCHEDULED` timer whose due time is not after [now],
+     * ordered by due time, then workflow id and name — the delivery order of a
+     * scan is deterministic. The scan never mutates: a due record stays
+     * `SCHEDULED` until its resumed run consumes it via [markTimerFired], so
+     * delivery is at-least-once.
+     */
+    override suspend fun pollDueTimers(now: Instant): List<TimerRecord> = read { database ->
+        database.prepareStatement(POLL_DUE_TIMERS).use { statement ->
+            statement.setLong(1, now.toEpochMilli())
+            statement.executeQuery().use { rows ->
+                buildList { while (rows.next()) add(rows.toTimerRecord()) }
+            }
+        }
+    }
+
+    /** Marks the timer at [ref] as [TimerStatus.FIRED] — consumed, never polled again. Idempotent. */
+    override suspend fun markTimerFired(ref: TimerRef) {
+        write { database ->
+            database.prepareStatement(MARK_TIMER_FIRED).use { statement ->
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /** Closes the journal's single connection; the journal is unusable afterwards. */
+    override fun close() {
+        connection.close()
+    }
+
+    /**
+     * Opens the journal's one connection. Writers begin transactions with
+     * `BEGIN IMMEDIATE` (the serialization strategy of this backend) and wait
+     * out a contending writer for [BUSY_TIMEOUT_MS] instead of failing with
+     * SQLITE_BUSY. WAL journaling applies to file databases (in-memory ones
+     * have no journal file and ignore it): readers and the writer never block
+     * each other.
+     */
+    private fun openConnection(): Connection {
+        val config = SQLiteConfig().apply {
+            setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE)
+            setBusyTimeout(BUSY_TIMEOUT_MS)
+            setJournalMode(SQLiteConfig.JournalMode.WAL)
+        }
+        return DriverManager.getConnection(jdbcUrl, config.toProperties())
+    }
+
+    /** Applies [JOURNAL_DDL_RESOURCE] — idempotent `CREATE ... IF NOT EXISTS` statements. */
+    private fun ensureSchema() {
+        val ddl = javaClass.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
+            ?.use { stream -> stream.readBytes().decodeToString() }
+            ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
+        // the resource is module-owned; statements are separated by ';'
+        ddl.split(';').map(String::trim).filter(String::isNotEmpty).forEach { sql ->
+            // one statement per DDL chunk — a reused Statement trips the
+            // driver's statement-finalization bookkeeping on some versions
+            connection.createStatement().use { statement -> statement.execute(sql) }
+        }
+    }
+
+    /**
+     * Runs [block] as one read against the journal's connection — no explicit
+     * transaction, so reads never take the write lock.
+     */
+    private suspend fun <T> read(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+        mutex.withLock { block(connection) }
+    }
+
+    /**
+     * Runs [block] as one `BEGIN IMMEDIATE` transaction on the journal's
+     * connection: the write lock is held from the transaction's first
+     * statement until commit, so no other writer on this database — another
+     * journal instance in this process, or another process on the same file —
+     * can commit between [block]'s statements. Commits on success; any failure
+     * (including cancellation) rolls back first, because the `finally` below
+     * restores autocommit mode, which would otherwise commit the remains.
+     */
+    // TooGenericExceptionCaught: deliberate — a cancelled call arrives as
+    // CancellationException (a RuntimeException) and must still roll back.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun <T> write(block: (Connection) -> T): T = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            connection.autoCommit = false
+            try {
+                val result = block(connection)
+                connection.commit()
+                result
+            } catch (failure: SQLException) {
+                rollbackAndRethrow(connection, failure)
+            } catch (failure: RuntimeException) {
+                rollbackAndRethrow(connection, failure)
+            } finally {
+                connection.autoCommit = true
+            }
+        }
+    }
+
+    public companion object {
+        /** Default lease lifetime for claimed steps (mirrors PostgresJournal's LeasePolicy default). */
+        public val DEFAULT_LEASE_DURATION: Duration = 30.seconds
+
+        /** Milliseconds a contending writer waits for SQLite's write lock before failing. */
+        private const val BUSY_TIMEOUT_MS: Int = 5_000
+    }
+}
+
+/** Rolls back, rethrows the original failure with any rollback failure attached. */
+private fun rollbackAndRethrow(connection: Connection, failure: Exception): Nothing {
+    try {
+        connection.rollback()
+    } catch (rollbackFailure: SQLException) {
+        failure.addSuppressed(rollbackFailure)
+    }
+    throw failure
+}

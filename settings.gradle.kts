@@ -9,6 +9,7 @@ rootProject.name = "suspendo"
 include(
     "suspendo-core",
     "suspendo-postgres",
+    "suspendo-sqlite",
     "suspendo-ktor",
     "suspendo-test",
     "suspendo-micrometer",
