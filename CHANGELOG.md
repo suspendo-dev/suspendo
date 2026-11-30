@@ -42,6 +42,10 @@ Core engine (`suspendo-core`):
   ([#30](https://github.com/suspendo-dev/suspendo/pull/30)); admin write
   operations retry or kill a run, built on the lease primitives
   ([#32](https://github.com/suspendo-dev/suspendo/pull/32)).
+- **Ktor plugin** (`suspendo-ktor`) — opt-in `timers { ... }` block runs the
+  durable-sleep poller with the application: started at startup, cancelled
+  before the workers drain, resumption failures isolated from the scan loop
+  ([#36](https://github.com/suspendo-dev/suspendo/pull/36)).
 - **Postgres journal** (`suspendo-postgres`) — journal storage on your existing
   Postgres with transactional step completion
   ([#13](https://github.com/suspendo-dev/suspendo/pull/13)). Lease-based
