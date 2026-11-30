@@ -4,6 +4,7 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -92,6 +93,12 @@ private val RENEW_WORKFLOW_LEASE = """
       AND status <> '${StepStatus.COMPLETED.name}' AND lease_until > now()
 """.trimIndent()
 
+private val STATUS_COUNTS = """
+    SELECT status, count(*) AS row_count
+    FROM $TABLE_NAME
+    GROUP BY status
+""".trimIndent()
+
 /**
  * [Journal] implementation on Postgres over plain JDBC — no ORM (design notes,
  * D3).
@@ -116,11 +123,15 @@ private val RENEW_WORKFLOW_LEASE = """
  *
  * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
  */
+// TooManyFunctions: the class implements two interfaces — the full journal
+// protocol (Journal) plus the optional StepStatusCounts capability (issue #20)
+// — so its eight public operations are the combined surface, not bloat.
+@Suppress("TooManyFunctions")
 public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal {
+) : Journal, StepStatusCounts {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -232,6 +243,30 @@ public class PostgresJournal(
                 statement.setString(2, workflowId.value)
                 statement.setString(3, claimant.value)
                 statement.executeUpdate() > 0
+            }
+        }
+    }
+
+    /**
+     * Counts journal rows per status in one grouped scan — the read side of
+     * the optional [StepStatusCounts] capability (issue #20). Statuses without
+     * rows are absent from the result (SQL `GROUP BY` semantics); a status
+     * written by something other than this journal fails loudly, mirroring the
+     * corrupt-row guard in [JournalRow.toOutcome].
+     */
+    override suspend fun statusCounts(): Map<StepStatus, Int> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(STATUS_COUNTS).use { statement ->
+                statement.executeQuery().use { rows ->
+                    buildMap {
+                        while (rows.next()) {
+                            val statusName = rows.getString("status")
+                            val status = StepStatus.entries.firstOrNull { it.name == statusName }
+                                ?: error("corrupt journal row: unknown status '$statusName'")
+                            put(status, rows.getInt("row_count"))
+                        }
+                    }
+                }
             }
         }
     }

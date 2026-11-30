@@ -26,6 +26,10 @@ dependencies {
     testImplementation("com.zaxxer:HikariCP:7.1.0")
     testImplementation("org.testcontainers:testcontainers:1.21.4")
     testImplementation("org.testcontainers:postgresql:1.21.4")
+
+    // dogfooding: the status-counts capability contract (issue #20) subclasses
+    // the shared spec base from the testkit
+    testImplementation(project(":suspendo-test"))
 }
 
 tasks.withType<Test>().configureEach {

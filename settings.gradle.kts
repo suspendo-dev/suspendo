@@ -11,4 +11,5 @@ include(
     "suspendo-postgres",
     "suspendo-ktor",
     "suspendo-test",
+    "suspendo-micrometer",
 )

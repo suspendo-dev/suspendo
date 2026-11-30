@@ -3,6 +3,8 @@ package dev.suspendo.test
 import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.StepStatus
+import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
@@ -22,8 +24,12 @@ import java.util.concurrent.ConcurrentHashMap
  * The timer operations (design notes D4) follow [Journal]'s documented
  * contract: `pollDueTimers` delivers `SCHEDULED` timers at or after their
  * deadline without mutating them, and `markTimerFired` consumes a timer.
+ *
+ * Opts in to the optional [StepStatusCounts] capability (issue #20): counts
+ * mirror the recorded outcomes — [StepStatus.RUNNING] is never reported
+ * because [markRunning] records nothing durable in-memory.
  */
-public class InMemoryJournal : Journal {
+public class InMemoryJournal : Journal, StepStatusCounts {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -50,6 +56,13 @@ public class InMemoryJournal : Journal {
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         entries[ref] = outcome
     }
+
+    override suspend fun statusCounts(): Map<StepStatus, Int> = entries.values.groupingBy {
+        when (it) {
+            is StepOutcome.Completed -> StepStatus.COMPLETED
+            is StepOutcome.Failed -> StepStatus.FAILED
+        }
+    }.eachCount()
 
     override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
 
