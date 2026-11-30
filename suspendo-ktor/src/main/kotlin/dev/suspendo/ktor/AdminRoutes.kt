@@ -1,13 +1,17 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.AdminWriteOps
+import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.WorkflowId
 import io.ktor.http.HttpStatusCode
-import io.ktor.server.routing.Route
-import io.ktor.server.routing.get
-import io.ktor.server.routing.route
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.route
 import kotlinx.serialization.Serializable
 
 /**
@@ -39,6 +43,17 @@ internal data class RunSummaryDto(
 internal data class AdminErrorDto(val error: String)
 
 /**
+ * JSON body of an accepted admin write operation (`POST .../retry` or
+ * `POST .../kill`): echoes the target workflow id, action name, and status.
+ */
+@Serializable
+internal data class AdminActionDto(
+    val workflowId: String,
+    val action: String,
+    val status: String,
+)
+
+/**
  * Flattens a journal [RunSummary] to its admin wire format (see
  * [RunSummaryDto]).
  */
@@ -51,32 +66,26 @@ internal fun RunSummary.toDto(): RunSummaryDto = RunSummaryDto(
 )
 
 /**
- * The read-only admin routes (issue #28), registered by [Suspendo] under
- * `basePath` when the `admin { ... }` block is enabled:
+ * The admin routes registered by [Suspendo] under `basePath` when the
+ * `admin { ... }` block is enabled:
  *
  * - `GET {basePath}/runs` — every listed run as a JSON array of
  *   [RunSummaryDto], in the journal's deterministic [RunListing] order;
  * - `GET {basePath}/runs/{workflowId}` — one run, or 404 when no listed run
  *   carries that id;
- * - 501 (Not Implemented) — [listing] is null, i.e. the bound journal does
- *   not implement the [RunListing] capability. Through the plugin this
- *   branch is **unreachable**: enabling admin fails fast at startup unless
- *   the journal implements [RunListing]. It exists so the route table stays
- *   complete and testable independently of the plugin lifecycle (the routes
- *   function takes the capability, not the whole plugin config).
- *
- * **Single-run lookup** reuses `runs()` and filters by id — the smaller
- * blast radius (issue #28). Extending [RunListing] with a `run(workflowId)`
- * member would touch core, the shared contract spec in suspendo-test, and
- * every backend; as a default method it would implement exactly this
- * scan-and-filter anyway, dressing an O(n) scan as an indexed lookup. Admin
- * routes are operator tooling, not a hot path, and `runs()` already orders
- * deterministically.
- *
- * No write operations (retry/kill) by design — see issue #28; write
- * endpoints arrive separately after the lease primitives settle.
+ * - `POST {basePath}/runs/{workflowId}/retry` — clears an orphaned/failed
+ *   run's lease so a worker adopts it (202 / 404 / 409 live lease / 501);
+ * - `POST {basePath}/runs/{workflowId}/kill` — marks non-completed steps
+ *   non-retryable FAILED and releases any expired lease so workers never adopt
+ *   the run again (202 / 404 / 409 live lease / 501);
+ * - 501 (Not Implemented) — the bound journal lacks the required capability
+ *   ([RunListing] for reads, [AdminWriteOps] for writes).
  */
-internal fun Route.suspendoAdminRoutes(basePath: String, listing: RunListing?) {
+internal fun Route.suspendoAdminRoutes(
+    basePath: String,
+    listing: RunListing?,
+    writeOps: AdminWriteOps? = null,
+) {
     route(basePath) {
         get("/runs") {
             val runs = listing?.runs()
@@ -99,6 +108,46 @@ internal fun Route.suspendoAdminRoutes(basePath: String, listing: RunListing?) {
                 else -> call.respond(HttpStatusCode.OK, run.toDto())
             }
         }
+
+        post("/runs/{workflowId}/retry") {
+            call.handleAdminWrite(writeOps, action = "retry") { retry(it) }
+        }
+
+        post("/runs/{workflowId}/kill") {
+            call.handleAdminWrite(writeOps, action = "kill") { kill(it) }
+        }
+    }
+}
+
+private suspend fun ApplicationCall.handleAdminWrite(
+    writeOps: AdminWriteOps?,
+    action: String,
+    op: suspend AdminWriteOps.(WorkflowId) -> AdminWriteResult,
+) {
+    if (writeOps == null) {
+        respond(
+            HttpStatusCode.NotImplemented,
+            AdminErrorDto(
+                "journal does not implement the dev.suspendo.core.AdminWriteOps capability — " +
+                    "admin write operations are unavailable",
+            ),
+        )
+        return
+    }
+    val workflowId = parameters["workflowId"].orEmpty()
+    when (writeOps.op(WorkflowId(workflowId))) {
+        AdminWriteResult.ACCEPTED -> respond(
+            HttpStatusCode.Accepted,
+            AdminActionDto(workflowId = workflowId, action = action, status = "accepted"),
+        )
+        AdminWriteResult.NOT_FOUND -> respond(
+            HttpStatusCode.NotFound,
+            AdminErrorDto("no run with workflow id '$workflowId'"),
+        )
+        AdminWriteResult.LIVE_LEASE -> respond(
+            HttpStatusCode.Conflict,
+            AdminErrorDto("run '$workflowId' currently holds a live lease"),
+        )
     }
 }
 

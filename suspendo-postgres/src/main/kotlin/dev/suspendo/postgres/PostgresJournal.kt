@@ -1,5 +1,7 @@
 package dev.suspendo.postgres
 
+import dev.suspendo.core.AdminWriteOps
+import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
@@ -66,11 +68,15 @@ private val FAIL_STEP = """
         updated_at = now(), leased_by = NULL, lease_until = NULL
 """.trimIndent()
 
+private const val KILLED_ERROR_MESSAGE = "killed by admin"
+
 private val CLAIM_NEXT = """
     WITH candidate AS (
         SELECT workflow_id, step_name
         FROM $TABLE_NAME
-        WHERE status <> '${StepStatus.COMPLETED.name}' AND (lease_until IS NULL OR lease_until <= now())
+        WHERE status <> '${StepStatus.COMPLETED.name}'
+          AND NOT (status = '${StepStatus.FAILED.name}' AND retryable = false AND error_message = '$KILLED_ERROR_MESSAGE')
+          AND (lease_until IS NULL OR lease_until <= now())
         ORDER BY lease_until ASC NULLS FIRST, updated_at ASC
         FOR UPDATE SKIP LOCKED
         LIMIT 1
@@ -80,6 +86,35 @@ private val CLAIM_NEXT = """
     FROM candidate
     WHERE j.workflow_id = candidate.workflow_id AND j.step_name = candidate.step_name
     RETURNING j.workflow_id, j.step_name, j.attempt, j.leased_by, j.lease_until
+""".trimIndent()
+
+private val LOCK_WORKFLOW_LEASES = """
+    SELECT COALESCE(lease_until > now(), false) AS live_lease
+    FROM $TABLE_NAME
+    WHERE workflow_id = ?
+    FOR UPDATE
+""".trimIndent()
+
+private val RETRY_RUN = """
+    UPDATE $TABLE_NAME
+    SET leased_by = NULL,
+        lease_until = NULL,
+        retryable = CASE WHEN status = '${StepStatus.FAILED.name}' THEN true ELSE retryable END,
+        error_message = CASE WHEN error_message = '$KILLED_ERROR_MESSAGE' THEN NULL ELSE error_message END,
+        updated_at = now()
+    WHERE workflow_id = ? AND status <> '${StepStatus.COMPLETED.name}'
+""".trimIndent()
+
+private val KILL_RUN = """
+    UPDATE $TABLE_NAME
+    SET status = '${StepStatus.FAILED.name}',
+        payload = NULL,
+        error_message = '$KILLED_ERROR_MESSAGE',
+        retryable = false,
+        leased_by = NULL,
+        lease_until = NULL,
+        updated_at = now()
+    WHERE workflow_id = ? AND status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
 private val RENEW_STEP_LEASE = """
@@ -155,7 +190,7 @@ public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing {
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -327,6 +362,49 @@ public class PostgresJournal(
             }
         }
     }
+
+    /**
+     * Clears any expired lease and marks failed steps retryable so a worker
+     * can adopt [workflowId]; refuses with [AdminWriteResult.LIVE_LEASE] if a
+     * worker currently holds an unexpired lease.
+     */
+    override suspend fun retry(workflowId: WorkflowId): AdminWriteResult =
+        runAdminWrite(workflowId, RETRY_RUN)
+
+    /**
+     * Marks non-completed steps of [workflowId] as non-retryable failures and
+     * clears any expired lease so [claimNext] never adopts the run again;
+     * refuses with [AdminWriteResult.LIVE_LEASE] if a worker currently holds
+     * an unexpired lease.
+     */
+    override suspend fun kill(workflowId: WorkflowId): AdminWriteResult =
+        runAdminWrite(workflowId, KILL_RUN)
+
+    private suspend fun runAdminWrite(workflowId: WorkflowId, updateSql: String): AdminWriteResult =
+        transaction(dataSource) { connection ->
+            var rowCount = 0
+            var hasLiveLease = false
+            connection.prepareStatement(LOCK_WORKFLOW_LEASES).use { statement ->
+                statement.setString(1, workflowId.value)
+                statement.executeQuery().use { rows ->
+                    while (rows.next()) {
+                        rowCount++
+                        if (rows.getBoolean("live_lease")) hasLiveLease = true
+                    }
+                }
+            }
+            when {
+                rowCount == 0 -> AdminWriteResult.NOT_FOUND
+                hasLiveLease -> AdminWriteResult.LIVE_LEASE
+                else -> {
+                    connection.prepareStatement(updateSql).use { statement ->
+                        statement.setString(1, workflowId.value)
+                        statement.executeUpdate()
+                    }
+                    AdminWriteResult.ACCEPTED
+                }
+            }
+        }
 }
 
 /**

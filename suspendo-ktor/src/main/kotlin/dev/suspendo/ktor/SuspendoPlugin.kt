@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import io.ktor.serialization.kotlinx.json.json
@@ -163,7 +164,11 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
             json()
         }
         application.routing {
-            suspendoAdminRoutes(basePath = admin.basePath, listing = journal)
+            suspendoAdminRoutes(
+                basePath = admin.basePath,
+                listing = journal,
+                writeOps = journal as? AdminWriteOps,
+            )
         }
     }
 
