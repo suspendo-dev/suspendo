@@ -143,6 +143,14 @@ approval required, force-push and deletion disabled. The orchestrator retains
 an admin bypass for internal hotfixes and internal PR merges — use it
 sparingly and never for external contributions.
 
+Merging mechanics: `gh pr merge <N> --squash --admin` — do **NOT** pass
+`--delete-branch` in the same call: when the merge is rejected (e.g. "head
+branch out of date"), gh still deletes the head branch, which closes the PR
+and loses the ref (incident 2026-12-01, PR #64 — recovered from
+`pull/64/head`). Delete the branch in a separate call after the merge is
+confirmed, and re-point the PR at a restored branch (`git fetch origin
+pull/N/head`) if this ever happens again.
+
 ### Task sizing (project rule)
 
 - **One issue = one small PR.** Target diff ≤ ~400 changed lines. If an issue
