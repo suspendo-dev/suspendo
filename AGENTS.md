@@ -151,6 +151,23 @@ and loses the ref (incident 2026-12-01, PR #64 — recovered from
 confirmed, and re-point the PR at a restored branch (`git fetch origin
 pull/N/head`) if this ever happens again.
 
+Release mechanics (incidents 2026-12-01, tag v0.2.0):
+
+- A tag's workflow run executes the release.yml **from the tag's commit** —
+  fixes merged to main after the tag was cut do not apply to that run. Cut
+  the tag only from a main HEAD that already contains every CI fix you rely
+  on.
+- `signingInMemoryKeyId` must be the **8-hex short form** (`C1D39519`):
+  the signatory rejects the 16-hex short id ("must be in a valid form").
+  The canonical id forms live in `zcode-hub/tmp/release-keys2/keyid.txt`
+  (8-hex / 16-hex short / full fingerprint `5DDF9BE3…D39519`).
+- `gh secret set NAME --body -` stores a **literal dash**, not stdin —
+  use `--body "value"` or pipe stdin WITHOUT `--body`. A wrong secret
+  value surfaces only as a masked `given value: ***` in CI logs; when a
+  signing failure repeats after re-setting a secret, reproduce locally
+  first (`ORG_GRADLE_PROJECT_signingInMemoryKey=… ./gradlew
+  :suspendo-core:signMavenPublication`) — the local error prints the value.
+
 ### Task sizing (project rule)
 
 - **One issue = one small PR.** Target diff ≤ ~400 changed lines. If an issue
