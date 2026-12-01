@@ -38,6 +38,28 @@ suspendo.workflow("order-fulfillment") {
 
 *(API sketch — not final, see the [design notes](https://suspendo-dev.github.io/suspendo-docs/design-notes/))*
 
+## Quickstart
+
+Declare the dependency from Maven Central — no bootstrap needed:
+
+```kotlin
+repositories {
+    mavenCentral()
+}
+
+dependencies {
+    implementation("io.github.suspendo-dev:suspendo-core:0.1.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.1.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.1.0")    // pulls in suspendo-core + ktor-server-core
+}
+```
+
+Point a `PostgresJournal` at a pooled `DataSource` (its DDL ships in the jar and is applied once — never auto-migrated) and run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
+
+### Bleeding edge: build against library main
+
+Working against unreleased `main`? Publish it locally once (`./gradlew publishToMavenLocal` in a checkout of this repository), add `mavenLocal()` to your repositories while you use it, and remove the repository when you switch back to released versions.
+
 ## Why Suspendo
 
 A [landscape review](https://suspendo-dev.github.io/suspendo-docs/landscape/)
