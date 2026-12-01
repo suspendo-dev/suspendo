@@ -181,23 +181,38 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-11-30 — M1 closed, M2 opened)
+## Current state (2026-12-01 — M2 closed, 0.1.0 released, M3 in progress)
 
-- **M1 — minimal durable core: DONE.** All 8 issues merged via PRs #11–#17 and
-  #21: payload codec (D7), step engine (D2), testkit + shared journal contract,
-  ktor plugin (drain-aware, ktor 3.6.2), PostgresJournal (Testcontainers),
-  lease recovery (SKIP LOCKED, DB-clock only), retries (D8 — opt-in per step),
-  durable timers (D4).
-- **M2 — operability: opened.** Landed: #18 unified `SuspendoException`
-  hierarchy (`WorkflowYieldedException` deliberately OUTSIDE it — internal
-  control flow, see KDoc), #19 Getting-started guide on the docs site.
-    Landed instead: micrometer (#24), SQLite (#29), Spring slice 1 (#31),
-  slice 2 Boot starter (#33), admin read/write (#30/#32), run listing (#27),
-  benchmark (#39), maven-publish + Central namespace verified. Queued: #34
-  Postgres TimerJournal (in review), Spring slice 2 Boot health indicator.
-- Infra: CI on every PR (Kotest + strict detekt + JaCoCo floor 0.70 —
-  raised 2026-11-30, actual 0.91), PR template with mandatory verification
-  section, worktree protocol for BOTH repos (library + docs), plain-text
-  `Closes #N` in PR bodies.
-- Entry point for a new session: milestone **M2 — operability**.
+- **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
+  payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
+  lease recovery (D5 — SKIP LOCKED, DB-clock only), ktor plugin (D6,
+  drain-aware), testkit (virtual clock, crash injection), example app —
+  PRs #11–#17 and #21.
+- **M2 — operability: DONE** (released in 0.1.0). Unified `SuspendoException`
+  hierarchy (#22; `WorkflowYieldedException` deliberately OUTSIDE it —
+  internal control flow, see KDoc), micrometer skeleton (#24), SQLite backend
+  (#29 — serialized writers, honest concurrency model), Spring SmartLifecycle
+  host (#31) + Boot autoconfiguration starter (#33), admin read (#30) and
+  write ops (#32), run listing (#27), native Postgres TimerJournal (#37),
+  JMH benchmarks (#39), docs site + getting-started, **0.1.0 published to
+  Maven Central** (io.github.suspendo-dev via vanniktech 0.37.0; signing
+  attached only when ORG_GRADLE_PROJECT_signingInMemoryKey is present).
+- **M3 — robustness & reach: in progress.** Landed: per-step execution
+  timeout (#61, D11), workflow run-header fix for the deleted-step re-claim
+  loop (#62, minimal D10 pulled forward), design docs D9 cancellation /
+  D10 versioning / D12 side effects (docs PRs #27/#25/#30), JaCoCo floor
+  0.80 (#59), README polish (#57), spring health indicators (#63),
+  sqlite-quickstart example (examples#7), examples repo CI (examples#6).
+  Open: #47 timer contract extraction + payload contract decision,
+  #51 spring-postgres example, #54 announcement draft, #55 dokka,
+  #44 roadmap refresh.
+- Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
+  0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
+  ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
+  Password/Id secrets), branch protection: PR + green `build` check +
+  CODEOWNERS owner review for EXTERNAL PRs (never bypassed); internal PRs
+  merge via --admin on green CI per the merge policy, PR template with
+  mandatory verification section, worktree protocol for ALL repos
+  (library + docs + examples), plain-text `Closes #N` in PR bodies.
+- Entry point for a new session: milestone **M3 — robustness & reach**.
 - If this section is stale — it is your first task to fix it.
