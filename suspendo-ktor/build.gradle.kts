@@ -24,11 +24,14 @@ dependencies {
     // enabled, so these are implementation details, not exposed API.
     implementation("io.ktor:ktor-server-content-negotiation:3.6.2")
     implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
+    // Opt-in metrics { ... } wiring (issue #66): compileOnly so consumers who
+    // do not enable metrics are never forced to pull micrometer.
+    compileOnly(project(":suspendo-micrometer"))
 
     testImplementation("io.ktor:ktor-server-test-host:3.6.2")
-    // The testkit InMemoryJournal is RunListing-capable — the capable-journal
-    // side of the admin route tests.
+    // The testkit InMemoryJournal is RunListing- and StepStatusCounts-capable.
     testImplementation(project(":suspendo-test"))
+    testImplementation(project(":suspendo-micrometer"))
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
 }

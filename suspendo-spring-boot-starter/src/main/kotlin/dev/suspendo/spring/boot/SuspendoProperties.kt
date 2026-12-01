@@ -31,4 +31,19 @@ public class SuspendoProperties {
      * default.
      */
     public var drainTimeoutMillis: Long = 30000
+
+    /** Micrometer metrics settings (`suspendo.metrics.*`). */
+    public val metrics: Metrics = Metrics()
+
+    /** Nested properties for Micrometer metrics auto-binding (`suspendo.metrics.*`). */
+    public class Metrics {
+
+        /**
+         * Enables auto-binding of Suspendo's Micrometer journal status gauges
+         * (`suspendo.journal.steps`) when `suspendo-micrometer` and a
+         * `MeterRegistry` bean are present; `suspendo.metrics.enabled`, `false`
+         * by default (explicit opt-in).
+         */
+        public var enabled: Boolean = false
+    }
 }

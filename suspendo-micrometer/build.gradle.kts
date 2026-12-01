@@ -4,6 +4,7 @@ import org.gradle.testing.jacoco.tasks.JacocoReport
 plugins {
     kotlin("jvm")
     id("io.gitlab.arturbosch.detekt")
+    id("com.vanniktech.maven.publish")
     jacoco
 }
 

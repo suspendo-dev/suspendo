@@ -1,12 +1,12 @@
 # suspendo-micrometer
 
-Micrometer bindings for Suspendo (issue #20). Internal for now — the module is
-not published until its API stabilizes.
+Micrometer bindings for Suspendo (`io.github.suspendo-dev:suspendo-micrometer`).
 
 ## Usage
 
 ```kotlin
 SuspendoMetrics.journalStatusCounts(journal, meterRegistry)
+SuspendoJournalMetrics(journal, Tags.of("journal", "orders")).bindTo(meterRegistry)
 ```
 
 Registers one gauge per `StepStatus` under the name `suspendo.journal.steps`
