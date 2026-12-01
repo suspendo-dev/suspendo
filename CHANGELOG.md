@@ -5,10 +5,24 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.2.0 (2026-12-01)
+
+Robustness and reach on top of the 0.1.0 core: per-step execution timeouts,
+a fix for the deleted-step re-claim loop, health indicators for Spring,
+a stabilized Micrometer integration published as the 7th artifact, and a
+Dokka API reference.
 
 ### Added
 
+- Per-step execution timeout — opt-in `timeout` on a step bounds the step's
+  execution window; an overrun cancels the block and journals a retryable
+  `Failed` with `StepTimedOutException`, so a hung step retries with backoff
+  instead of holding its lease forever. `Duration.INFINITE` (the default)
+  keeps the exact pre-0.2.0 semantics ([#61](https://github.com/suspendo-dev/suspendo/pull/61), D11).
+- Spring health indicators — `SuspendoHealth` for plain Spring and
+  `SuspendoHealthIndicator` for the Boot actuator `HealthEndpoint`: worker
+  state, journal reachability and step counts in one probe
+  ([#63](https://github.com/suspendo-dev/suspendo/pull/63)).
 - Dokka API reference generation for the six published modules (`./gradlew dokkaGenerate`).
 - **Micrometer** (`suspendo-micrometer`) — stabilized and published as the 7th Maven artifact (`io.github.suspendo-dev:suspendo-micrometer`): `SuspendoJournalMetrics` (`MeterBinder`) and `SuspendoMetrics.journalStatusCounts` expose `suspendo.journal.steps` gauges (base unit `steps`, `status` tag `RUNNING` / `COMPLETED` / `FAILED`, optional extra tags).
 - **Ktor plugin** (`suspendo-ktor`) — opt-in `metrics { registry = ...; tags = ... }` block with optional (`compileOnly`) `suspendo-micrometer` dependency.
@@ -19,6 +33,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - `publishToMavenLocal` no longer requires signing keys for non-SNAPSHOT versions — the documented getting-started bootstrap works without any signing setup.
+- Deleted step + in-flight run → infinite re-claim loop in `PostgresWorker` —
+  a minimal workflow run-header now distinguishes journal runs, so a deleted
+  step can no longer be re-claimed forever
+  ([#62](https://github.com/suspendo-dev/suspendo/pull/62), [#60](https://github.com/suspendo-dev/suspendo/issues/60)).
 
 ## 0.1.0 (2026-11-30)
 
