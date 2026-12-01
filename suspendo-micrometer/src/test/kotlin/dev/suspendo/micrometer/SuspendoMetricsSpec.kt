@@ -4,13 +4,28 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
+import io.micrometer.core.instrument.Tags
+import io.micrometer.core.instrument.binder.MeterBinder
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
+
+private class FixedCountsJournal(private val counts: Map<StepStatus, Int>) : Journal, StepStatusCounts {
+    override suspend fun lookup(ref: StepRef): StepOutcome? = null
+
+    override suspend fun markRunning(ref: StepRef) = Unit
+
+    override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
+
+    override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
+
+    override suspend fun statusCounts(): Map<StepStatus, Int> = counts
+}
 
 /**
  * The first Suspendo micrometer binding (issue #20) against a
@@ -75,5 +90,39 @@ class SuspendoMetricsSpec : FunSpec({
             "journal ${bareJournal::class.simpleName} does not implement " +
             "dev.suspendo.core.StepStatusCounts — journal status gauges cannot be bound"
         registry.meters.shouldHaveSize(0)
+    }
+
+    test("SuspendoJournalMetrics implements MeterBinder, sets metadata, and reports RUNNING/COMPLETED/FAILED") {
+        val journal = FixedCountsJournal(mapOf(StepStatus.RUNNING to 2, StepStatus.COMPLETED to 5, StepStatus.FAILED to 1))
+        val binder: MeterBinder = SuspendoJournalMetrics(journal)
+        val registry = SimpleMeterRegistry()
+        binder.bindTo(registry)
+        binder.bindTo(registry) // idempotent
+
+        registry.meters.shouldHaveSize(StepStatus.entries.size)
+        fun gauge(s: StepStatus) = registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE).tag(SuspendoMetrics.STATUS_TAG, s.name).gauge()
+        gauge(StepStatus.RUNNING).apply {
+            value() shouldBe 2.0
+            id.baseUnit shouldBe "steps"
+            id.description shouldBe "Number of step rows stored in the Suspendo journal, grouped by status"
+        }
+        gauge(StepStatus.COMPLETED).value() shouldBe 5.0
+        gauge(StepStatus.FAILED).value() shouldBe 1.0
+    }
+
+    test("extra tags isolate multiple journals on one registry and never override the status tag") {
+        val orders = InMemoryJournal()
+        val billing = InMemoryJournal()
+        val registry = SimpleMeterRegistry()
+        SuspendoMetrics.journalStatusCounts(orders, registry, Tags.of("journal", "orders", "status", "ignored"))
+        SuspendoJournalMetrics(billing, Tags.of("journal", "billing")).bindTo(registry)
+        orders.complete(StepRef(WorkflowId("o-1"), "charge"), StepOutcome.Completed("1"))
+        billing.fail(StepRef(WorkflowId("b-1"), "invoice"), StepOutcome.Failed("err", retryable = false))
+
+        registry.meters.shouldHaveSize(StepStatus.entries.size * 2)
+        registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE)
+            .tag("journal", "orders").tag(SuspendoMetrics.STATUS_TAG, StepStatus.COMPLETED.name).gauge().value() shouldBe 1.0
+        registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE)
+            .tag("journal", "billing").tag(SuspendoMetrics.STATUS_TAG, StepStatus.FAILED.name).gauge().value() shouldBe 1.0
     }
 })

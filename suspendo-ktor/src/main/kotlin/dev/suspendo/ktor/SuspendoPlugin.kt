@@ -161,6 +161,23 @@ public class SuspendoConfig {
     public fun timers(block: TimersConfig.() -> Unit) {
         timers = (timers ?: TimersConfig()).apply(block)
     }
+
+    /**
+     * Opt-in Micrometer metrics configuration (issue #66); `null` — the
+     * default — keeps metrics disabled (no `suspendo-micrometer` dependency
+     * required).
+     */
+    public var metrics: MetricsConfig? = null
+
+    /**
+     * Enables Micrometer journal status gauges (`suspendo.journal.steps`,
+     * tagged by `status`). Requires `io.github.suspendo-dev:suspendo-micrometer`
+     * on the classpath and a journal implementing `StepStatusCounts`; repeat
+     * calls reconfigure the same [MetricsConfig].
+     */
+    public fun metrics(block: MetricsConfig.() -> Unit) {
+        metrics = (metrics ?: MetricsConfig()).apply(block)
+    }
 }
 
 /**
@@ -261,6 +278,8 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
     // below so its ApplicationStopping handler (cancel the scan loop) runs
     // first and the drain handler second: the documented safe shutdown order.
     config.timers?.let { installTimerPoller(application, journal, it) }
+
+    config.metrics?.let { installMetrics(journal, it) }
 
     val host: WorkerHost = PollingWorkerHost(
         workerCount = config.workers,

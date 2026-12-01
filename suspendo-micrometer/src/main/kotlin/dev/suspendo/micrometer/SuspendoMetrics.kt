@@ -5,6 +5,8 @@ import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MeterRegistry
+import io.micrometer.core.instrument.Tag
+import io.micrometer.core.instrument.binder.MeterBinder
 import kotlinx.coroutines.runBlocking
 
 /**
@@ -43,19 +45,50 @@ public object SuspendoMetrics {
      * @throws IllegalArgumentException if [journal] does not implement
      * [StepStatusCounts].
      */
-    public fun journalStatusCounts(journal: Journal, registry: MeterRegistry) {
-        val counts = journal as? StepStatusCounts
-            ?: throw IllegalArgumentException(
-                "journal ${journal::class.simpleName} does not implement " +
-                    "dev.suspendo.core.StepStatusCounts — journal status gauges cannot be bound",
-            )
+    @JvmOverloads
+    public fun journalStatusCounts(
+        journal: Journal,
+        registry: MeterRegistry,
+        tags: Iterable<Tag> = emptyList(),
+    ) {
+        SuspendoJournalMetrics(journal, tags).bindTo(registry)
+    }
+}
+
+/**
+ * Standard Micrometer [MeterBinder] exposing [SuspendoMetrics.JOURNAL_STATUS_GAUGE]
+ * (`suspendo.journal.steps`, base unit `steps`) per [StepStatus] under the
+ * [SuspendoMetrics.STATUS_TAG] (`status`) tag, with optional extra [tags].
+ *
+ * @throws IllegalArgumentException if [journal] does not implement [StepStatusCounts].
+ */
+public class SuspendoJournalMetrics @JvmOverloads constructor(
+    journal: Journal,
+    private val tags: Iterable<Tag> = emptyList(),
+) : MeterBinder {
+
+    private val counts: StepStatusCounts = journal as? StepStatusCounts
+        ?: throw IllegalArgumentException(
+            "journal ${journal::class.simpleName} does not implement " +
+                "dev.suspendo.core.StepStatusCounts — journal status gauges cannot be bound",
+        )
+
+    override fun bindTo(registry: MeterRegistry) {
         StepStatus.entries.forEach { status ->
             Gauge
-                .builder(JOURNAL_STATUS_GAUGE, counts) { source ->
+                .builder(SuspendoMetrics.JOURNAL_STATUS_GAUGE, counts) { source ->
                     runBlocking { source.statusCounts()[status] ?: 0 }.toDouble()
                 }
-                .tag(STATUS_TAG, status.name)
+                .description(DESCRIPTION)
+                .baseUnit(BASE_UNIT)
+                .tags(tags)
+                .tag(SuspendoMetrics.STATUS_TAG, status.name)
                 .register(registry)
         }
+    }
+
+    private companion object {
+        private const val DESCRIPTION = "Number of step rows stored in the Suspendo journal, grouped by status"
+        private const val BASE_UNIT = "steps"
     }
 }

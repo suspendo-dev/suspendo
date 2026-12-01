@@ -87,7 +87,7 @@ operate.
 | `suspendo-postgres` | journal & lease storage on Postgres | 0.1.0 |
 | `suspendo-sqlite` | journal backend for tests and small deployments | 0.1.0 |
 | `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes | 0.1.0 |
-| `suspendo-micrometer` | gauges: active/in-flight/failed workflows | 0.1.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`) | 0.2.0 (published) |
 | `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration | 0.1.0 |
 | `suspendo-test` | testkit with virtual time and fault injection | 0.1.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks (internal) | 0.1.0 |

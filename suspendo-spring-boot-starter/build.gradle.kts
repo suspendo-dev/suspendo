@@ -26,6 +26,9 @@ dependencies {
     // indicator bean backs off via @ConditionalOnClass, so consumers without
     // actuator (no health endpoint to serve) are not forced the jar.
     compileOnly("org.springframework.boot:spring-boot-actuator:3.5.16")
+    // Opt-in Micrometer auto-binding (issue #66): compileOnly so consumers who
+    // do not add suspendo-micrometer are never forced the jar.
+    compileOnly(project(":suspendo-micrometer"))
 
     // Configuration metadata for the `suspendo.*` properties (IDE
     // autocomplete). The processor must run over Kotlin sources, so it needs
@@ -36,9 +39,10 @@ dependencies {
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
     // ApplicationContextRunner for the autoconfiguration conditions; actuator
-    // for the SuspendoHealthIndicator tests (compileOnly in main sources).
+    // and micrometer for the optional beans (both compileOnly in main sources).
     testImplementation("org.springframework.boot:spring-boot-test:3.5.16")
     testImplementation("org.springframework.boot:spring-boot-actuator:3.5.16")
+    testImplementation(project(":suspendo-micrometer"))
     // spring-boot-test marks assertj optional, but AssertableApplicationContext
     // (the runner's context type) extends AssertProvider — it must be present
     // for Kotlin to resolve the type at all.

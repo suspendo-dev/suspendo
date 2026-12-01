@@ -11,13 +11,14 @@ plugins {
     id("org.jetbrains.dokka") version "2.3.0"
 }
 
-// Publishable modules. `suspendo-test` (testkit API not stabilized yet) and
-// `suspendo-micrometer` (API not stabilized yet) stay internal by design.
+// Publishable modules. `suspendo-test` (testkit API not stabilized yet)
+// stays internal by design.
 val publishedModules = setOf(
     "suspendo-core",
     "suspendo-postgres",
     "suspendo-sqlite",
     "suspendo-ktor",
+    "suspendo-micrometer",
     "suspendo-spring",
     "suspendo-spring-boot-starter",
 )

@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Dokka API reference generation for the six published modules (`./gradlew dokkaGenerate`).
+- **Micrometer** (`suspendo-micrometer`) — stabilized and published as the 7th Maven artifact (`io.github.suspendo-dev:suspendo-micrometer`): `SuspendoJournalMetrics` (`MeterBinder`) and `SuspendoMetrics.journalStatusCounts` expose `suspendo.journal.steps` gauges (base unit `steps`, `status` tag `RUNNING` / `COMPLETED` / `FAILED`, optional extra tags).
+- **Ktor plugin** (`suspendo-ktor`) — opt-in `metrics { registry = ...; tags = ... }` block with optional (`compileOnly`) `suspendo-micrometer` dependency.
+- **Spring Boot starter** (`suspendo-spring-boot-starter`) — opt-in Micrometer auto-binding gated by `suspendo.metrics.enabled=true` with optional (`compileOnly`) `suspendo-micrometer` dependency.
 
 ### Changed
 
