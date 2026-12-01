@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.1.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.2.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -48,9 +48,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.suspendo-dev:suspendo-core:0.1.0")
-    implementation("io.github.suspendo-dev:suspendo-postgres:0.1.0") // pulls in suspendo-core + the Postgres JDBC driver
-    implementation("io.github.suspendo-dev:suspendo-ktor:0.1.0")    // pulls in suspendo-core + ktor-server-core
+    implementation("io.github.suspendo-dev:suspendo-core:0.2.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.2.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.2.0")    // pulls in suspendo-core + ktor-server-core
 }
 ```
 
@@ -83,18 +83,19 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery | 0.1.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.1.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.1.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes | 0.1.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`) | 0.2.0 (published) |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration | 0.1.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.1.0 |
-| `suspendo-bench` | JMH journal-throughput benchmarks (internal) | 0.1.0 |
+| `suspendo-core` | workflow/step model, journal protocol, engine, recovery | 0.2.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.2.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.2.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers | 0.2.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`) | 0.2.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health | 0.2.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.2.0 (internal) |
+| `suspendo-bench` | JMH journal-throughput benchmarks | 0.2.0 (internal) |
 
 Runnable examples live in the separate
 [suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo —
-currently `ktor-postgres` (order workflow on a real Postgres via docker-compose).
+`ktor-postgres` and `spring-postgres` (the order workflow on a real Postgres
+via docker-compose) and `sqlite-quickstart` (no server, no Docker).
 
 ## Benchmarks
 
@@ -121,10 +122,10 @@ local Docker daemon.
 ## Roadmap
 
 See the [roadmap](https://suspendo-dev.github.io/suspendo-docs/roadmap/).
-M1 (minimal durable core) and M2 (operability) are shipped in 0.1.0.
-Next milestone: **M3 — robustness & reach** (cancellation semantics,
-per-step timeouts, side-effect and versioning design docs, Spring health,
-more examples).
+M1 (minimal durable core) and M2 (operability) shipped in 0.1.0; 0.2.0 adds
+per-step timeouts, the deleted-step re-claim fix, Spring health indicators
+and the Micrometer artifact. Next milestone: **M3 — robustness & reach**
+(close-out in progress — see the roadmap page).
 
 ## License
 
