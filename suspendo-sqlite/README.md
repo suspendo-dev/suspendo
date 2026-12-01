@@ -101,9 +101,9 @@ being idempotent — same as every backend.
 ## Tests
 
 - The shared contract specs (`AbstractJournalContract`,
-  `AbstractStepStatusCountsContract` from suspendo-test) run on in-memory
-  SQLite — one fresh `:memory:` database per case, so the counts contract
-  needs no truncation.
+  `AbstractTimerJournalContract`, `AbstractStepStatusCountsContract` from
+  suspendo-test) run on in-memory SQLite — one fresh `:memory:` database per
+  case, so the counts contract needs no truncation.
 - Claim/lease semantics (`SqliteJournalClaimSpec`) run on a file-backed
   database with a `VirtualClock` — expiry is simulated by moving the clock.
 - `SqliteJournalConcurrencySpec` races two instances on one file — the

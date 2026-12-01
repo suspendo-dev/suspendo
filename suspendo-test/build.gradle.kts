@@ -22,6 +22,8 @@ dependencies {
 
     // runWorkflow drives workflow bodies on a virtual-time scheduler
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-test:1.11.0")
+    // AbstractJournalContract compares completed payloads by semantic JSON equality (D13)
+    implementation("org.jetbrains.kotlinx:kotlinx-serialization-json:1.13.0")
 
     testImplementation(kotlin("test"))
 }

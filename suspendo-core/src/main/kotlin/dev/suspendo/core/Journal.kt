@@ -67,7 +67,7 @@ public data class TimerRecord(
  *
  * The default implementations throw [UnsupportedOperationException] and
  * carry **no behavior**: a storage backend overrides all four operations —
- * the shared journal contract (`AbstractJournalContract` in suspendo-test)
+ * the shared timer contract (`AbstractTimerJournalContract` in suspendo-test)
  * pins their canonical cases — and until then durable sleep fails fast at
  * the call site instead of silently misbehaving.
  */
