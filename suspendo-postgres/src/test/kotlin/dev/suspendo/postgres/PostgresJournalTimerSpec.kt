@@ -9,14 +9,14 @@ import io.kotest.matchers.shouldBe
 import java.time.Instant
 
 /**
- * Timer scan semantics beyond the shared contract (design notes D4) on a real
- * Postgres (Testcontainers; requires a Docker daemon — without one no tests
- * register and the build stays green, matching every spec in this module):
- * the deterministic delivery order and the no-mutation scan, the D5
+ * Postgres-specific timer semantics beyond the shared
+ * `AbstractTimerJournalContract` (design notes D4/D5) on a real Postgres
+ * (Testcontainers; requires a Docker daemon — without one no tests register and
+ * the build stays green, matching every spec in this module): the D5
  * database-clock gate on delivery (the scan's claimed time alone can never
  * fire a timer Postgres has not confirmed due), the due-time boundary via
- * SQL-side timestamps, scheduled-then-crashed timers surviving a restart,
- * idempotent firing, and storage-level uniqueness of a timer ref.
+ * SQL-side timestamps, scheduled-then-crashed timers surviving a restart, and
+ * storage-level uniqueness of a timer ref.
  *
  * Every due time is written or shifted by Postgres `now()` via
  * [TestPostgres.shiftTimerDue] — no sleeps, no application-wall-time
@@ -29,25 +29,6 @@ class PostgresJournalTimerSpec : FunSpec({
         val journal = PostgresJournal(TestPostgres.dataSource)
         val dueAt = Instant.parse("2026-01-01T00:00:00Z")
         val hour = 3600L
-
-        test("due timers deliver in due-time, workflow, name order — and the scan never mutates") {
-            val late = TimerRecord(TimerRef(WorkflowId("wf-t-order-b"), "remind"), dueAt.plusSeconds(60), TimerStatus.SCHEDULED)
-            val sameTimeSecond = TimerRecord(TimerRef(WorkflowId("wf-t-order-b"), "aaa"), dueAt, TimerStatus.SCHEDULED)
-            val sameTimeFirst = TimerRecord(TimerRef(WorkflowId("wf-t-order-a"), "remind"), dueAt, TimerStatus.SCHEDULED)
-            val notDue = TimerRecord(TimerRef(WorkflowId("wf-t-order-c"), "remind"), dueAt.plusSeconds(3600), TimerStatus.SCHEDULED)
-            listOf(late, notDue, sameTimeSecond, sameTimeFirst).forEach { journal.scheduleTimer(it) }
-
-            // at `dueAt` only the two same-deadline timers are due; `late` is not
-            journal.pollDueTimers(dueAt) shouldBe listOf(sameTimeFirst, sameTimeSecond)
-            // one minute later all three are due — in due-time, workflow, name order
-            val expected = listOf(sameTimeFirst, sameTimeSecond, late)
-            journal.pollDueTimers(dueAt.plusSeconds(60)) shouldBe expected
-            // a repeated scan re-delivers — the scan never mutates
-            journal.pollDueTimers(dueAt.plusSeconds(60)) shouldBe expected
-            // drain: consume what was delivered so later scans start clean
-            expected.forEach { journal.markTimerFired(it.ref) }
-            journal.markTimerFired(notDue.ref)
-        }
 
         test("a scan ahead of the database clock cannot fire a timer Postgres has not confirmed due") {
             val timer = TimerRef(WorkflowId("wf-t-gate"), "remind")
@@ -86,15 +67,6 @@ class PostgresJournalTimerSpec : FunSpec({
             restarted.markTimerFired(timer)
             // the original journal instance sees the same consumed record
             journal.lookupTimer(timer) shouldBe TimerRecord(timer, delivered.single().dueAt, TimerStatus.FIRED)
-        }
-
-        test("markTimerFired is idempotent — firing twice keeps the record consumed") {
-            val timer = TimerRef(WorkflowId("wf-t-idempotent"), "remind")
-            journal.scheduleTimer(TimerRecord(timer, dueAt, TimerStatus.SCHEDULED))
-            journal.markTimerFired(timer)
-            journal.markTimerFired(timer)
-            journal.pollDueTimers(dueAt) shouldBe emptyList()
-            journal.lookupTimer(timer) shouldBe TimerRecord(timer, dueAt, TimerStatus.FIRED)
         }
 
         test("rescheduling replaces the record — exactly one row per timer ref at the storage level") {

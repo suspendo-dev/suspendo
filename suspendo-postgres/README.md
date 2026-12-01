@@ -76,6 +76,7 @@ database transaction at the default READ COMMITTED level.
 - Unit tests (`JournalRowMappingSpec`, `LeasePolicySpec`) run everywhere, no
   database needed.
 - Integration tests (`PostgresJournalProtocolSpec`,
+  `PostgresJournalTimerContractSpec`, `PostgresJournalTimerSpec`,
   `PostgresJournalRowSemanticsSpec`, `PostgresJournalConcurrencySpec`,
   `PostgresLeaseRecoverySpec`) start a real Postgres 18 via Testcontainers and
   therefore **require a running Docker daemon**. Without Docker they register
