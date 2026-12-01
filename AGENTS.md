@@ -180,6 +180,11 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   other tasks land in parallel). On conflicts with another M1 branch, prefer
   rebasing; if the conflict is a shared-file collision, coordinate through the
   orchestrator.
+- **gradlew exec bit**: adding a new Gradle project from Windows loses the
+  execute bit — CI fails with `./gradlew: Permission denied` (exit 126).
+  Before pushing any PR that adds a `gradlew`, run
+  `git update-index --chmod=+x <project>/gradlew` (hit twice: library
+  5bf6179, examples da7cbc9).
 - Push and open the PR from the worktree; then clean up:
   `git worktree remove <path>` from the main clone.
 - **The docs repo (`suspendo-docs`) follows the same rule**: doc edits happen
