@@ -8,6 +8,7 @@ plugins {
     // predates the first release. Latest stable:
     // https://github.com/vanniktech/gradle-maven-publish-plugin
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
+    id("org.jetbrains.dokka") version "2.3.0"
 }
 
 // Publishable modules. `suspendo-test` (testkit API not stabilized yet) and
@@ -35,6 +36,8 @@ subprojects {
         val module = name
         group = "io.github.suspendo-dev"
         version = "0.2.0-SNAPSHOT"
+
+        apply(plugin = "org.jetbrains.dokka")
 
         plugins.withId("com.vanniktech.maven.publish") {
             configure<MavenPublishBaseExtension> {
@@ -84,4 +87,12 @@ subprojects {
             }
         }
     }
+}
+
+dokka {
+    moduleName.set("Suspendo")
+}
+
+dependencies {
+    publishedModules.forEach { dokka(project(":$it")) }
 }
