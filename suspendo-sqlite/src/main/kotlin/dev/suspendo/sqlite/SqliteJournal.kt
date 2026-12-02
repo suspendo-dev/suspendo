@@ -1,8 +1,13 @@
 package dev.suspendo.sqlite
 
+import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
+import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.ScheduleRecord
+import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.StepOutcome
@@ -195,7 +200,7 @@ public class SqliteJournal(
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
     public val clock: Clock = Clock.system,
-) : Journal, StepStatusCounts, SideEffectJournal, AutoCloseable {
+) : Journal, StepStatusCounts, SideEffectJournal, ScheduleJournal, AutoCloseable {
 
     private val mutex = Mutex()
 
@@ -442,6 +447,50 @@ public class SqliteJournal(
     /** Records a known `FAILED` outcome; leaves an existing `COMPLETED` row untouched (D12). */
     override suspend fun failSideEffect(ref: StepRef, message: String?) {
         write { database -> database.updateSideEffectFailed(ref, message, clock.now().toEpochMilli()) }
+    }
+
+    /** Reconciles [spec] at [now] inside a serialized `BEGIN IMMEDIATE` transaction (D16). */
+    override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
+        write { database -> SqliteScheduleStore.upsert(database, spec, now) }
+
+    /** Returns the persisted schedule record for [id], or `null` if absent (D16). */
+    override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? =
+        read { database -> SqliteScheduleStore.lookup(database, id) }
+
+    /** Lists all persisted schedules ordered by id ascending (D16). */
+    override suspend fun listSchedules(): List<ScheduleRecord> =
+        read { database -> SqliteScheduleStore.list(database) }
+
+    /** Pauses an `ACTIVE` schedule without touching running workflows (D16). */
+    override suspend fun pauseSchedule(id: ScheduleId): Boolean =
+        write { database -> SqliteScheduleStore.pause(database, id, clock.now().toEpochMilli()) }
+
+    /** Resumes a `PAUSED` schedule, recomputing `nextDueAt` from [now] for cron triggers (D16). */
+    override suspend fun resumeSchedule(id: ScheduleId, now: Instant): Boolean =
+        write { database -> SqliteScheduleStore.resume(database, id, now) }
+
+    /** Deletes a schedule row without touching already-started runs (D16). */
+    override suspend fun deleteSchedule(id: ScheduleId): Boolean =
+        write { database -> SqliteScheduleStore.delete(database, id) }
+
+    /** Atomically claims the next due `ACTIVE` schedule inside a `BEGIN IMMEDIATE` write lock (D16). */
+    override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? {
+        while (true) {
+            val step = write { database -> SqliteScheduleStore.claimOneStep(database, now) }
+            when (step) {
+                is SqliteScheduleClaimStep.None -> return null
+                is SqliteScheduleClaimStep.Skipped -> continue
+                is SqliteScheduleClaimStep.Claimed -> return step.claimed
+            }
+        }
+    }
+
+    /** Marks the scheduled run's workflow header terminal so `OverlapPolicy.SKIP` unblocks (D16). */
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        val status = if (completed) StepStatus.COMPLETED else StepStatus.FAILED
+        write { database ->
+            database.finishScheduledRunRow(workflowId, status, clock.now().toEpochMilli())
+        }
     }
 
     /** Closes the journal's single connection; the journal is unusable afterwards. */

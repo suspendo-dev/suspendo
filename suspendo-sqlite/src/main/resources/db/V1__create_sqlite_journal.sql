@@ -64,3 +64,29 @@ CREATE TABLE IF NOT EXISTS suspendo_side_effect_journal (
 CREATE INDEX IF NOT EXISTS suspendo_side_effect_unknown
     ON suspendo_side_effect_journal (updated_at ASC)
     WHERE status = 'INTENT_RECORDED';
+
+CREATE TABLE IF NOT EXISTS suspendo_workflows (
+    workflow_id TEXT    NOT NULL PRIMARY KEY,
+    status      TEXT    NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED')),
+    updated_at  INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS suspendo_schedules (
+    schedule_id        TEXT    NOT NULL PRIMARY KEY,
+    trigger_type       TEXT    NOT NULL CHECK (trigger_type IN ('CRON', 'ONE_SHOT')),
+    cron_expr          TEXT    NULL,
+    one_shot_at        INTEGER NULL,
+    timezone           TEXT    NOT NULL,
+    next_due_at        INTEGER NULL,
+    last_fired_at      INTEGER NULL,
+    active_workflow_id TEXT    NULL,
+    status             TEXT    NOT NULL CHECK (status IN ('ACTIVE', 'PAUSED', 'COMPLETED')),
+    overlap_policy     TEXT    NOT NULL CHECK (overlap_policy IN ('SKIP', 'ALLOW')),
+    missed_run_policy  TEXT    NOT NULL CHECK (missed_run_policy IN ('SKIP_MISSED', 'FIRE_ONCE_LATEST')),
+    catchup_window_ms  INTEGER NULL,
+    updated_at         INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS suspendo_schedules_due
+    ON suspendo_schedules (next_due_at ASC, schedule_id ASC)
+    WHERE status = 'ACTIVE';

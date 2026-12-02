@@ -2,10 +2,15 @@ package dev.suspendo.postgres
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.ScheduleRecord
+import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.StepOutcome
@@ -32,6 +37,9 @@ public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_step_journal.sql"
 
 /** Classpath location of the V2 DDL creating the side-effect intent table (D12); apply after V1. */
 public const val SIDE_EFFECT_JOURNAL_DDL_RESOURCE: String = "db/V2__create_side_effect_journal.sql"
+
+/** Classpath location of the V3 DDL creating the schedules table (D16); apply after V1. */
+public const val SCHEDULES_DDL_RESOURCE: String = "db/V3__create_schedules.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -281,20 +289,19 @@ private val RUN_LISTING = """
  * callback rather than adopted by a `PostgresWorker` keep their header RUNNING
  * even when their replay finishes — only adopted replays finalize the header.
  *
- * Apply [JOURNAL_DDL_RESOURCE] (and [SIDE_EFFECT_JOURNAL_DDL_RESOURCE] when
- * using `WorkflowContext.sideEffect`, D12) before use — the module never
- * auto-migrates.
+ * Apply [JOURNAL_DDL_RESOURCE] (plus [SIDE_EFFECT_JOURNAL_DDL_RESOURCE] for
+ * `WorkflowContext.sideEffect`, D12, and [SCHEDULES_DDL_RESOURCE] for
+ * scheduled workflows, D16) before use — the module never auto-migrates.
  */
-// TooManyFunctions: the class implements two interfaces — the full journal
-// protocol (Journal, step + timer halves) plus the optional read capabilities
-// StepStatusCounts (issue #20) and RunListing (issue #26) — so its thirteen
-// public operations are the combined surface, not bloat.
+// TooManyFunctions: the class implements Journal (steps + timers) plus optional
+// capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
+// and ScheduleJournal.
 @Suppress("TooManyFunctions")
 public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal {
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -628,6 +635,54 @@ public class PostgresJournal(
     /** Records a known `FAILED` outcome; leaves an existing `COMPLETED` row untouched (D12). */
     override suspend fun failSideEffect(ref: StepRef, message: String?) {
         transaction(dataSource) { connection -> updateSideEffectFailed(connection, ref, message) }
+    }
+
+    /** Reconciles [spec] at [now] atomically in one transaction (D16). */
+    override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
+        transaction(dataSource) { connection -> PostgresScheduleStore.upsert(connection, spec, now) }
+
+    /** Returns the persisted schedule record for [id], or `null` if absent (D16). */
+    override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresScheduleStore.lookup(connection, id) }
+    }
+
+    /** Lists all persisted schedules ordered by id ascending (D16). */
+    override suspend fun listSchedules(): List<ScheduleRecord> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresScheduleStore.list(connection) }
+    }
+
+    /** Pauses an `ACTIVE` schedule without touching running workflows (D16). */
+    override suspend fun pauseSchedule(id: ScheduleId): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.pause(connection, id) }
+
+    /** Resumes a `PAUSED` schedule, recomputing `nextDueAt` from [now] for cron triggers (D16). */
+    override suspend fun resumeSchedule(id: ScheduleId, now: Instant): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.resume(connection, id, now) }
+
+    /** Deletes a schedule row without touching already-started runs (D16). */
+    override suspend fun deleteSchedule(id: ScheduleId): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.delete(connection, id) }
+
+    /**
+     * Atomically claims the next due `ACTIVE` schedule gated by both [now] and Postgres
+     * `now()` via `FOR UPDATE SKIP LOCKED` (D5/D16).
+     */
+    override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? {
+        while (true) {
+            val step = transaction(dataSource) { connection ->
+                PostgresScheduleStore.claimOneStep(connection, now)
+            }
+            when (step) {
+                is ScheduleClaimStep.None -> return null
+                is ScheduleClaimStep.Skipped -> continue
+                is ScheduleClaimStep.Claimed -> return step.claimed
+            }
+        }
+    }
+
+    /** Marks the scheduled run's workflow header terminal so `OverlapPolicy.SKIP` unblocks (D16). */
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
     }
 
     private suspend fun runAdminWrite(

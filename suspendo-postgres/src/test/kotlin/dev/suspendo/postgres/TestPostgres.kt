@@ -2,6 +2,7 @@ package dev.suspendo.postgres
 
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.WorkflowId
@@ -54,8 +55,8 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 DDL resources shipped in main sources
-            withInitScripts(JOURNAL_DDL_RESOURCE, SIDE_EFFECT_JOURNAL_DDL_RESOURCE)
+            // validates the real V1 + V2 + V3 DDL resources shipped in main sources
+            withInitScripts(JOURNAL_DDL_RESOURCE, SIDE_EFFECT_JOURNAL_DDL_RESOURCE, SCHEDULES_DDL_RESOURCE)
             start()
         }
     }
@@ -230,6 +231,17 @@ internal object TestPostgres {
             statement.setString(2, ref.workflowId.value)
             statement.setString(3, ref.name)
             check(statement.executeUpdate() == 1) { "expected one row for $ref when shifting due_at" }
+        }
+    }
+
+    /** Moves [id]'s `next_due_at` to `now() + offsetSeconds` inside Postgres to test the DB-clock gate. */
+    internal fun shiftScheduleDue(id: ScheduleId, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $SCHEDULE_TABLE_NAME SET next_due_at = now() + (? * interval '1 second') WHERE schedule_id = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setString(2, id.value)
+            check(statement.executeUpdate() == 1) { "expected one row for $id when shifting next_due_at" }
         }
     }
 

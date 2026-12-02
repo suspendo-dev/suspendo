@@ -14,10 +14,12 @@ construction is idempotent. This is a deliberate divergence from
 `PostgresJournal`, which ships its DDL and never auto-migrates: an embedded
 database is provisioned by design — zero setup is the point of this backend.
 
-Three tables: `suspendo_step_journal` keyed by `(workflow_id, step_name)`,
-`suspendo_timer_journal` keyed by `(workflow_id, timer_name)`, and
+Five tables: `suspendo_step_journal` keyed by `(workflow_id, step_name)`,
+`suspendo_timer_journal` keyed by `(workflow_id, timer_name)`,
 `suspendo_side_effect_journal` keyed by `(workflow_id, step_name)` for
-write-ahead side-effect intents (`SideEffectJournal`, design notes D12).
+write-ahead side-effect intents (`SideEffectJournal`, design notes D12),
+`suspendo_workflows` for workflow run headers, and `suspendo_schedules` for
+scheduled workflows (`ScheduleJournal`, design notes D16).
 Storage notes (SQLite has no native types for these):
 
 - timestamps are INTEGER epoch milliseconds;
