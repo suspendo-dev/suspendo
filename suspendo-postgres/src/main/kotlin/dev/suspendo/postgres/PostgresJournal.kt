@@ -11,8 +11,13 @@ import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
+import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SignalJournal
+import dev.suspendo.core.SignalRecord
+import dev.suspendo.core.SignalWaitRecord
+import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -40,6 +45,9 @@ public const val SIDE_EFFECT_JOURNAL_DDL_RESOURCE: String = "db/V2__create_side_
 
 /** Classpath location of the V3 DDL creating the schedules table (D16); apply after V1. */
 public const val SCHEDULES_DDL_RESOURCE: String = "db/V3__create_schedules.sql"
+
+/** Classpath location of the V4 DDL creating the signals and signal-waits tables (D17); apply after V1. */
+public const val SIGNALS_DDL_RESOURCE: String = "db/V4__create_signals.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -295,13 +303,13 @@ private val RUN_LISTING = """
  */
 // TooManyFunctions: the class implements Journal (steps + timers) plus optional
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
-// and ScheduleJournal.
+// ScheduleJournal, and SignalJournal.
 @Suppress("TooManyFunctions")
 public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal {
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal, SignalJournal {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -684,6 +692,44 @@ public class PostgresJournal(
     override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
         if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
     }
+
+    /** Persists a `PENDING` signal, deduplicating on [idempotencyKey] and rejecting terminal workflows (D17). */
+    @Suppress("LongParameterList") // overrides SignalJournal.sendSignal
+    override suspend fun sendSignal(
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: String?,
+        idempotencyKey: String?,
+    ): SendSignalResult = transaction(dataSource) { connection ->
+        PostgresSignalStore.send(connection, SendSignalWrite(workflowId, signalName, payload, idempotencyKey))
+    }
+
+    /** Returns the recorded signal wait for [ref], or `null` if none was registered (D17). */
+    override suspend fun lookupSignalWait(ref: SignalWaitRef): SignalWaitRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresSignalStore.lookupWait(connection, ref) }
+    }
+
+    /** Atomically resolves, times out (gated by Postgres `now()`), or registers a signal wait (D17). */
+    @Suppress("LongParameterList") // overrides SignalJournal.resolveOrRegisterWait
+    override suspend fun resolveOrRegisterWait(
+        ref: SignalWaitRef,
+        signalName: String,
+        deadline: Instant?,
+        now: Instant,
+    ): SignalWaitRecord = transaction(dataSource) { connection ->
+        PostgresSignalStore.resolveOrRegisterWait(connection, WaitResolutionWrite(ref, signalName, deadline, now))
+    }
+
+    /** Read-only wakeup scan returning `WAITING` waits with pending signals or Postgres-confirmed elapsed deadlines (D17). */
+    override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresSignalStore.pollDueWaits(connection, now) }
+    }
+
+    /** Lists recorded signals for [workflowId] ordered by `signal_id ASC` (D17). */
+    override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
+        withContext(Dispatchers.IO) {
+            dataSource.connection.use { connection -> PostgresSignalStore.listSignals(connection, workflowId, signalName) }
+        }
 
     private suspend fun runAdminWrite(
         workflowId: WorkflowId,

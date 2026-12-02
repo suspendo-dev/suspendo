@@ -1,0 +1,302 @@
+package dev.suspendo.sqlite
+
+import dev.suspendo.core.SendSignalResult
+import dev.suspendo.core.SignalRecord
+import dev.suspendo.core.SignalStatus
+import dev.suspendo.core.SignalWaitRecord
+import dev.suspendo.core.SignalWaitRef
+import dev.suspendo.core.SignalWaitStatus
+import dev.suspendo.core.StepStatus
+import dev.suspendo.core.WorkflowId
+import java.sql.Connection
+import java.sql.ResultSet
+import java.sql.Types
+import java.time.Instant
+
+/** Name of the signals table provisioned by [JOURNAL_DDL_RESOURCE] (D17). */
+internal const val SIGNALS_TABLE_NAME: String = "suspendo_signals"
+
+/** Name of the signal-waits table provisioned by [JOURNAL_DDL_RESOURCE] (D17). */
+internal const val SIGNAL_WAITS_TABLE_NAME: String = "suspendo_signal_waits"
+
+private val SELECT_WORKFLOW_HEADER_STATUS =
+    "SELECT status FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?"
+
+private val SELECT_SIGNAL_ID_BY_KEY = """
+    SELECT signal_id
+    FROM $SIGNALS_TABLE_NAME
+    WHERE workflow_id = ? AND signal_name = ? AND idempotency_key = ?
+""".trimIndent()
+
+private val INSERT_SIGNAL = """
+    INSERT INTO $SIGNALS_TABLE_NAME (workflow_id, signal_name, idempotency_key, payload, status, received_at)
+    VALUES (?, ?, ?, ?, '${SignalStatus.PENDING.name}', ?)
+""".trimIndent()
+
+private const val SELECT_LAST_INSERT_ROWID = "SELECT last_insert_rowid() AS signal_id"
+
+private val INSERT_WAIT_IF_ABSENT = """
+    INSERT INTO $SIGNAL_WAITS_TABLE_NAME (workflow_id, wait_name, signal_name, deadline, status)
+    VALUES (?, ?, ?, ?, '${SignalWaitStatus.WAITING.name}')
+    ON CONFLICT (workflow_id, wait_name) DO NOTHING
+""".trimIndent()
+
+private val SELECT_WAIT = """
+    SELECT workflow_id, wait_name, signal_name, deadline, status, resolved_payload
+    FROM $SIGNAL_WAITS_TABLE_NAME
+    WHERE workflow_id = ? AND wait_name = ?
+""".trimIndent()
+
+private val SELECT_EARLIEST_PENDING_SIGNAL = """
+    SELECT signal_id, payload
+    FROM $SIGNALS_TABLE_NAME
+    WHERE workflow_id = ? AND signal_name = ? AND status = '${SignalStatus.PENDING.name}'
+    ORDER BY signal_id ASC
+    LIMIT 1
+""".trimIndent()
+
+private val MARK_SIGNAL_CONSUMED = """
+    UPDATE $SIGNALS_TABLE_NAME
+    SET status = '${SignalStatus.CONSUMED.name}', consumed_at = ?, consumed_by_wait = ?
+    WHERE signal_id = ?
+""".trimIndent()
+
+private val RESOLVE_WAIT = """
+    UPDATE $SIGNAL_WAITS_TABLE_NAME
+    SET status = '${SignalWaitStatus.RESOLVED.name}', resolved_payload = ?
+    WHERE workflow_id = ? AND wait_name = ?
+""".trimIndent()
+
+private val TIMEOUT_WAIT = """
+    UPDATE $SIGNAL_WAITS_TABLE_NAME
+    SET status = '${SignalWaitStatus.TIMED_OUT.name}'
+    WHERE workflow_id = ? AND wait_name = ? AND status = '${SignalWaitStatus.WAITING.name}'
+""".trimIndent()
+
+private val POLL_DUE_SIGNAL_WAITS = """
+    SELECT w.workflow_id, w.wait_name, w.signal_name, w.deadline, w.status, w.resolved_payload
+    FROM $SIGNAL_WAITS_TABLE_NAME w
+    WHERE w.status = '${SignalWaitStatus.WAITING.name}'
+      AND (
+          EXISTS (
+              SELECT 1 FROM $SIGNALS_TABLE_NAME s
+              WHERE s.workflow_id = w.workflow_id
+                AND s.signal_name = w.signal_name
+                AND s.status = '${SignalStatus.PENDING.name}'
+          )
+          OR (w.deadline IS NOT NULL AND w.deadline <= ?)
+      )
+    ORDER BY w.workflow_id ASC, w.wait_name ASC
+""".trimIndent()
+
+private val LIST_SIGNALS_ALL = """
+    SELECT signal_id, workflow_id, signal_name, idempotency_key, payload, status, consumed_by_wait
+    FROM $SIGNALS_TABLE_NAME
+    WHERE workflow_id = ?
+    ORDER BY signal_id ASC
+""".trimIndent()
+
+private val LIST_SIGNALS_BY_NAME = """
+    SELECT signal_id, workflow_id, signal_name, idempotency_key, payload, status, consumed_by_wait
+    FROM $SIGNALS_TABLE_NAME
+    WHERE workflow_id = ? AND signal_name = ?
+    ORDER BY signal_id ASC
+""".trimIndent()
+
+private val TERMINAL_WORKFLOW_STATUSES = setOf(StepStatus.COMPLETED.name, StepStatus.FAILED.name)
+
+/** Parameter bundle for [SqliteSignalStore.send]. */
+internal data class SqliteSendSignalWrite(
+    val workflowId: WorkflowId,
+    val signalName: String,
+    val payload: String?,
+    val idempotencyKey: String?,
+    val nowMs: Long,
+)
+
+/** Parameter bundle for [SqliteSignalStore.resolveOrRegisterWait]. */
+internal data class SqliteWaitResolutionWrite(
+    val ref: SignalWaitRef,
+    val signalName: String,
+    val deadline: Instant?,
+    val now: Instant,
+)
+
+/** Status parsers extracted so corrupt-row validation is unit-testable without SQLite rows. */
+internal object SignalRowCodec {
+    internal fun parseSignalStatus(raw: String?): SignalStatus =
+        SignalStatus.entries.firstOrNull { it.name == raw }
+            ?: error("corrupt signal row: unknown status '$raw'")
+
+    internal fun parseWaitStatus(raw: String?): SignalWaitStatus =
+        SignalWaitStatus.entries.firstOrNull { it.name == raw }
+            ?: error("corrupt signal wait row: unknown status '$raw'")
+}
+
+/** SQLite persistence helpers for [SqliteJournal]'s [dev.suspendo.core.SignalJournal] implementation (D17). */
+internal object SqliteSignalStore {
+
+    internal fun send(connection: Connection, write: SqliteSendSignalWrite): SendSignalResult {
+        if (connection.isTerminalWorkflow(write.workflowId)) {
+            return SendSignalResult.WorkflowAlreadyTerminal(write.workflowId)
+        }
+        val duplicateId = write.idempotencyKey?.let { key ->
+            connection.findSignalIdByKey(write.workflowId, write.signalName, key)
+        }
+        if (duplicateId != null) {
+            return SendSignalResult.Duplicate(duplicateId)
+        }
+        connection.prepareStatement(INSERT_SIGNAL).use { statement ->
+            statement.setString(1, write.workflowId.value)
+            statement.setString(2, write.signalName)
+            statement.setString(3, write.idempotencyKey)
+            statement.setString(4, write.payload)
+            statement.setLong(5, write.nowMs)
+            statement.executeUpdate()
+        }
+        val signalId = connection.prepareStatement(SELECT_LAST_INSERT_ROWID).use { statement ->
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "last_insert_rowid() returned no row after signal insert" }
+                rows.getLong("signal_id")
+            }
+        }
+        return SendSignalResult.Accepted(signalId)
+    }
+
+    internal fun lookupWait(connection: Connection, ref: SignalWaitRef): SignalWaitRecord? =
+        connection.prepareStatement(SELECT_WAIT).use { statement ->
+            statement.setString(1, ref.workflowId.value)
+            statement.setString(2, ref.waitName)
+            statement.executeQuery().use { rows -> if (rows.next()) rows.toSignalWaitRecord() else null }
+        }
+
+    internal fun resolveOrRegisterWait(connection: Connection, write: SqliteWaitResolutionWrite): SignalWaitRecord {
+        connection.prepareStatement(INSERT_WAIT_IF_ABSENT).use { statement ->
+            statement.setString(1, write.ref.workflowId.value)
+            statement.setString(2, write.ref.waitName)
+            statement.setString(3, write.signalName)
+            if (write.deadline != null) {
+                statement.setLong(4, write.deadline.toEpochMilli())
+            } else {
+                statement.setNull(4, Types.INTEGER)
+            }
+            statement.executeUpdate()
+        }
+        val current = checkNotNull(lookupWait(connection, write.ref)) {
+            "signal wait row for ${write.ref} disappeared after insert"
+        }
+        if (current.status != SignalWaitStatus.WAITING) {
+            return current
+        }
+        val claimed = claimPendingSignal(connection, current, write.now.toEpochMilli())
+        if (claimed != null) {
+            return claimed
+        }
+        return if (current.deadline != null && !write.now.isBefore(current.deadline)) {
+            markWaitTimedOut(connection, current)
+        } else {
+            current
+        }
+    }
+
+    internal fun pollDueWaits(connection: Connection, now: Instant): List<SignalWaitRecord> =
+        connection.prepareStatement(POLL_DUE_SIGNAL_WAITS).use { statement ->
+            statement.setLong(1, now.toEpochMilli())
+            statement.executeQuery().use { rows ->
+                buildList { while (rows.next()) add(rows.toSignalWaitRecord()) }
+            }
+        }
+
+    internal fun listSignals(
+        connection: Connection,
+        workflowId: WorkflowId,
+        signalName: String?,
+    ): List<SignalRecord> {
+        val sql = if (signalName == null) LIST_SIGNALS_ALL else LIST_SIGNALS_BY_NAME
+        return connection.prepareStatement(sql).use { statement ->
+            statement.setString(1, workflowId.value)
+            if (signalName != null) statement.setString(2, signalName)
+            statement.executeQuery().use { rows ->
+                buildList { while (rows.next()) add(rows.toSignalRecord()) }
+            }
+        }
+    }
+
+    private fun claimPendingSignal(
+        connection: Connection,
+        wait: SignalWaitRecord,
+        nowMs: Long,
+    ): SignalWaitRecord? {
+        val pending = connection.prepareStatement(SELECT_EARLIEST_PENDING_SIGNAL).use { statement ->
+            statement.setString(1, wait.ref.workflowId.value)
+            statement.setString(2, wait.signalName)
+            statement.executeQuery().use { rows ->
+                if (rows.next()) rows.getLong("signal_id") to rows.getString("payload") else null
+            }
+        } ?: return null
+        val (signalId, payload) = pending
+        connection.prepareStatement(MARK_SIGNAL_CONSUMED).use { statement ->
+            statement.setLong(1, nowMs)
+            statement.setString(2, wait.ref.waitName)
+            statement.setLong(3, signalId)
+            statement.executeUpdate()
+        }
+        connection.prepareStatement(RESOLVE_WAIT).use { statement ->
+            statement.setString(1, payload)
+            statement.setString(2, wait.ref.workflowId.value)
+            statement.setString(3, wait.ref.waitName)
+            statement.executeUpdate()
+        }
+        return wait.copy(status = SignalWaitStatus.RESOLVED, resolvedPayload = payload)
+    }
+
+    private fun markWaitTimedOut(connection: Connection, wait: SignalWaitRecord): SignalWaitRecord {
+        connection.prepareStatement(TIMEOUT_WAIT).use { statement ->
+            statement.setString(1, wait.ref.workflowId.value)
+            statement.setString(2, wait.ref.waitName)
+            statement.executeUpdate()
+        }
+        return wait.copy(status = SignalWaitStatus.TIMED_OUT)
+    }
+}
+
+private fun Connection.isTerminalWorkflow(workflowId: WorkflowId): Boolean =
+    prepareStatement(SELECT_WORKFLOW_HEADER_STATUS).use { statement ->
+        statement.setString(1, workflowId.value)
+        statement.executeQuery().use { rows ->
+            rows.next() && rows.getString("status") in TERMINAL_WORKFLOW_STATUSES
+        }
+    }
+
+private fun Connection.findSignalIdByKey(
+    workflowId: WorkflowId,
+    signalName: String,
+    idempotencyKey: String,
+): Long? = prepareStatement(SELECT_SIGNAL_ID_BY_KEY).use { statement ->
+    statement.setString(1, workflowId.value)
+    statement.setString(2, signalName)
+    statement.setString(3, idempotencyKey)
+    statement.executeQuery().use { rows -> if (rows.next()) rows.getLong("signal_id") else null }
+}
+
+private fun ResultSet.toSignalRecord(): SignalRecord = SignalRecord(
+    signalId = getLong("signal_id"),
+    workflowId = WorkflowId(getString("workflow_id")),
+    signalName = getString("signal_name"),
+    idempotencyKey = getString("idempotency_key"),
+    payload = getString("payload"),
+    status = SignalRowCodec.parseSignalStatus(getString("status")),
+    consumedByWait = getString("consumed_by_wait"),
+)
+
+private fun ResultSet.toSignalWaitRecord(): SignalWaitRecord {
+    val deadlineObj = getObject("deadline")
+    val deadline = (deadlineObj as? Number)?.toLong()?.let(Instant::ofEpochMilli)
+    return SignalWaitRecord(
+        ref = SignalWaitRef(WorkflowId(getString("workflow_id")), getString("wait_name")),
+        signalName = getString("signal_name"),
+        deadline = deadline,
+        status = SignalRowCodec.parseWaitStatus(getString("status")),
+        resolvedPayload = getString("resolved_payload"),
+    )
+}

@@ -113,6 +113,37 @@ class SuspendoExceptionSpec : FunSpec({
         }
         yielded.shouldNotBeInstanceOf<SuspendoException>()
         yielded.workflowId shouldBe workflowId
+        yielded.reason shouldBe YieldReason.Timer(TimerRef(workflowId, "remind"))
+    }
+
+    test("WorkflowYieldedException for signal waits is also outside SuspendoException") {
+        val yielded = shouldThrowExactly<WorkflowYieldedException> {
+            try {
+                Suspendo.workflow(workflowId, InMemoryJournal()) {
+                    awaitSignal<String>("manager-approval")
+                }
+            } catch (e: SuspendoException) {
+                fail("WorkflowYieldedException must not be caught by a SuspendoException handler: $e")
+            }
+        }
+        yielded.shouldNotBeInstanceOf<SuspendoException>()
+        yielded.workflowId shouldBe workflowId
+        yielded.timer shouldBe null
+        yielded.reason shouldBe YieldReason.Signal(SignalWaitRef(workflowId, "manager-approval"), "manager-approval")
+    }
+
+    test("DuplicateSignalWaitException is catchable as SuspendoException") {
+        val journal = InMemoryJournal()
+        Suspendo.sendSignal(journal, workflowId, "approval", "ok")
+        val thrown = shouldThrow<SuspendoException> {
+            Suspendo.workflow(workflowId, journal) {
+                awaitSignal<String>("approval")
+                awaitSignal<String>("approval")
+            }
+        }
+        val duplicate = thrown.shouldBeInstanceOf<DuplicateSignalWaitException>()
+        duplicate.workflowId shouldBe workflowId
+        duplicate.waitName shouldBe "approval"
     }
 
     test("single-attempt step failures propagate user exceptions without wrapping in SuspendoException") {

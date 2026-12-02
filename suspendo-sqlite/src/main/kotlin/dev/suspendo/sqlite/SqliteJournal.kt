@@ -8,8 +8,13 @@ import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
+import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SignalJournal
+import dev.suspendo.core.SignalRecord
+import dev.suspendo.core.SignalWaitRecord
+import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -200,7 +205,7 @@ public class SqliteJournal(
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
     public val clock: Clock = Clock.system,
-) : Journal, StepStatusCounts, SideEffectJournal, ScheduleJournal, AutoCloseable {
+) : Journal, StepStatusCounts, SideEffectJournal, ScheduleJournal, SignalJournal, AutoCloseable {
 
     private val mutex = Mutex()
 
@@ -485,13 +490,61 @@ public class SqliteJournal(
         }
     }
 
-    /** Marks the scheduled run's workflow header terminal so `OverlapPolicy.SKIP` unblocks (D16). */
-    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
-        val status = if (completed) StepStatus.COMPLETED else StepStatus.FAILED
+    /** Finalizes [workflowId]'s run-header to `COMPLETED` (mirrors `PostgresJournal.markWorkflowCompleted`). */
+    public suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
         write { database ->
-            database.finishScheduledRunRow(workflowId, status, clock.now().toEpochMilli())
+            database.finishScheduledRunRow(workflowId, StepStatus.COMPLETED, clock.now().toEpochMilli())
         }
     }
+
+    /** Finalizes [workflowId]'s run-header to `FAILED` (mirrors `PostgresJournal.markWorkflowFailed`). */
+    public suspend fun markWorkflowFailed(workflowId: WorkflowId) {
+        write { database ->
+            database.finishScheduledRunRow(workflowId, StepStatus.FAILED, clock.now().toEpochMilli())
+        }
+    }
+
+    /** Marks the scheduled run's workflow header terminal so `OverlapPolicy.SKIP` unblocks (D16). */
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
+    }
+
+    /** Persists a `PENDING` signal inside `BEGIN IMMEDIATE`, deduplicating on [idempotencyKey] and rejecting terminal runs (D17). */
+    @Suppress("LongParameterList") // overrides SignalJournal.sendSignal
+    override suspend fun sendSignal(
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: String?,
+        idempotencyKey: String?,
+    ): SendSignalResult = write { database ->
+        SqliteSignalStore.send(
+            database,
+            SqliteSendSignalWrite(workflowId, signalName, payload, idempotencyKey, clock.now().toEpochMilli()),
+        )
+    }
+
+    /** Returns the recorded signal wait for [ref], or `null` if none was registered (D17). */
+    override suspend fun lookupSignalWait(ref: SignalWaitRef): SignalWaitRecord? =
+        read { database -> SqliteSignalStore.lookupWait(database, ref) }
+
+    /** Atomically resolves, times out, or registers a signal wait inside `BEGIN IMMEDIATE` (D17). */
+    @Suppress("LongParameterList") // overrides SignalJournal.resolveOrRegisterWait
+    override suspend fun resolveOrRegisterWait(
+        ref: SignalWaitRef,
+        signalName: String,
+        deadline: Instant?,
+        now: Instant,
+    ): SignalWaitRecord = write { database ->
+        SqliteSignalStore.resolveOrRegisterWait(database, SqliteWaitResolutionWrite(ref, signalName, deadline, now))
+    }
+
+    /** Read-only wakeup scan returning `WAITING` waits with pending signals or elapsed deadlines (D17). */
+    override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> =
+        read { database -> SqliteSignalStore.pollDueWaits(database, now) }
+
+    /** Lists recorded signals for [workflowId] ordered by `signal_id ASC` (D17). */
+    override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
+        read { database -> SqliteSignalStore.listSignals(database, workflowId, signalName) }
 
     /** Closes the journal's single connection; the journal is unusable afterwards. */
     override fun close() {
