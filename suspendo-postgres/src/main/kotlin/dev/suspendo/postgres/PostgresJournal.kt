@@ -14,6 +14,7 @@ import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.SignalJournal
 import dev.suspendo.core.SignalRecord
 import dev.suspendo.core.SignalWaitRecord
@@ -309,7 +310,8 @@ public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal, SignalJournal {
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal, SignalJournal,
+    SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -776,7 +778,7 @@ public class PostgresJournal(
  * Runs [block] as one database transaction on a pooled connection, committing
  * on success and rolling back on failure. JDBC is blocking, hence Dispatchers.IO.
  */
-private suspend fun <T> transaction(dataSource: DataSource, block: (Connection) -> T): T =
+internal suspend fun <T> transaction(dataSource: DataSource, block: (Connection) -> T): T =
     withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
             connection.autoCommit = false

@@ -1,14 +1,22 @@
 package dev.suspendo.sqlite
 
+import dev.suspendo.core.SideEffectResolutionResult
+import dev.suspendo.core.SideEffectStatus
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.AbstractSideEffectJournalContract
+import dev.suspendo.test.VirtualClock
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
+import java.time.Instant
+import kotlin.time.Duration.Companion.seconds
+import kotlin.time.toJavaDuration
 
 /**
  * The shared side-effect journal contract ([AbstractSideEffectJournalContract], D12/D13)
@@ -51,6 +59,27 @@ class SqliteJournalSideEffectContractSpec : AbstractSideEffectJournalContract({ 
                     val winnerKey = results.single { it.created }.record.idempotencyKey
                     results.map { it.record.idempotencyKey }.toSet() shouldBe setOf(winnerKey)
                 }
+            }
+        }
+
+        test("resolution ops refuse LIVE_LEASE while a workflow lease is active and succeed after lease expiry") {
+            val clock = VirtualClock(Instant.parse("2026-01-01T00:00:00Z"))
+            SqliteJournal("jdbc:sqlite::memory:", clock = clock).use { journal ->
+                val wfId = WorkflowId("se-sqlite-lease")
+                val stepRef = StepRef(wfId, "prepare")
+                val seRef = StepRef(wfId, "charge")
+                journal.markRunning(stepRef)
+                journal.claimNext().shouldNotBeNull()
+                journal.recordIntent(seRef, "sqlite-lease-key")
+
+                journal.resolveCompleted(seRef, """{"ok":true}""") shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.resolveFailed(seRef, "declined") shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.allowRetry(seRef) shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.lookupSideEffect(seRef)?.status shouldBe SideEffectStatus.INTENT_RECORDED
+
+                clock.advanceBy(31.seconds.toJavaDuration())
+                journal.allowRetry(seRef) shouldBe SideEffectResolutionResult.RESOLVED
+                journal.lookupSideEffect(seRef).shouldBeNull()
             }
         }
     }

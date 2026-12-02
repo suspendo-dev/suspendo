@@ -11,6 +11,8 @@ import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SideEffectResolutionOps
+import dev.suspendo.core.SideEffectResolutionResult
 import dev.suspendo.core.SignalJournal
 import dev.suspendo.core.SignalRecord
 import dev.suspendo.core.SignalWaitRecord
@@ -205,7 +207,7 @@ public class SqliteJournal(
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
     public val clock: Clock = Clock.system,
-) : Journal, StepStatusCounts, SideEffectJournal, ScheduleJournal, SignalJournal, AutoCloseable {
+) : Journal, StepStatusCounts, SideEffectJournal, SideEffectResolutionOps, ScheduleJournal, SignalJournal, AutoCloseable {
 
     private val mutex = Mutex()
 
@@ -213,8 +215,8 @@ public class SqliteJournal(
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
-        connection = openConnection()
-        ensureSchema()
+        connection = openSqliteConnection(jdbcUrl)
+        ensureSqliteSchema(connection)
     }
 
     /** Returns the recorded outcome; `null` while the step is RUNNING or unknown. */
@@ -454,6 +456,24 @@ public class SqliteJournal(
         write { database -> database.updateSideEffectFailed(ref, message, clock.now().toEpochMilli()) }
     }
 
+    /** Lists `INTENT_RECORDED` side effects ordered oldest-first (D12). */
+    override suspend fun listUnknownSideEffects(): List<SideEffectRecord> = read { it.listUnknownSideEffects() }
+
+    /** Counts `INTENT_RECORDED` side effects for observability gauges (D12). */
+    override suspend fun countUnknownSideEffects(): Int = read { it.countUnknownSideEffects() }
+
+    /** Lease-guarded operator resolution transitioning `INTENT_RECORDED` to `COMPLETED` (D12). */
+    override suspend fun resolveCompleted(ref: StepRef, payload: String?): SideEffectResolutionResult =
+        write { it.resolveSideEffectCompleted(ref, payload, clock.now().toEpochMilli()) }
+
+    /** Lease-guarded operator resolution transitioning `INTENT_RECORDED` to `FAILED` (D12). */
+    override suspend fun resolveFailed(ref: StepRef, message: String?): SideEffectResolutionResult =
+        write { it.resolveSideEffectFailed(ref, message, clock.now().toEpochMilli()) }
+
+    /** Lease-guarded operator resolution clearing `INTENT_RECORDED` so replay retries from scratch (D12). */
+    override suspend fun allowRetry(ref: StepRef): SideEffectResolutionResult =
+        write { it.allowSideEffectRetry(ref, clock.now().toEpochMilli()) }
+
     /** Reconciles [spec] at [now] inside a serialized `BEGIN IMMEDIATE` transaction (D16). */
     override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
         write { database -> SqliteScheduleStore.upsert(database, spec, now) }
@@ -552,36 +572,6 @@ public class SqliteJournal(
     }
 
     /**
-     * Opens the journal's one connection. Writers begin transactions with
-     * `BEGIN IMMEDIATE` (the serialization strategy of this backend) and wait
-     * out a contending writer for [BUSY_TIMEOUT_MS] instead of failing with
-     * SQLITE_BUSY. WAL journaling applies to file databases (in-memory ones
-     * have no journal file and ignore it): readers and the writer never block
-     * each other.
-     */
-    private fun openConnection(): Connection {
-        val config = SQLiteConfig().apply {
-            setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE)
-            setBusyTimeout(BUSY_TIMEOUT_MS)
-            setJournalMode(SQLiteConfig.JournalMode.WAL)
-        }
-        return DriverManager.getConnection(jdbcUrl, config.toProperties())
-    }
-
-    /** Applies [JOURNAL_DDL_RESOURCE] — idempotent `CREATE ... IF NOT EXISTS` statements. */
-    private fun ensureSchema() {
-        val ddl = javaClass.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
-            ?.use { stream -> stream.readBytes().decodeToString() }
-            ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
-        // the resource is module-owned; statements are separated by ';'
-        ddl.split(';').map(String::trim).filter(String::isNotEmpty).forEach { sql ->
-            // one statement per DDL chunk — a reused Statement trips the
-            // driver's statement-finalization bookkeeping on some versions
-            connection.createStatement().use { statement -> statement.execute(sql) }
-        }
-    }
-
-    /**
      * Runs [block] as one read against the journal's connection — no explicit
      * transaction, so reads never take the write lock.
      */
@@ -621,9 +611,27 @@ public class SqliteJournal(
     public companion object {
         /** Default lease lifetime for claimed steps (mirrors PostgresJournal's LeasePolicy default). */
         public val DEFAULT_LEASE_DURATION: Duration = 30.seconds
+    }
+}
 
-        /** Milliseconds a contending writer waits for SQLite's write lock before failing. */
-        private const val BUSY_TIMEOUT_MS: Int = 5_000
+/** Milliseconds a contending writer waits for SQLite's write lock before failing. */
+private const val BUSY_TIMEOUT_MS: Int = 5_000
+
+private fun openSqliteConnection(jdbcUrl: String): Connection {
+    val config = SQLiteConfig().apply {
+        setTransactionMode(SQLiteConfig.TransactionMode.IMMEDIATE)
+        setBusyTimeout(BUSY_TIMEOUT_MS)
+        setJournalMode(SQLiteConfig.JournalMode.WAL)
+    }
+    return DriverManager.getConnection(jdbcUrl, config.toProperties())
+}
+
+private fun ensureSqliteSchema(connection: Connection) {
+    val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
+        ?.use { stream -> stream.readBytes().decodeToString() }
+        ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
+    ddl.split(';').map(String::trim).filter(String::isNotEmpty).forEach { sql ->
+        connection.createStatement().use { statement -> statement.execute(sql) }
     }
 }
 

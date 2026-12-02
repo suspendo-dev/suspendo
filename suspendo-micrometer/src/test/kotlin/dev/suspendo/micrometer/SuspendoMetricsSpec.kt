@@ -125,4 +125,56 @@ class SuspendoMetricsSpec : FunSpec({
         registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE)
             .tag("journal", "billing").tag(SuspendoMetrics.STATUS_TAG, StepStatus.FAILED.name).gauge().value() shouldBe 1.0
     }
+
+    test("unknownSideEffects gauge reflects INTENT_RECORDED count across record and resolution transitions") {
+        val journal = InMemoryJournal()
+        val registry = SimpleMeterRegistry()
+        val binder: MeterBinder = SuspendoSideEffectMetrics(journal)
+        binder.bindTo(registry)
+        binder.bindTo(registry) // idempotent
+
+        val gauge = registry.get(SuspendoMetrics.SIDE_EFFECTS_UNKNOWN_GAUGE).gauge()
+        gauge.id.baseUnit shouldBe "side_effects"
+        gauge.id.description shouldBe "Number of side-effect rows in INTENT_RECORDED state with unknown outcome"
+        gauge.value() shouldBe 0.0
+
+        val chargeRef = StepRef(WorkflowId("wf-1"), "charge")
+        val emailRef = StepRef(WorkflowId("wf-2"), "email")
+        val shipRef = StepRef(WorkflowId("wf-3"), "ship")
+        journal.recordIntent(chargeRef, "k1")
+        journal.recordIntent(emailRef, "k2")
+        journal.recordIntent(shipRef, "k3")
+        gauge.value() shouldBe 3.0
+
+        journal.resolveCompleted(chargeRef, """{"ok":true}""")
+        gauge.value() shouldBe 2.0
+
+        journal.resolveFailed(emailRef, "bounced")
+        gauge.value() shouldBe 1.0
+
+        journal.allowRetry(shipRef)
+        gauge.value() shouldBe 0.0
+    }
+
+    test("unknownSideEffects supports extra tags and fails fast on a journal lacking SideEffectResolutionOps") {
+        val orders = InMemoryJournal()
+        val billing = InMemoryJournal()
+        val registry = SimpleMeterRegistry()
+        SuspendoMetrics.unknownSideEffects(orders, registry, Tags.of("journal", "orders"))
+        SuspendoMetrics.unknownSideEffects(billing, registry, Tags.of("journal", "billing"))
+        orders.recordIntent(StepRef(WorkflowId("o-1"), "charge"), "ko-1")
+
+        registry.get(SuspendoMetrics.SIDE_EFFECTS_UNKNOWN_GAUGE).tag("journal", "orders").gauge().value() shouldBe 1.0
+        registry.get(SuspendoMetrics.SIDE_EFFECTS_UNKNOWN_GAUGE).tag("journal", "billing").gauge().value() shouldBe 0.0
+
+        val bareRegistry = SimpleMeterRegistry()
+        val bareJournal = FixedCountsJournal(emptyMap())
+        val failure = shouldThrowExactly<IllegalArgumentException> {
+            SuspendoMetrics.unknownSideEffects(bareJournal, bareRegistry)
+        }
+        failure.message shouldBe
+            "journal ${bareJournal::class.simpleName} does not implement " +
+            "dev.suspendo.core.SideEffectResolutionOps — unknown side-effect gauge cannot be bound"
+        bareRegistry.meters.shouldHaveSize(0)
+    }
 })

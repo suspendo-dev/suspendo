@@ -3,12 +3,16 @@ package dev.suspendo.test
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectOutcomeUnknownException
 import dev.suspendo.core.SideEffectRecoveryPolicy
+import dev.suspendo.core.SideEffectResolutionResult
 import dev.suspendo.core.SideEffectStatus
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowId
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import java.time.Instant
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.toJavaDuration
 
 /**
  * End-to-end crash-injection specs for [WorkflowRun.sideEffect] via [TestWorkflowEngine]
@@ -104,5 +108,50 @@ class SideEffectCrashSpec : FunSpec({
 
         chargeRuns shouldBe 1
         result shouldBe """sent:{"chargeId":"ch_ok"}"""
+    }
+
+    test("maxKeyAge fails fast after crash past TTL even in IDEMPOTENT_RETRY mode, and allowRetry unblocks replay") {
+        val clock = VirtualClock(Instant.parse("2026-01-01T00:00:00Z"))
+        val journal = InMemoryJournal(clock = clock)
+        val engine = TestWorkflowEngine(journal = journal, clock = clock)
+        val workflowId = WorkflowId("order-max-key-age")
+        val ref = StepRef(workflowId, "charge")
+        var dispatches = 0
+
+        val unknown = shouldThrowExactly<SideEffectOutcomeUnknownException> {
+            engine.runWorkflow(workflowId) {
+                sideEffect(
+                    name = "charge",
+                    idempotencyKey = "stripe-key-1",
+                    onUnknownOutcome = SideEffectRecoveryPolicy.IDEMPOTENT_RETRY,
+                    maxKeyAge = 24.hours,
+                ) {
+                    dispatches++
+                    clock.advanceBy(25.hours.toJavaDuration()) // orphaned past Stripe's 24h TTL before replay
+                    simulateCrash()
+                    """{"chargeId":"ch_1"}"""
+                }
+            }
+        }
+
+        dispatches shouldBe 1 // replay refused to reuse expired key
+        unknown.idempotencyKey shouldBe "stripe-key-1"
+        journal.lookupSideEffect(ref)?.status shouldBe SideEffectStatus.INTENT_RECORDED
+
+        // Operator verifies no remote charge occurred and allows a fresh retry
+        journal.allowRetry(ref) shouldBe SideEffectResolutionResult.RESOLVED
+        val recovered = engine.runWorkflow(workflowId) {
+            sideEffect(
+                name = "charge",
+                idempotencyKey = "stripe-key-2",
+                onUnknownOutcome = SideEffectRecoveryPolicy.IDEMPOTENT_RETRY,
+                maxKeyAge = 24.hours,
+            ) { persistedKey ->
+                dispatches++
+                """{"key":"$persistedKey"}"""
+            }
+        }
+        dispatches shouldBe 2
+        recovered shouldBe """{"key":"stripe-key-2"}"""
     }
 })

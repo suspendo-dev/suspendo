@@ -4,17 +4,21 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
+import java.time.Duration as JavaDuration
 import kotlin.coroutines.coroutineContext
+import kotlin.time.toKotlinDuration
 import kotlin.time.Duration as KotlinDuration
 
 /** Internal execution context for [executeSideEffect]. */
 internal data class SideEffectCall(
     val ref: StepRef,
     val journal: SideEffectJournal,
+    val clock: Clock,
     val idempotencyKey: String,
     val onUnknownOutcome: SideEffectRecoveryPolicy,
     val timeout: KotlinDuration,
     val retry: RetryPolicy,
+    val maxKeyAge: KotlinDuration?,
     val delayFn: suspend (KotlinDuration) -> Unit,
 )
 
@@ -49,21 +53,40 @@ internal suspend fun executeSideEffect(
         )
         SideEffectStatus.INTENT_RECORDED -> {
             val persistedKey = record.idempotencyKey
-            if (!registration.created && call.onUnknownOutcome == SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION) {
+            val mustEscalate = !registration.created && (
+                call.onUnknownOutcome == SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION ||
+                    isKeyExpired(record, call)
+                )
+            if (mustEscalate) {
                 throw SideEffectOutcomeUnknownException(call.ref.workflowId, call.ref.name, persistedKey)
             }
-            dispatchIntent(call, persistedKey, block)
+            dispatchIntent(call, record, block)
         }
     }
 }
 
+private fun isKeyExpired(record: SideEffectRecord, call: SideEffectCall): Boolean =
+    call.maxKeyAge?.let { limit ->
+        val createdAt = record.createdAt
+        createdAt == null || JavaDuration.between(createdAt, call.clock.now()).toKotlinDuration() > limit
+    } ?: false
+
 private suspend fun dispatchIntent(
     call: SideEffectCall,
-    persistedKey: String,
+    record: SideEffectRecord,
     block: suspend (persistedKey: String) -> String?,
 ): String? {
+    val persistedKey = record.idempotencyKey
     val causes = mutableListOf<Throwable>()
     for (attempt in 1..call.retry.maxAttempts) {
+        if (attempt > 1 && isKeyExpired(record, call)) {
+            throw SideEffectOutcomeUnknownException(
+                call.ref.workflowId,
+                call.ref.name,
+                persistedKey,
+                cause = causes.lastOrNull(),
+            )
+        }
         val result = runAttempt(call.timeout) { block(persistedKey) }
         if (result.isSuccess) {
             val payload = result.getOrNull()

@@ -7,12 +7,13 @@ import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowId
 import java.sql.Connection
 import java.sql.ResultSet
+import java.time.Instant
 
 /** Name of the side-effect journal table created by [JOURNAL_DDL_RESOURCE] (D12). */
 internal const val SIDE_EFFECT_TABLE_NAME: String = "suspendo_side_effect_journal"
 
 private val SELECT_SIDE_EFFECT = """
-    SELECT workflow_id, step_name, idempotency_key, status, payload, error_message
+    SELECT workflow_id, step_name, idempotency_key, status, payload, error_message, created_at
     FROM $SIDE_EFFECT_TABLE_NAME
     WHERE workflow_id = ? AND step_name = ?
 """.trimIndent()
@@ -45,6 +46,7 @@ internal data class SideEffectRow(
     val status: String?,
     val payload: String?,
     val errorMessage: String?,
+    val createdAt: Instant? = null,
 ) {
     internal fun toRecord(): SideEffectRecord {
         val parsedStatus = SideEffectStatus.entries.firstOrNull { it.name == status }
@@ -55,6 +57,7 @@ internal data class SideEffectRow(
             status = parsedStatus,
             payload = payload,
             errorMessage = errorMessage,
+            createdAt = createdAt,
         )
     }
 }
@@ -115,11 +118,12 @@ internal fun Connection.updateSideEffectFailed(
     }
 }
 
-private fun ResultSet.toSideEffectRow(): SideEffectRow = SideEffectRow(
+internal fun ResultSet.toSideEffectRow(): SideEffectRow = SideEffectRow(
     workflowId = getString("workflow_id"),
     stepName = getString("step_name"),
     idempotencyKey = getString("idempotency_key"),
     status = getString("status"),
     payload = getString("payload"),
     errorMessage = getString("error_message"),
+    createdAt = Instant.ofEpochMilli(getLong("created_at")),
 )

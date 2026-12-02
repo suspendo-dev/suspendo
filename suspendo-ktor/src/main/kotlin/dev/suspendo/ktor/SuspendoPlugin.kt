@@ -5,6 +5,7 @@ import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.TimerPoller
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
@@ -298,6 +299,10 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
             suspendoScheduleAdminRoutes(
                 basePath = admin.basePath,
                 schedules = journal as? ScheduleJournal,
+            )
+            suspendoSideEffectAdminRoutes(
+                basePath = admin.basePath,
+                resolutionOps = journal as? SideEffectResolutionOps,
             )
         }
     }

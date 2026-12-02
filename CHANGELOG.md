@@ -9,7 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Side-effect resolution ops** (`suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-test`) — optional `SideEffectResolutionOps` capability (`listUnknownSideEffects`, `countUnknownSideEffects`, and lease-guarded `resolveCompleted` / `resolveFailed` / `allowRetry` returning `SideEffectResolutionResult` `RESOLVED` / `NOT_FOUND` / `ALREADY_RESOLVED` / `LIVE_LEASE`) implemented by `PostgresJournal`, `SqliteJournal`, and testkit `InMemoryJournal` and pinned by `AbstractSideEffectJournalContract` ([#92](https://github.com/suspendo-dev/suspendo/issues/92), D12).
+- **Ktor side-effect admin routes** (`suspendo-ktor`) — `GET {basePath}/side-effects/unknown` and `POST {basePath}/side-effects/{workflowId}/{stepName}/resolve-complete`, `resolve-fail`, and `allow-retry` mounted under the existing `admin { ... }` block (`200` / `202` / `400` / `404` / `409` / `501`, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
+- **Micrometer unknown side-effect gauge** (`suspendo-micrometer`) — `SuspendoSideEffectMetrics` (`MeterBinder`) and `SuspendoMetrics.unknownSideEffects` expose `suspendo.sideeffects.unknown` (base unit `side_effects`, fail-fast when the journal lacks `SideEffectResolutionOps`, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
+- **Side-effect `maxKeyAge` guard** (`suspendo-core`, `suspendo-test`) — opt-in `maxKeyAge: Duration?` parameter on `WorkflowContext.sideEffect` and `WorkflowRun.sideEffect` fails fast with `SideEffectOutcomeUnknownException` even under `IDEMPOTENT_RETRY` when a persisted `INTENT_RECORDED` row is older than `maxKeyAge` ([#92](https://github.com/suspendo-dev/suspendo/issues/92), D12).
+
 ### Changed
+
+- `SideEffectRecord` now carries nullable `createdAt: Instant? = null`, populated by `PostgresJournal`, `SqliteJournal`, and `InMemoryJournal` (source-compatible default, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
 
 ### Fixed
 
