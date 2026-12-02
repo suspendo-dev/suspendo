@@ -21,6 +21,7 @@ val publishedModules = setOf(
     "suspendo-micrometer",
     "suspendo-spring",
     "suspendo-spring-boot-starter",
+    "suspendo-detekt",
 )
 
 // Maven Central namespace: the GitHub-based group verified through the
