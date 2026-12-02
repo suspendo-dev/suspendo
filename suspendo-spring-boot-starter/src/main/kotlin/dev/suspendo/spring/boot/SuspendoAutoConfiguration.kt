@@ -1,15 +1,24 @@
 package dev.suspendo.spring.boot
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.SchedulePoller
+import dev.suspendo.core.SignalPoller
 import dev.suspendo.spring.SuspendoHealth
 import dev.suspendo.spring.SuspendoLifecycle
+import dev.suspendo.spring.SuspendoPollers
+import dev.suspendo.spring.SuspendoScheduleHandlers
 import dev.suspendo.spring.SuspendoSettings
+import dev.suspendo.spring.SuspendoSignalResumer
+import kotlin.coroutines.cancellation.CancellationException
+import org.apache.commons.logging.LogFactory
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
+import java.time.Duration
 
 /**
  * Spring Boot autoconfiguration for Suspendo (slice 2 of the Spring
@@ -56,21 +65,78 @@ public class SuspendoAutoConfiguration {
         )
 
     /**
-     * The lifecycle bean driving the worker host (same bean name and shape as
+     * Autoconfigures [SchedulePoller] when the application registers a
+     * [SuspendoScheduleHandlers] bean (D16). Schedules stay code-declared via
+     * `Suspendo.applySchedules`; fails fast if [journal] lacks `ScheduleJournal`.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(SuspendoScheduleHandlers::class)
+    public fun suspendoSchedulePoller(
+        journal: Journal,
+        handlers: SuspendoScheduleHandlers,
+        properties: SuspendoProperties,
+    ): SchedulePoller = SchedulePoller(
+        journal = journal,
+        scanInterval = Duration.ofMillis(properties.schedules.scanIntervalMillis),
+        handlers = handlers.handlers,
+    )
+
+    /**
+     * Autoconfigures [SignalPoller] when the application registers a
+     * [SuspendoSignalResumer] bean (D17); isolates per-wait resumption errors so
+     * the scan loop keeps running. Fails fast if [journal] lacks `SignalJournal`.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(SuspendoSignalResumer::class)
+    public fun suspendoSignalPoller(
+        journal: Journal,
+        resumer: SuspendoSignalResumer,
+        properties: SuspendoProperties,
+    ): SignalPoller = SignalPoller(
+        journal = journal,
+        scanInterval = Duration.ofMillis(properties.signals.scanIntervalMillis),
+        resume = { wait ->
+            runCatching { resumer.resume(wait) }.onFailure { cause ->
+                if (cause is CancellationException) throw cause
+                log.error("Suspendo signal resumption failed for ${wait.ref}", cause)
+            }
+        },
+    )
+
+    /** Collects optional [SchedulePoller] and [SignalPoller] beans for [suspendoLifecycle]. */
+    @Bean
+    @ConditionalOnMissingBean
+    public fun suspendoPollers(
+        schedulePoller: ObjectProvider<SchedulePoller>,
+        signalPoller: ObjectProvider<SignalPoller>,
+    ): SuspendoPollers = SuspendoPollers(
+        schedulePoller = schedulePoller.ifAvailable,
+        signalPoller = signalPoller.ifAvailable,
+    )
+
+    /**
+     * The lifecycle bean driving the worker host and any configured pollers
+     * (same bean name and shape as
      * [dev.suspendo.spring.SuspendoSpringConfig.suspendoLifecycle]).
      */
     @Bean
     @ConditionalOnMissingBean
-    public fun suspendoLifecycle(journal: Journal, settings: SuspendoSettings): SuspendoLifecycle =
-        SuspendoLifecycle(
-            journal = journal,
-            settings = settings,
-            // TEMPORARY slice-1 poll stub: the engine claim protocol on
-            // Journal has not landed yet. Identical to the stub in
-            // SuspendoSpringConfig — it is replaced there once, here once,
-            // when the protocol lands.
-            poll = { false },
-        )
+    public fun suspendoLifecycle(
+        journal: Journal,
+        settings: SuspendoSettings,
+        pollers: SuspendoPollers,
+    ): SuspendoLifecycle = SuspendoLifecycle(
+        journal = journal,
+        settings = settings,
+        // TEMPORARY slice-1 poll stub: the engine claim protocol on
+        // Journal has not landed yet. Identical to the stub in
+        // SuspendoSpringConfig — it is replaced there once, here once,
+        // when the protocol lands.
+        poll = { false },
+        pollers = pollers,
+    )
 
     /**
      * The plain health-state bean (issue #50): running flag + one journal
@@ -91,4 +157,8 @@ public class SuspendoAutoConfiguration {
     @ConditionalOnClass(name = ["org.springframework.boot.actuate.health.HealthIndicator"])
     public fun suspendoHealthIndicator(suspendoHealth: SuspendoHealth): SuspendoHealthIndicator =
         SuspendoHealthIndicator(suspendoHealth)
+
+    private companion object {
+        private val log = LogFactory.getLog(SuspendoAutoConfiguration::class.java)
+    }
 }

@@ -35,6 +35,12 @@ public class SuspendoProperties {
     /** Micrometer metrics settings (`suspendo.metrics.*`). */
     public val metrics: Metrics = Metrics()
 
+    /** Schedule poller settings (`suspendo.schedules.*`). */
+    public val schedules: Poller = Poller()
+
+    /** Signal wakeup poller settings (`suspendo.signals.*`). */
+    public val signals: Poller = Poller()
+
     /** Nested properties for Micrometer metrics auto-binding (`suspendo.metrics.*`). */
     public class Metrics {
 
@@ -45,5 +51,12 @@ public class SuspendoProperties {
          * by default (explicit opt-in).
          */
         public var enabled: Boolean = false
+    }
+
+    /** Shared poller scan-interval settings (`suspendo.schedules.*` / `suspendo.signals.*`). */
+    public class Poller {
+
+        /** Scan interval in milliseconds; 5000 by default (matching the Ktor plugin). */
+        public var scanIntervalMillis: Long = 5000
     }
 }

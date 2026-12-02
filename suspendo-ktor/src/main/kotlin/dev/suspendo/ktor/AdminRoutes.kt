@@ -2,8 +2,13 @@ package dev.suspendo.ktor
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.Clock
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.ScheduleRecord
+import dev.suspendo.core.ScheduleTrigger
 import dev.suspendo.core.WorkflowId
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -51,6 +56,45 @@ internal data class AdminActionDto(
     val workflowId: String,
     val action: String,
     val status: String,
+)
+
+/** JSON wire format of a persisted [ScheduleRecord] for `GET {basePath}/schedules` (D16). */
+@Serializable
+internal data class ScheduleRecordDto(
+    val scheduleId: String,
+    val triggerType: String,
+    val cronExpression: String?,
+    val oneShotAt: String?,
+    val zone: String,
+    val status: String,
+    val overlapPolicy: String,
+    val nextDueAt: String?,
+    val lastFiredAt: String?,
+    val activeWorkflowId: String?,
+)
+
+/** JSON body of an accepted schedule admin write (`POST .../pause` or `POST .../resume`). */
+@Serializable
+internal data class ScheduleActionDto(
+    val scheduleId: String,
+    val action: String,
+    val status: String,
+)
+
+internal fun ScheduleRecord.toDto(): ScheduleRecordDto = ScheduleRecordDto(
+    scheduleId = spec.id.value,
+    triggerType = when (spec.trigger) {
+        is ScheduleTrigger.Cron -> "CRON"
+        is ScheduleTrigger.OneShot -> "ONE_SHOT"
+    },
+    cronExpression = (spec.trigger as? ScheduleTrigger.Cron)?.expression,
+    oneShotAt = (spec.trigger as? ScheduleTrigger.OneShot)?.fireAt?.toString(),
+    zone = spec.zone.id,
+    status = status.name,
+    overlapPolicy = spec.overlap.name,
+    nextDueAt = nextDueAt?.toString(),
+    lastFiredAt = lastFiredAt?.toString(),
+    activeWorkflowId = activeWorkflowId?.value,
 )
 
 /**
@@ -116,6 +160,62 @@ internal fun Route.suspendoAdminRoutes(
         post("/runs/{workflowId}/kill") {
             call.handleAdminWrite(writeOps, action = "kill") { kill(it) }
         }
+    }
+}
+
+internal fun Route.suspendoScheduleAdminRoutes(basePath: String, schedules: ScheduleJournal?) {
+    route(basePath) {
+        get("/schedules") {
+            if (schedules == null) {
+                call.respond(
+                    HttpStatusCode.NotImplemented,
+                    AdminErrorDto("journal does not implement dev.suspendo.core.ScheduleJournal — schedule listing is unavailable"),
+                )
+            } else {
+                call.respond(HttpStatusCode.OK, schedules.listSchedules().map { it.toDto() })
+            }
+        }
+
+        post("/schedules/{scheduleId}/pause") {
+            call.handleScheduleAction(schedules, action = "pause") { pauseSchedule(it) }
+        }
+
+        post("/schedules/{scheduleId}/resume") {
+            call.handleScheduleAction(schedules, action = "resume") {
+                resumeSchedule(it, Clock.system.now())
+            }
+        }
+    }
+}
+
+private suspend fun ApplicationCall.handleScheduleAction(
+    schedules: ScheduleJournal?,
+    action: String,
+    op: suspend ScheduleJournal.(ScheduleId) -> Boolean,
+) {
+    if (schedules == null) {
+        respond(
+            HttpStatusCode.NotImplemented,
+            AdminErrorDto("journal does not implement dev.suspendo.core.ScheduleJournal — schedule $action is unavailable"),
+        )
+        return
+    }
+    val rawId = parameters["scheduleId"].orEmpty()
+    val id = ScheduleId(rawId)
+    val targetStatus = if (action == "pause") "paused" else "active"
+    when {
+        schedules.op(id) -> respond(
+            HttpStatusCode.Accepted,
+            ScheduleActionDto(scheduleId = rawId, action = action, status = targetStatus),
+        )
+        schedules.lookupSchedule(id) == null -> respond(
+            HttpStatusCode.NotFound,
+            AdminErrorDto("no schedule with id '$rawId'"),
+        )
+        else -> respond(
+            HttpStatusCode.Conflict,
+            AdminErrorDto("schedule '$rawId' cannot transition via $action from its current status"),
+        )
     }
 }
 

@@ -1,6 +1,9 @@
 package dev.suspendo.spring
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.SchedulePoller
+import dev.suspendo.core.SignalPoller
+import org.springframework.beans.factory.ObjectProvider
 import org.springframework.context.annotation.Bean
 import org.springframework.context.annotation.Configuration
 
@@ -27,19 +30,33 @@ import org.springframework.context.annotation.Configuration
 @Configuration(proxyBeanMethods = false)
 public class SuspendoSpringConfig {
 
+    /** Collects optional [SchedulePoller] and [SignalPoller] beans for [suspendoLifecycle]. */
+    @Bean
+    public fun suspendoPollers(
+        schedulePoller: ObjectProvider<SchedulePoller>,
+        signalPoller: ObjectProvider<SignalPoller>,
+    ): SuspendoPollers = SuspendoPollers(
+        schedulePoller = schedulePoller.ifAvailable,
+        signalPoller = signalPoller.ifAvailable,
+    )
+
     /**
-     * The lifecycle bean driving the worker host. Auto-startup and stop are
-     * handled by Spring's default lifecycle processor (see
-     * [SuspendoLifecycle.getPhase] for the phase ordering).
+     * The lifecycle bean driving the worker host and any configured pollers.
+     * Auto-startup and stop are handled by Spring's default lifecycle processor
+     * (see [SuspendoLifecycle.getPhase] for the phase ordering).
      */
     @Bean
-    public fun suspendoLifecycle(journal: Journal, settings: SuspendoSettings): SuspendoLifecycle =
-        SuspendoLifecycle(
-            journal = journal,
-            settings = settings,
-            // TEMPORARY slice-1 poll stub: the engine claim protocol on
-            // Journal has not landed yet. Slotting the real engine in means
-            // replacing this lambda only — same as it did for the ktor plugin.
-            poll = { false },
-        )
+    public fun suspendoLifecycle(
+        journal: Journal,
+        settings: SuspendoSettings,
+        pollers: SuspendoPollers,
+    ): SuspendoLifecycle = SuspendoLifecycle(
+        journal = journal,
+        settings = settings,
+        // TEMPORARY slice-1 poll stub: the engine claim protocol on
+        // Journal has not landed yet. Slotting the real engine in means
+        // replacing this lambda only — same as it did for the ktor plugin.
+        poll = { false },
+        pollers = pollers,
+    )
 }
