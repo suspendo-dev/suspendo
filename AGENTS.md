@@ -211,7 +211,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-02 — M3 closed, 0.2.0 released, M4 opened)
+## Current state (2026-12-03 — M4 closed, 0.3.0 released, next milestone not sliced)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -223,22 +223,27 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   Boot starter (#33), admin read (#30) / write (#32), run listing (#27),
   native Postgres TimerJournal (#37), JMH benchmarks (#39), docs site.
 - **M3 — robustness & reach: DONE** (released in **0.2.0**, 2026-12-01).
-  Per-step timeout (#61, D11), run-header re-claim fix (#62), spring health
-  (#63), suspendo-micrometer stabilized as the 7th artifact with Ktor/Spring
-  opt-in (#72, docs #37), shared timer contract + D13 semantic-JSON payload
-  contract (#71), Dokka API reference live at /suspendo-docs/api/ (#64 +
-  docs #32), announcement draft in-repo (#54, excluded from the site build),
-  getting-started/examples on released coordinates (#65), spring-postgres
-  example (#51), design docs D9/D10/D12 + investigations D14 (strict-mode
-  no-go on compiler plugins; detekt rule deferred candidate) / D15 (KMP
-  no-go for now). Release train issues (#69) and the milestone are closed;
-  release-mechanics post-mortem lives in the "Release mechanics" bullet
-  above.
-- **M4 — expressiveness & control: opened.** Scheduled workflows design
-  (D16, #75), signals design (D17, #76), exactly-once side effects
-  implementation per D12 (#77), suspendo-detekt Tier-1 rule (#78),
-  comparison docs page (#79). Announce decision (#54 draft → publish) is
-  the owner's call.
+  Per-step timeout (D11), run-header re-claim fix, spring health, micrometer
+  as the 7th artifact, shared timer contract + D13 payload contract, Dokka
+  API reference at /suspendo-docs/api/, announcement draft in-repo (#54,
+  excluded from the site build — publishing is the owner's call), examples
+  on released coordinates, design docs D9/D10/D12 + investigations
+  D14/D15. Release-mechanics post-mortem lives in the "Release mechanics"
+  bullet above.
+- **M4 — expressiveness & control: DONE** (released in **0.3.0**, 2026-12-02).
+  Scheduled workflows (#86 — `ScheduleJournal`, `applySchedules` startup
+  reconcile, V3 migration, SKIP LOCKED exactly-once fire, SKIP/ALLOW overlap,
+  SkipMissed/FireOnceLatest), signals (#87 — sealed `YieldReason`,
+  `awaitSignal`/`awaitSignalOrNull`, `sendSignal` with dedup/FIFO/PENDING/
+  TIMED_OUT, V4 migration), exactly-once side effects (#85 —
+  `WorkflowContext.sideEffect` write-ahead intent, fail-closed
+  `SideEffectOutcomeUnknownException`, opt-in `IDEMPOTENT_RETRY`, V2
+  migration), suspendo-detekt as the 8th artifact (#84 —
+  `NonDeterministicCallInWorkflow`), Ktor `schedules { }`/`signals { }`
+  blocks + Spring poller autoconfiguration + admin schedule routes (#88),
+  docs guides (scheduled-workflows, signals) + comparison page, approval-gate
+  example (kill mid-await → restart → still WAITING → approve). Designs D16
+  and D17 precede the engines; M4 milestone closed, all issues #75–#83 done.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -248,5 +253,8 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: milestone **M4 — expressiveness & control**.
+- Entry point for a new session: slice the next milestone (candidates:
+  durable queues per the comparison-page gap list, D12 side-effect
+  resolution ops follow-ups, schedule admin trigger-on-demand, announcement
+  refresh + publish — owner's call).
 - If this section is stale — it is your first task to fix it.
