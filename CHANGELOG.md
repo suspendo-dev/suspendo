@@ -5,7 +5,13 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.3.0 (2026-12-02)
+
+Expressiveness & control — the three features that close the biggest gaps to
+the incumbents: scheduled workflows, signals for human-in-the-loop flows, and
+a write-ahead exactly-once side-effect primitive — plus the first detekt
+rules module as the 8th published artifact. Four additive schema migrations
+(V2–V4) ship with the journals.
 
 ### Added
 
