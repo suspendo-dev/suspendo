@@ -1,7 +1,10 @@
 package dev.suspendo.sqlite
 
 import dev.suspendo.core.Clock
+import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
+import dev.suspendo.core.SideEffectJournal
+import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -147,9 +150,10 @@ private val MARK_TIMER_FIRED = """
 /**
  * [Journal] implementation on SQLite over plain JDBC (org.xerial:sqlite-jdbc)
  * — no ORM (design notes, D3). Implements the full protocol: steps (D3),
- * durable timers (D4), step leases with claim/renew (D5) and the optional
- * [StepStatusCounts] capability (issue #20) — the "try Suspendo without a
- * server" backend for dev and small single-host deployments.
+ * durable timers (D4), step leases with claim/renew (D5), write-ahead side
+ * effects ([SideEffectJournal], D12), and the optional [StepStatusCounts]
+ * capability (issue #20) — the "try Suspendo without a server" backend for dev
+ * and small single-host deployments.
  *
  * Concurrency model (issue #25 — SQLite has no `FOR UPDATE SKIP LOCKED`):
  * every write runs in a `BEGIN IMMEDIATE` transaction — the SQLite write lock
@@ -191,7 +195,7 @@ public class SqliteJournal(
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
     public val clock: Clock = Clock.system,
-) : Journal, StepStatusCounts, AutoCloseable {
+) : Journal, StepStatusCounts, SideEffectJournal, AutoCloseable {
 
     private val mutex = Mutex()
 
@@ -419,6 +423,25 @@ public class SqliteJournal(
                 statement.executeUpdate()
             }
         }
+    }
+
+    /** Returns the recorded side-effect row for [ref], or `null` if no intent was written (D12). */
+    override suspend fun lookupSideEffect(ref: StepRef): SideEffectRecord? = read { database ->
+        readSideEffect(database, ref)
+    }
+
+    /** Atomically inserts an `INTENT_RECORDED` row if absent and returns the canonical record (D12). */
+    override suspend fun recordIntent(ref: StepRef, idempotencyKey: String): IntentRegistration =
+        write { database -> database.registerSideEffectIntent(ref, idempotencyKey, clock.now().toEpochMilli()) }
+
+    /** Guarded transition to `COMPLETED`; an existing `COMPLETED` row is terminal and untouched (D12). */
+    override suspend fun completeSideEffect(ref: StepRef, payload: String?) {
+        write { database -> database.updateSideEffectCompleted(ref, payload, clock.now().toEpochMilli()) }
+    }
+
+    /** Records a known `FAILED` outcome; leaves an existing `COMPLETED` row untouched (D12). */
+    override suspend fun failSideEffect(ref: StepRef, message: String?) {
+        write { database -> database.updateSideEffectFailed(ref, message, clock.now().toEpochMilli()) }
     }
 
     /** Closes the journal's single connection; the journal is unusable afterwards. */

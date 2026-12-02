@@ -5,8 +5,10 @@ package dev.suspendo.core
  *
  * Catching [SuspendoException] lets workflow callers handle library-level
  * errors ([DuplicateStepException], [DuplicateTimerException],
- * [StepRetriesExhaustedException], [PayloadDecodeException]) with a single
- * handler without intercepting user-domain exceptions thrown by step bodies.
+ * [StepRetriesExhaustedException], [StepTimedOutException],
+ * [SideEffectOutcomeUnknownException], [SideEffectFailedException],
+ * [PayloadDecodeException]) with a single handler without intercepting
+ * user-domain exceptions thrown by step bodies.
  *
  * [WorkflowYieldedException] intentionally does **not** extend
  * [SuspendoException]: it is an internal control-flow signal raised by

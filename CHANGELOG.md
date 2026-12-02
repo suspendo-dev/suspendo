@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `java.net`/`HttpClient` network I/O) inside `workflow { ... }` bodies
   outside `step { ... }` blocks and steers callers to `step { }` or durable APIs
   ([#78](https://github.com/suspendo-dev/suspendo/issues/78), D14).
+- Write-ahead side-effect primitive (`WorkflowContext.sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry) { persistedKey -> ... }`, D12) — journals an `INTENT_RECORDED` row with a pinned idempotency key before dispatching external work and records `COMPLETED(payload)` after. On replay with a persisted intent and unknown outcome (W2–W4), the default `SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION` fails closed with `SideEffectOutcomeUnknownException` (carrying `workflowId`, `stepName`, and `idempotencyKey`) instead of silently double-executing; opt-in `SideEffectRecoveryPolicy.IDEMPOTENT_RETRY` re-executes with the exact persisted key when the remote API deduplicates by key.
+- Optional `SideEffectJournal` backend capability implemented by `PostgresJournal` (additive migration `db/V2__create_side_effect_journal.sql` / `SIDE_EFFECT_JOURNAL_DDL_RESOURCE`), `SqliteJournal` (auto-provisioned in `db/V1__create_sqlite_journal.sql`), and testkit `InMemoryJournal`, pinned by `AbstractSideEffectJournalContract` (D13 semantic JSON equality) and `TestWorkflowEngine`'s `WorkflowRun.sideEffect` crash-injection support.
 
 ### Changed
 

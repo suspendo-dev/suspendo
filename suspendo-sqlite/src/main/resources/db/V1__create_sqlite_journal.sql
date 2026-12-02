@@ -48,3 +48,19 @@ CREATE TABLE IF NOT EXISTS suspendo_timer_journal (
 CREATE INDEX IF NOT EXISTS suspendo_timer_journal_due
     ON suspendo_timer_journal (due_at ASC)
     WHERE status = 'SCHEDULED';
+
+CREATE TABLE IF NOT EXISTS suspendo_side_effect_journal (
+    workflow_id     TEXT    NOT NULL,
+    step_name       TEXT    NOT NULL,
+    idempotency_key TEXT    NOT NULL,
+    status          TEXT    NOT NULL CHECK (status IN ('INTENT_RECORDED', 'COMPLETED', 'FAILED')),
+    payload         TEXT    NULL,
+    error_message   TEXT    NULL,
+    created_at      INTEGER NOT NULL,
+    updated_at      INTEGER NOT NULL,
+    PRIMARY KEY (workflow_id, step_name)
+);
+
+CREATE INDEX IF NOT EXISTS suspendo_side_effect_unknown
+    ON suspendo_side_effect_journal (updated_at ASC)
+    WHERE status = 'INTENT_RECORDED';

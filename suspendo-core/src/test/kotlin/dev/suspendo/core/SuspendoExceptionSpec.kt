@@ -82,6 +82,23 @@ class SuspendoExceptionSpec : FunSpec({
         thrown.shouldBeInstanceOf<PayloadDecodeException>()
     }
 
+    test("SideEffectOutcomeUnknownException and SideEffectFailedException are catchable as SuspendoException") {
+        val journal = InMemoryJournal()
+        val ref = StepRef(workflowId, "charge")
+        journal.recordIntent(ref, "key-err")
+
+        val unknown = shouldThrow<SuspendoException> {
+            Suspendo.workflow(workflowId, journal) { sideEffect("charge", "key-err") { "ok" } }
+        }
+        unknown.shouldBeInstanceOf<SideEffectOutcomeUnknownException>().idempotencyKey shouldBe "key-err"
+
+        journal.failSideEffect(ref, "declined")
+        val failed = shouldThrow<SuspendoException> {
+            Suspendo.workflow(workflowId, journal) { sideEffect("charge", "key-err") { "ok" } }
+        }
+        failed.shouldBeInstanceOf<SideEffectFailedException>().errorMessage shouldBe "declined"
+    }
+
     test("WorkflowYieldedException is outside SuspendoException so error handlers do not swallow durable sleeps") {
         val clock = VirtualClock(startAt = Instant.parse("2026-01-01T00:00:00Z"))
 
