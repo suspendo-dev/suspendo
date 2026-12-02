@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Detekt rules** (`suspendo-detekt`) — new published artifact
+  (`io.github.suspendo-dev:suspendo-detekt`, 8th Maven module) delivering the
+  D14 Tier-1 static rule `NonDeterministicCallInWorkflow` under rule set id
+  `suspendo`: auto-loaded via detekt `RuleSetProvider` SPI, flags common
+  non-deterministic calls (`System.currentTimeMillis`/`nanoTime`, `java.time`
+  `now`/`Clock.system*`, `Date()`, `kotlin.random.Random`/JVM random,
+  `UUID.randomUUID`, `kotlinx.coroutines.delay`, `java.io`/`java.nio` file I/O,
+  and `java.net`/`HttpClient` network I/O) inside `workflow { ... }` bodies
+  outside `step { ... }` blocks and steers callers to `step { }` or durable APIs
+  ([#78](https://github.com/suspendo-dev/suspendo/issues/78), D14).
+
 ### Changed
 
 ### Fixed

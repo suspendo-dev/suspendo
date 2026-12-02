@@ -1,0 +1,5 @@
+suspendo:
+  active: true
+  NonDeterministicCallInWorkflow:
+    active: true
+    ignoredCalls: []
