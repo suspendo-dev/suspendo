@@ -4,6 +4,7 @@ import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.TimerPoller
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
@@ -178,6 +179,29 @@ public class SuspendoConfig {
     public fun metrics(block: MetricsConfig.() -> Unit) {
         metrics = (metrics ?: MetricsConfig()).apply(block)
     }
+
+    /** Opt-in scheduled workflows configuration (D16); `null` keeps schedule polling disabled. */
+    public var schedules: SchedulesConfig? = null
+
+    /**
+     * Enables code-declared schedules reconciled via `Suspendo.applySchedules` at startup and
+     * driven by a hosted `SchedulePoller` stopped before worker drain. Repeat calls reconfigure
+     * the same [SchedulesConfig].
+     */
+    public fun schedules(block: SchedulesConfig.() -> Unit) {
+        schedules = (schedules ?: SchedulesConfig()).apply(block)
+    }
+
+    /** Opt-in signal wakeup poller configuration (D17); `null` keeps signal polling disabled. */
+    public var signals: SignalsConfig? = null
+
+    /**
+     * Enables the hosted `SignalPoller` scan loop (started with the application, cancelled
+     * before worker drain). Repeat calls reconfigure the same [SignalsConfig].
+     */
+    public fun signals(block: SignalsConfig.() -> Unit) {
+        signals = (signals ?: SignalsConfig()).apply(block)
+    }
 }
 
 /**
@@ -271,13 +295,19 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
                 listing = journal,
                 writeOps = journal as? AdminWriteOps,
             )
+            suspendoScheduleAdminRoutes(
+                basePath = admin.basePath,
+                schedules = journal as? ScheduleJournal,
+            )
         }
     }
 
-    // Timer poller (design notes D4) — wired BEFORE the worker subscriptions
-    // below so its ApplicationStopping handler (cancel the scan loop) runs
-    // first and the drain handler second: the documented safe shutdown order.
+    // Pollers (D4/D16/D17) — wired BEFORE the worker subscriptions below so
+    // their ApplicationStopping handlers cancel the scan loops first and the
+    // drain handler runs second: the documented safe shutdown order.
     config.timers?.let { installTimerPoller(application, journal, it) }
+    config.schedules?.let { installSchedulePoller(application, journal, it) }
+    config.signals?.let { installSignalPoller(application, journal, it) }
 
     config.metrics?.let { installMetrics(journal, it) }
 

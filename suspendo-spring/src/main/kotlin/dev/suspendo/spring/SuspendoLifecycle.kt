@@ -1,7 +1,13 @@
 package dev.suspendo.spring
 
 import dev.suspendo.core.Journal
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.runBlocking
 import org.apache.commons.logging.LogFactory
 import org.springframework.context.SmartLifecycle
@@ -43,13 +49,38 @@ public class SuspendoLifecycle(
     public val journal: Journal,
     private val settings: SuspendoSettings,
     private val poll: suspend () -> Boolean = { false },
+    private val pollers: SuspendoPollers = SuspendoPollers(),
 ) : SmartLifecycle {
 
     private val host: PollingWorkerHost = PollingWorkerHost(workerCount = settings.workers, poll = poll)
     private val running = AtomicBoolean(false)
+    private var pollerScope: CoroutineScope? = null
+
+    /** Job of the hosted `SchedulePoller` scan loop, when configured; internal for tests. */
+    internal var schedulePollerJob: Job? = null
+        private set
+
+    /** Job of the hosted `SignalPoller` scan loop, when configured; internal for tests. */
+    internal var signalPollerJob: Job? = null
+        private set
 
     override fun start() {
-        if (running.compareAndSet(false, true)) host.start()
+        if (!running.compareAndSet(false, true)) return
+        host.start()
+        if (pollers.schedulePoller != null || pollers.signalPoller != null) {
+            val scope = CoroutineScope(
+                SupervisorJob() +
+                    CoroutineName("suspendo-pollers") +
+                    CoroutineExceptionHandler { _, throwable ->
+                        if (throwable !is CancellationException) {
+                            log.error("Suspendo poller task failed", throwable)
+                        }
+                    },
+            )
+            pollerScope = scope
+            schedulePollerJob = pollers.schedulePoller?.start(scope)
+            signalPollerJob = pollers.signalPoller?.start(scope)
+        }
     }
 
     override fun stop() {
@@ -59,6 +90,8 @@ public class SuspendoLifecycle(
             // runs its callback because it delegates here.
             return
         }
+        schedulePollerJob?.cancel()
+        signalPollerJob?.cancel()
         val result = runBlocking { host.drain(settings.drainTimeout) }
         if (result == DrainResult.TimedOut) {
             log.warn(
@@ -66,6 +99,7 @@ public class SuspendoLifecycle(
             )
         }
         host.close()
+        pollerScope?.cancel()
     }
 
     override fun isRunning(): Boolean = running.get()
