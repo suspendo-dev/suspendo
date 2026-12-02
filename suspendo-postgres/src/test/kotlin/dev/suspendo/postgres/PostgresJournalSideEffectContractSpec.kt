@@ -1,6 +1,7 @@
 package dev.suspendo.postgres
 
 import dev.suspendo.core.SideEffectOutcomeUnknownException
+import dev.suspendo.core.SideEffectResolutionResult
 import dev.suspendo.core.SideEffectStatus
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.Suspendo
@@ -56,7 +57,7 @@ class PostgresJournalSideEffectContractSpec : AbstractSideEffectJournalContract(
                 results.map { it.record.idempotencyKey }.toSet() shouldBe setOf(winnerKey)
             }
 
-            test("end-to-end W4 replay on Postgres fails closed with persisted key") {
+            test("end-to-end W4 replay on Postgres fails closed with persisted key, then allowRetry unblocks replay") {
                 val wfId = WorkflowId("se-pg-e2e-${UUID.randomUUID()}")
                 val ref = StepRef(wfId, "charge")
                 journal.recordIntent(ref, "pg-key-42")
@@ -70,6 +71,31 @@ class PostgresJournalSideEffectContractSpec : AbstractSideEffectJournalContract(
                 calls shouldBe 0
                 unknown.idempotencyKey shouldBe "pg-key-42"
                 journal.lookupSideEffect(ref)?.status shouldBe SideEffectStatus.INTENT_RECORDED
+
+                journal.allowRetry(ref) shouldBe SideEffectResolutionResult.RESOLVED
+                val completed = Suspendo.workflow(wfId, journal) {
+                    sideEffect("charge", "pg-key-42") { calls++; """{"ok":true}""" }
+                }
+                calls shouldBe 1
+                completed shouldBe """{"ok":true}"""
+                journal.lookupSideEffect(ref)?.status shouldBe SideEffectStatus.COMPLETED
+            }
+
+            test("resolution ops refuse LIVE_LEASE while a workflow lease is active and succeed once expired") {
+                val wfId = WorkflowId("se-pg-lease-${UUID.randomUUID()}")
+                val stepRef = StepRef(wfId, "prepare")
+                val seRef = StepRef(wfId, "charge")
+                journal.markRunning(stepRef)
+                journal.recordIntent(seRef, "pg-lease-key")
+
+                journal.resolveCompleted(seRef, """{"ok":true}""") shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.resolveFailed(seRef, "declined") shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.allowRetry(seRef) shouldBe SideEffectResolutionResult.LIVE_LEASE
+                journal.lookupSideEffect(seRef)?.status shouldBe SideEffectStatus.INTENT_RECORDED
+
+                TestPostgres.shiftLease(stepRef, offsetSeconds = -10)
+                journal.resolveCompleted(seRef, """{"ok":true}""") shouldBe SideEffectResolutionResult.RESOLVED
+                journal.lookupSideEffect(seRef)?.status shouldBe SideEffectStatus.COMPLETED
             }
         }
     }

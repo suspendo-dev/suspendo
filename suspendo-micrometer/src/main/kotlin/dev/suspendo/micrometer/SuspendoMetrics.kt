@@ -1,6 +1,7 @@
 package dev.suspendo.micrometer
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
 import io.micrometer.core.instrument.Gauge
@@ -32,6 +33,12 @@ public object SuspendoMetrics {
     public const val STATUS_TAG: String = "status"
 
     /**
+     * Name of the unknown-outcome side-effect gauge: count of persisted
+     * `INTENT_RECORDED` rows awaiting operator or reconciler resolution (D12).
+     */
+    public const val SIDE_EFFECTS_UNKNOWN_GAUGE: String = "suspendo.sideeffects.unknown"
+
+    /**
      * Binds gauges for the journal's stored step rows, by status
      * (`RUNNING` / `COMPLETED` / `FAILED`) — the operational view of how much
      * durable work the journal holds (issue #20). Statuses without rows
@@ -52,6 +59,22 @@ public object SuspendoMetrics {
         tags: Iterable<Tag> = emptyList(),
     ) {
         SuspendoJournalMetrics(journal, tags).bindTo(registry)
+    }
+
+    /**
+     * Binds a gauge ([SIDE_EFFECTS_UNKNOWN_GAUGE]) reporting the count of
+     * persisted side-effect rows currently in `INTENT_RECORDED` state (D12).
+     *
+     * @throws IllegalArgumentException if [journal] does not implement
+     * [SideEffectResolutionOps].
+     */
+    @JvmOverloads
+    public fun unknownSideEffects(
+        journal: Journal,
+        registry: MeterRegistry,
+        tags: Iterable<Tag> = emptyList(),
+    ) {
+        SuspendoSideEffectMetrics(journal, tags).bindTo(registry)
     }
 }
 
@@ -90,5 +113,40 @@ public class SuspendoJournalMetrics @JvmOverloads constructor(
     private companion object {
         private const val DESCRIPTION = "Number of step rows stored in the Suspendo journal, grouped by status"
         private const val BASE_UNIT = "steps"
+    }
+}
+
+/**
+ * Standard Micrometer [MeterBinder] exposing [SuspendoMetrics.SIDE_EFFECTS_UNKNOWN_GAUGE]
+ * (`suspendo.sideeffects.unknown`, base unit `side_effects`) with optional extra [tags],
+ * counting persisted side-effect rows currently in `INTENT_RECORDED` state (D12).
+ *
+ * @throws IllegalArgumentException if [journal] does not implement [SideEffectResolutionOps].
+ */
+public class SuspendoSideEffectMetrics @JvmOverloads constructor(
+    journal: Journal,
+    private val tags: Iterable<Tag> = emptyList(),
+) : MeterBinder {
+
+    private val ops: SideEffectResolutionOps = journal as? SideEffectResolutionOps
+        ?: throw IllegalArgumentException(
+            "journal ${journal::class.simpleName} does not implement " +
+                "dev.suspendo.core.SideEffectResolutionOps — unknown side-effect gauge cannot be bound",
+        )
+
+    override fun bindTo(registry: MeterRegistry) {
+        Gauge
+            .builder(SuspendoMetrics.SIDE_EFFECTS_UNKNOWN_GAUGE, ops) { source ->
+                runBlocking { source.countUnknownSideEffects() }.toDouble()
+            }
+            .description(DESCRIPTION)
+            .baseUnit(BASE_UNIT)
+            .tags(tags)
+            .register(registry)
+    }
+
+    private companion object {
+        private const val DESCRIPTION = "Number of side-effect rows in INTENT_RECORDED state with unknown outcome"
+        private const val BASE_UNIT = "side_effects"
     }
 }

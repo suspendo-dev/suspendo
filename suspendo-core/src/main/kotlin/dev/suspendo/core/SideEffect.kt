@@ -1,5 +1,7 @@
 package dev.suspendo.core
 
+import java.time.Instant
+
 /** Lifecycle status of a write-ahead side-effect journal row (design notes, D12). */
 public enum class SideEffectStatus {
     /** Intent and idempotency key durably recorded before the external call; outcome unknown. */
@@ -19,6 +21,7 @@ public data class SideEffectRecord(
     public val status: SideEffectStatus,
     public val payload: String? = null,
     public val errorMessage: String? = null,
+    public val createdAt: Instant? = null,
 )
 
 /**

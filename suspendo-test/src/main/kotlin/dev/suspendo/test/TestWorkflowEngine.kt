@@ -186,10 +186,11 @@ public class WorkflowRun internal constructor(
         onUnknownOutcome: SideEffectRecoveryPolicy = SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION,
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
+        maxKeyAge: KotlinDuration? = null,
         block: suspend (persistedKey: String) -> String?,
     ): String? = try {
         Suspendo.workflow(workflowId, engine.journal, engine.clock) {
-            sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry) { persistedKey ->
+            sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry, maxKeyAge) { persistedKey ->
                 try {
                     block(persistedKey)
                 } catch (crash: SimulatedCrashException) {

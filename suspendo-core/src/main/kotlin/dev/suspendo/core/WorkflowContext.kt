@@ -143,16 +143,19 @@ public class WorkflowContext internal constructor(
      *   the default [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION], refuses automatic
      *   re-execution and throws [SideEffectOutcomeUnknownException] carrying the persisted
      *   idempotency key; under opt-in [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY], re-executes
-     *   [block] with the exact persisted key (never minting a new key on replay).
+     *   [block] with the exact persisted key (never minting a new key on replay) unless
+     *   [maxKeyAge] is set and the persisted intent is older than [maxKeyAge], in which case
+     *   the engine fails fast with [SideEffectOutcomeUnknownException] instead of reusing an
+     *   expired remote key.
      * - `FAILED` → throws [SideEffectFailedException] without re-running [block].
      *
      * Fails fast with [UnsupportedOperationException] if the backing [Journal] does not
      * implement [SideEffectJournal], with [IllegalArgumentException] if [idempotencyKey] is
-     * blank or [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION] is combined with
-     * `retry.maxAttempts > 1`, and with [DuplicateStepException] if [name] collides with
-     * another step or side effect in this invocation.
+     * blank, [maxKeyAge] is non-positive, or [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION]
+     * is combined with `retry.maxAttempts > 1`, and with [DuplicateStepException] if [name]
+     * collides with another step or side effect in this invocation.
      */
-    // LongParameterList: idempotencyKey, onUnknownOutcome, timeout, and retry are
+    // LongParameterList: idempotencyKey, onUnknownOutcome, timeout, retry, and maxKeyAge are
     // independent opt-in knobs of a durable side effect (D12); defaults keep the
     // plain `sideEffect(name, idempotencyKey) { ... }` call site concise.
     @Suppress("LongParameterList")
@@ -162,9 +165,13 @@ public class WorkflowContext internal constructor(
         onUnknownOutcome: SideEffectRecoveryPolicy = SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION,
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
+        maxKeyAge: KotlinDuration? = null,
         block: suspend (persistedKey: String) -> String?,
     ): String? {
         require(idempotencyKey.isNotBlank()) { "idempotencyKey must not be blank" }
+        require(maxKeyAge == null || maxKeyAge.isPositive()) {
+            "maxKeyAge must be positive when provided, got $maxKeyAge"
+        }
         require(onUnknownOutcome == SideEffectRecoveryPolicy.IDEMPOTENT_RETRY || retry.maxAttempts == 1) {
             "Side effect '$name' cannot combine FAIL_WITH_MANUAL_RESOLUTION with retry.maxAttempts=${retry.maxAttempts}; " +
                 "opt into SideEffectRecoveryPolicy.IDEMPOTENT_RETRY when the remote API deduplicates by key"
@@ -181,10 +188,12 @@ public class WorkflowContext internal constructor(
             call = SideEffectCall(
                 ref = StepRef(workflowId, name),
                 journal = sideEffectJournal,
+                clock = clock,
                 idempotencyKey = idempotencyKey,
                 onUnknownOutcome = onUnknownOutcome,
                 timeout = timeout,
                 retry = retry,
+                maxKeyAge = maxKeyAge,
                 delayFn = delayFn,
             ),
             block = block,

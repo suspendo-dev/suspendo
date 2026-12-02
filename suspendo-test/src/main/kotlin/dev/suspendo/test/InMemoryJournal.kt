@@ -1,6 +1,7 @@
 package dev.suspendo.test
 
 import dev.suspendo.core.ClaimedSchedule
+import dev.suspendo.core.Clock
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
@@ -15,6 +16,8 @@ import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SideEffectResolutionOps
+import dev.suspendo.core.SideEffectResolutionResult
 import dev.suspendo.core.SideEffectStatus
 import dev.suspendo.core.SignalJournal
 import dev.suspendo.core.SignalRecord
@@ -51,7 +54,15 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal, SignalJournal {
+public class InMemoryJournal(
+    private val clock: Clock = Clock.system,
+) : Journal,
+    StepStatusCounts,
+    RunListing,
+    SideEffectJournal,
+    SideEffectResolutionOps,
+    ScheduleJournal,
+    SignalJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -134,7 +145,12 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
     override suspend fun lookupSideEffect(ref: StepRef): SideEffectRecord? = sideEffects[ref]
 
     override suspend fun recordIntent(ref: StepRef, idempotencyKey: String): IntentRegistration {
-        val candidate = SideEffectRecord(ref, idempotencyKey, SideEffectStatus.INTENT_RECORDED)
+        val candidate = SideEffectRecord(
+            ref = ref,
+            idempotencyKey = idempotencyKey,
+            status = SideEffectStatus.INTENT_RECORDED,
+            createdAt = clock.now(),
+        )
         val existing = sideEffects.putIfAbsent(ref, candidate)
         return if (existing == null) IntentRegistration(candidate, created = true) else IntentRegistration(existing, created = false)
     }
@@ -151,6 +167,51 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
             if (existing.status == SideEffectStatus.COMPLETED) existing
             else existing.copy(status = SideEffectStatus.FAILED, payload = null, errorMessage = message)
         }
+    }
+
+    override suspend fun listUnknownSideEffects(): List<SideEffectRecord> =
+        sideEffects.values
+            .filter { it.status == SideEffectStatus.INTENT_RECORDED }
+            .sortedWith(compareBy({ it.createdAt }, { it.ref.workflowId.value }, { it.ref.name }))
+
+    override suspend fun countUnknownSideEffects(): Int =
+        sideEffects.values.count { it.status == SideEffectStatus.INTENT_RECORDED }
+
+    override suspend fun resolveCompleted(ref: StepRef, payload: String?): SideEffectResolutionResult =
+        resolveSideEffect(ref) { existing ->
+            existing.copy(status = SideEffectStatus.COMPLETED, payload = payload, errorMessage = null)
+        }
+
+    override suspend fun resolveFailed(ref: StepRef, message: String?): SideEffectResolutionResult =
+        resolveSideEffect(ref) { existing ->
+            existing.copy(status = SideEffectStatus.FAILED, payload = null, errorMessage = message)
+        }
+
+    override suspend fun allowRetry(ref: StepRef): SideEffectResolutionResult =
+        resolveSideEffect(ref) { null }
+
+    private fun resolveSideEffect(
+        ref: StepRef,
+        transition: (SideEffectRecord) -> SideEffectRecord?,
+    ): SideEffectResolutionResult {
+        var result = SideEffectResolutionResult.NOT_FOUND
+        sideEffects.compute(ref) { _, existing ->
+            when {
+                existing == null -> {
+                    result = SideEffectResolutionResult.NOT_FOUND
+                    null
+                }
+                existing.status != SideEffectStatus.INTENT_RECORDED -> {
+                    result = SideEffectResolutionResult.ALREADY_RESOLVED
+                    existing
+                }
+                else -> {
+                    result = SideEffectResolutionResult.RESOLVED
+                    transition(existing)
+                }
+            }
+        }
+        return result
     }
 
     override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =

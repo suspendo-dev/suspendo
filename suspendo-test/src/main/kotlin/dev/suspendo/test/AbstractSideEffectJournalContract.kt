@@ -1,12 +1,15 @@
 package dev.suspendo.test
 
-import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
+import dev.suspendo.core.SideEffectResolutionOps
+import dev.suspendo.core.SideEffectResolutionResult
 import dev.suspendo.core.SideEffectStatus
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -38,21 +41,31 @@ public abstract class AbstractSideEffectJournalContract(
             journal.lookupSideEffect(newRef("charge")).shouldBeNull()
         }
 
-        test("first recordIntent commits INTENT_RECORDED with created = true") {
+        test("first recordIntent commits INTENT_RECORDED with created = true and non-null createdAt") {
             val ref = newRef("charge")
             val expected = SideEffectRecord(ref, "key-1", SideEffectStatus.INTENT_RECORDED)
 
-            journal.recordIntent(ref, "key-1") shouldBe IntentRegistration(expected, created = true)
-            journal.lookupSideEffect(ref) shouldBe expected
+            val reg = journal.recordIntent(ref, "key-1")
+            reg.created shouldBe true
+            reg.record.createdAt.shouldNotBeNull()
+            reg.record.copy(createdAt = null) shouldBe expected
+
+            val lookedUp = journal.lookupSideEffect(ref).shouldNotBeNull()
+            lookedUp.createdAt.shouldNotBeNull()
+            lookedUp.copy(createdAt = null) shouldBe expected
         }
 
         test("repeat recordIntent returns created = false and preserves the original idempotencyKey") {
             val ref = newRef("charge")
-            journal.recordIntent(ref, "original-key") shouldBe
-                IntentRegistration(SideEffectRecord(ref, "original-key", SideEffectStatus.INTENT_RECORDED), created = true)
+            val first = journal.recordIntent(ref, "original-key")
+            first.created shouldBe true
+            first.record.copy(createdAt = null) shouldBe
+                SideEffectRecord(ref, "original-key", SideEffectStatus.INTENT_RECORDED)
 
-            journal.recordIntent(ref, "fresh-random-key") shouldBe
-                IntentRegistration(SideEffectRecord(ref, "original-key", SideEffectStatus.INTENT_RECORDED), created = false)
+            val second = journal.recordIntent(ref, "fresh-random-key")
+            second.created shouldBe false
+            second.record.copy(createdAt = null) shouldBe
+                SideEffectRecord(ref, "original-key", SideEffectStatus.INTENT_RECORDED)
             journal.lookupSideEffect(ref)?.idempotencyKey shouldBe "original-key"
         }
 
@@ -74,7 +87,7 @@ public abstract class AbstractSideEffectJournalContract(
             journal.recordIntent(ref, "key-null")
             journal.completeSideEffect(ref, null)
 
-            journal.lookupSideEffect(ref) shouldBe
+            journal.lookupSideEffect(ref).shouldNotBeNull().copy(createdAt = null) shouldBe
                 SideEffectRecord(ref, "key-null", SideEffectStatus.COMPLETED, payload = null, errorMessage = null)
         }
 
@@ -100,7 +113,7 @@ public abstract class AbstractSideEffectJournalContract(
             journal.recordIntent(ref, "key-fail")
             journal.failSideEffect(ref, "verified not sent")
 
-            journal.lookupSideEffect(ref) shouldBe
+            journal.lookupSideEffect(ref).shouldNotBeNull().copy(createdAt = null) shouldBe
                 SideEffectRecord(ref, "key-fail", SideEffectStatus.FAILED, payload = null, errorMessage = "verified not sent")
 
             journal.completeSideEffect(ref, SE_COMPACT_PAYLOAD)
@@ -121,6 +134,71 @@ public abstract class AbstractSideEffectJournalContract(
             journal.recordIntent(second, "key-b").created shouldBe true
             journal.lookupSideEffect(second)?.idempotencyKey shouldBe "key-b"
             journal.lookupSideEffect(first)?.status shouldBe SideEffectStatus.COMPLETED
+        }
+
+        val ops = journal as? SideEffectResolutionOps
+        if (ops != null) {
+            test("resolveCompleted transitions INTENT_RECORDED to COMPLETED and rejects missing or already-resolved rows") {
+                val missing = newRef("missing-complete")
+                ops.resolveCompleted(missing, SE_COMPACT_PAYLOAD) shouldBe SideEffectResolutionResult.NOT_FOUND
+
+                val ref = newRef("res-complete")
+                val before = ops.countUnknownSideEffects()
+                journal.recordIntent(ref, "key-res-complete")
+                ops.countUnknownSideEffects() shouldBe before + 1
+                ops.listUnknownSideEffects().any { it.ref == ref && it.createdAt != null }.shouldBeTrue()
+
+                ops.resolveCompleted(ref, SE_COMPACT_PAYLOAD) shouldBe SideEffectResolutionResult.RESOLVED
+                ops.countUnknownSideEffects() shouldBe before
+                ops.listUnknownSideEffects().none { it.ref == ref }.shouldBeTrue()
+                val resolved = journal.lookupSideEffect(ref).shouldNotBeNull()
+                resolved.status shouldBe SideEffectStatus.COMPLETED
+                Json.parseToJsonElement(resolved.payload.shouldNotBeNull()) shouldBe
+                    Json.parseToJsonElement(SE_COMPACT_PAYLOAD)
+
+                ops.resolveCompleted(ref, SE_OTHER_PAYLOAD) shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+                ops.resolveFailed(ref, "late") shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+                ops.allowRetry(ref) shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+            }
+
+            test("resolveFailed transitions INTENT_RECORDED to FAILED and rejects already-resolved rows") {
+                val missing = newRef("missing-fail")
+                ops.resolveFailed(missing, "nope") shouldBe SideEffectResolutionResult.NOT_FOUND
+
+                val ref = newRef("res-fail")
+                val before = ops.countUnknownSideEffects()
+                journal.recordIntent(ref, "key-res-fail")
+                ops.countUnknownSideEffects() shouldBe before + 1
+
+                ops.resolveFailed(ref, "verified declined") shouldBe SideEffectResolutionResult.RESOLVED
+                ops.countUnknownSideEffects() shouldBe before
+                journal.lookupSideEffect(ref).shouldNotBeNull().copy(createdAt = null) shouldBe
+                    SideEffectRecord(ref, "key-res-fail", SideEffectStatus.FAILED, payload = null, errorMessage = "verified declined")
+
+                ops.resolveFailed(ref, "second") shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+                ops.resolveCompleted(ref, SE_COMPACT_PAYLOAD) shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+                ops.allowRetry(ref) shouldBe SideEffectResolutionResult.ALREADY_RESOLVED
+            }
+
+            test("allowRetry deletes INTENT_RECORDED so a fresh intent can register and refuses missing rows") {
+                val missing = newRef("missing-retry")
+                ops.allowRetry(missing) shouldBe SideEffectResolutionResult.NOT_FOUND
+
+                val ref = newRef("res-retry")
+                val before = ops.countUnknownSideEffects()
+                journal.recordIntent(ref, "key-v1")
+                ops.countUnknownSideEffects() shouldBe before + 1
+                ops.listUnknownSideEffects().any { it.ref == ref }.shouldBeTrue()
+
+                ops.allowRetry(ref) shouldBe SideEffectResolutionResult.RESOLVED
+                ops.countUnknownSideEffects() shouldBe before
+                ops.listUnknownSideEffects().any { it.ref == ref }.shouldBeFalse()
+                journal.lookupSideEffect(ref).shouldBeNull()
+
+                val fresh = journal.recordIntent(ref, "key-v2")
+                fresh.created shouldBe true
+                fresh.record.idempotencyKey shouldBe "key-v2"
+            }
         }
     }
 })
