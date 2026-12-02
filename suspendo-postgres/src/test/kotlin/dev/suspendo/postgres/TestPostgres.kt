@@ -3,6 +3,7 @@ package dev.suspendo.postgres
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
 import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.WorkflowId
@@ -55,8 +56,13 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 + V3 DDL resources shipped in main sources
-            withInitScripts(JOURNAL_DDL_RESOURCE, SIDE_EFFECT_JOURNAL_DDL_RESOURCE, SCHEDULES_DDL_RESOURCE)
+            // validates the real V1 + V2 + V3 + V4 DDL resources shipped in main sources
+            withInitScripts(
+                JOURNAL_DDL_RESOURCE,
+                SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
+                SCHEDULES_DDL_RESOURCE,
+                SIGNALS_DDL_RESOURCE,
+            )
             start()
         }
     }
@@ -242,6 +248,19 @@ internal object TestPostgres {
             statement.setLong(1, offsetSeconds)
             statement.setString(2, id.value)
             check(statement.executeUpdate() == 1) { "expected one row for $id when shifting next_due_at" }
+        }
+    }
+
+    /** Moves [ref]'s signal wait `deadline` to `now() + offsetSeconds` inside Postgres to test the DB-clock gate. */
+    internal fun shiftSignalWaitDeadline(ref: SignalWaitRef, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $SIGNAL_WAITS_TABLE_NAME SET deadline = now() + (? * interval '1 second') " +
+                "WHERE workflow_id = ? AND wait_name = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setString(2, ref.workflowId.value)
+            statement.setString(3, ref.waitName)
+            check(statement.executeUpdate() == 1) { "expected one row for $ref when shifting deadline" }
         }
     }
 

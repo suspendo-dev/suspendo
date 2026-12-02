@@ -90,3 +90,41 @@ CREATE TABLE IF NOT EXISTS suspendo_schedules (
 CREATE INDEX IF NOT EXISTS suspendo_schedules_due
     ON suspendo_schedules (next_due_at ASC, schedule_id ASC)
     WHERE status = 'ACTIVE';
+
+CREATE TABLE IF NOT EXISTS suspendo_signals (
+    signal_id        INTEGER PRIMARY KEY AUTOINCREMENT,
+    workflow_id      TEXT    NOT NULL,
+    signal_name      TEXT    NOT NULL,
+    idempotency_key  TEXT    NULL,
+    payload          TEXT    NULL,
+    status           TEXT    NOT NULL CHECK (status IN ('PENDING', 'CONSUMED')),
+    received_at      INTEGER NOT NULL,
+    consumed_at      INTEGER NULL,
+    consumed_by_wait TEXT    NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS suspendo_signals_idempotency
+    ON suspendo_signals (workflow_id, signal_name, idempotency_key)
+    WHERE idempotency_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS suspendo_signals_pending
+    ON suspendo_signals (workflow_id, signal_name, signal_id ASC)
+    WHERE status = 'PENDING';
+
+CREATE TABLE IF NOT EXISTS suspendo_signal_waits (
+    workflow_id      TEXT    NOT NULL,
+    wait_name        TEXT    NOT NULL,
+    signal_name      TEXT    NOT NULL,
+    deadline         INTEGER NULL,
+    status           TEXT    NOT NULL CHECK (status IN ('WAITING', 'RESOLVED', 'TIMED_OUT')),
+    resolved_payload TEXT    NULL,
+    PRIMARY KEY (workflow_id, wait_name)
+);
+
+CREATE INDEX IF NOT EXISTS suspendo_signal_waits_waiting
+    ON suspendo_signal_waits (workflow_id, signal_name)
+    WHERE status = 'WAITING';
+
+CREATE INDEX IF NOT EXISTS suspendo_signal_waits_deadline
+    ON suspendo_signal_waits (deadline ASC)
+    WHERE status = 'WAITING' AND deadline IS NOT NULL;

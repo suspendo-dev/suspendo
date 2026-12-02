@@ -26,6 +26,14 @@ notes D16), also apply `src/main/resources/db/V3__create_schedules.sql`
 `suspendo_schedules_due` over `ACTIVE` rows; `claimDueSchedule` claims one due
 row atomically via `FOR UPDATE SKIP LOCKED` gated by Postgres `now()`.
 
+For external signals (`WorkflowContext.awaitSignal` / `awaitSignalOrNull`,
+`Suspendo.sendSignal`, `SignalPoller`, design notes D17), also apply
+`src/main/resources/db/V4__create_signals.sql` (`SIGNALS_DDL_RESOURCE`). It
+adds `suspendo_signals` (with partial unique idempotency index and partial FIFO
+`PENDING` index) and `suspendo_signal_waits` (with partial `WAITING` and
+deadline indexes); consumption claims the earliest `PENDING` signal atomically
+via `FOR UPDATE SKIP LOCKED` and gates wait deadlines by Postgres `now()`.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`

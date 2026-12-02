@@ -21,7 +21,7 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal {
+public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal, SignalJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -31,7 +31,13 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
 
     private val scheduleLock = Any()
     private val schedules = LinkedHashMap<ScheduleId, ScheduleRecord>()
-    private val scheduledRunStatus = HashMap<WorkflowId, StepStatus>()
+    private val workflowHeaders = HashMap<WorkflowId, StepStatus>()
+
+    private val signalLock = Any()
+    private var nextSignalId: Long = 1L
+    private val signals = mutableListOf<SignalRecord>()
+    private val signalIdempotency = HashMap<Triple<WorkflowId, String, String>, Long>()
+    private val signalWaits = HashMap<SignalWaitRef, SignalWaitRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -150,13 +156,13 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
                     .filter { it.status == ScheduleStatus.ACTIVE && it.nextDueAt?.let { dueAt -> !dueAt.isAfter(now) } == true }
                     .minWithOrNull(compareBy<ScheduleRecord>({ it.nextDueAt }, { it.spec.id.value }))
                     ?: return null
-                val activeRunning = due.activeWorkflowId?.let { scheduledRunStatus[it] == StepStatus.RUNNING } == true
+                val activeRunning = due.activeWorkflowId?.let { workflowHeaders[it] == StepStatus.RUNNING } == true
                 when (val decision = ScheduleEvaluator.evaluateClaim(due, now, activeRunning)) {
                     is ScheduleClaimDecision.Skip -> {
                         schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                     }
                     is ScheduleClaimDecision.Fire -> {
-                        val alreadyStarted = scheduledRunStatus.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
+                        val alreadyStarted = workflowHeaders.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
                         if (alreadyStarted) {
                             schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                         } else {
@@ -174,9 +180,90 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
         }
     }
 
-    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
-        synchronized(scheduleLock) {
-            scheduledRunStatus[workflowId] = if (completed) StepStatus.COMPLETED else StepStatus.FAILED
-        }
+    public suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
+        synchronized(scheduleLock) { workflowHeaders[workflowId] = StepStatus.COMPLETED }
     }
+
+    public suspend fun markWorkflowFailed(workflowId: WorkflowId) {
+        synchronized(scheduleLock) { workflowHeaders[workflowId] = StepStatus.FAILED }
+    }
+
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
+    }
+
+    @Suppress("LongParameterList")
+    override suspend fun sendSignal(
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: String?,
+        idempotencyKey: String?,
+    ): SendSignalResult = synchronized(signalLock) {
+        val header = synchronized(scheduleLock) { workflowHeaders[workflowId] }
+        if (header == StepStatus.COMPLETED || header == StepStatus.FAILED) {
+            return SendSignalResult.WorkflowAlreadyTerminal(workflowId)
+        }
+        if (idempotencyKey != null) {
+            val key = Triple(workflowId, signalName, idempotencyKey)
+            val existing = signalIdempotency[key]
+            if (existing != null) return SendSignalResult.Duplicate(existing)
+            val id = nextSignalId++
+            signals.add(SignalRecord(id, workflowId, signalName, idempotencyKey, payload, SignalStatus.PENDING))
+            signalIdempotency[key] = id
+            return SendSignalResult.Accepted(id)
+        }
+        val id = nextSignalId++
+        signals.add(SignalRecord(id, workflowId, signalName, null, payload, SignalStatus.PENDING))
+        SendSignalResult.Accepted(id)
+    }
+
+    override suspend fun lookupSignalWait(ref: SignalWaitRef): SignalWaitRecord? =
+        synchronized(signalLock) { signalWaits[ref] }
+
+    @Suppress("LongParameterList")
+    override suspend fun resolveOrRegisterWait(
+        ref: SignalWaitRef,
+        signalName: String,
+        deadline: Instant?,
+        now: Instant,
+    ): SignalWaitRecord = synchronized(signalLock) {
+        val wait = signalWaits.getOrPut(ref) { SignalWaitRecord(ref, signalName, deadline, SignalWaitStatus.WAITING) }
+        if (wait.status != SignalWaitStatus.WAITING) return wait
+        val idx = signals.indexOfFirst {
+            it.workflowId == ref.workflowId && it.signalName == wait.signalName && it.status == SignalStatus.PENDING
+        }
+        if (idx >= 0) {
+            val pending = signals[idx]
+            signals[idx] = pending.copy(status = SignalStatus.CONSUMED, consumedByWait = ref.waitName)
+            val resolved = wait.copy(status = SignalWaitStatus.RESOLVED, resolvedPayload = pending.payload)
+            signalWaits[ref] = resolved
+            return resolved
+        }
+        if (wait.deadline != null && !now.isBefore(wait.deadline)) {
+            val timedOut = wait.copy(status = SignalWaitStatus.TIMED_OUT)
+            signalWaits[ref] = timedOut
+            return timedOut
+        }
+        wait
+    }
+
+    override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> = synchronized(signalLock) {
+        signalWaits.values
+            .filter { wait ->
+                wait.status == SignalWaitStatus.WAITING && (
+                    signals.any {
+                        it.workflowId == wait.ref.workflowId &&
+                            it.signalName == wait.signalName &&
+                            it.status == SignalStatus.PENDING
+                    } ||
+                        (wait.deadline != null && !now.isBefore(wait.deadline))
+                    )
+            }
+            .sortedWith(compareBy({ it.ref.workflowId.value }, { it.ref.waitName }))
+    }
+
+    override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
+        synchronized(signalLock) {
+            signals.filter { it.workflowId == workflowId && (signalName == null || it.signalName == signalName) }
+        }
 }

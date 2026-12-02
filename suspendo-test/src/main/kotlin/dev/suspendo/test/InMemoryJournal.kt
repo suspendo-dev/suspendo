@@ -12,9 +12,14 @@ import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
+import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectStatus
+import dev.suspendo.core.SignalJournal
+import dev.suspendo.core.SignalRecord
+import dev.suspendo.core.SignalWaitRecord
+import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -46,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal {
+public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal, SignalJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -56,7 +61,14 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
 
     private val scheduleLock = Any()
     private val schedules = LinkedHashMap<ScheduleId, ScheduleRecord>()
-    private val scheduledRunStatus = HashMap<WorkflowId, StepStatus>()
+    private val workflowHeaders = HashMap<WorkflowId, StepStatus>()
+
+    private val signalStore = InMemorySignalStore { workflowId ->
+        synchronized(scheduleLock) {
+            val status = workflowHeaders[workflowId]
+            status == StepStatus.COMPLETED || status == StepStatus.FAILED
+        }
+    }
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -178,13 +190,13 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
                     .filter { it.status == ScheduleStatus.ACTIVE && it.nextDueAt?.let { dueAt -> !dueAt.isAfter(now) } == true }
                     .minWithOrNull(compareBy<ScheduleRecord>({ it.nextDueAt }, { it.spec.id.value }))
                     ?: return null
-                val activeRunning = due.activeWorkflowId?.let { scheduledRunStatus[it] == StepStatus.RUNNING } == true
+                val activeRunning = due.activeWorkflowId?.let { workflowHeaders[it] == StepStatus.RUNNING } == true
                 when (val decision = ScheduleEvaluator.evaluateClaim(due, now, activeRunning)) {
                     is ScheduleClaimDecision.Skip -> {
                         schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                     }
                     is ScheduleClaimDecision.Fire -> {
-                        val alreadyStarted = scheduledRunStatus.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
+                        val alreadyStarted = workflowHeaders.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
                         if (alreadyStarted) {
                             schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                         } else {
@@ -202,9 +214,44 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
         }
     }
 
-    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+    /** Finalizes [workflowId]'s run-header to `COMPLETED` (mirrors `PostgresJournal.markWorkflowCompleted`). */
+    public suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
-            scheduledRunStatus[workflowId] = if (completed) StepStatus.COMPLETED else StepStatus.FAILED
+            workflowHeaders[workflowId] = StepStatus.COMPLETED
         }
     }
+
+    /** Finalizes [workflowId]'s run-header to `FAILED` (mirrors `PostgresJournal.markWorkflowFailed`). */
+    public suspend fun markWorkflowFailed(workflowId: WorkflowId) {
+        synchronized(scheduleLock) {
+            workflowHeaders[workflowId] = StepStatus.FAILED
+        }
+    }
+
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
+    }
+
+    @Suppress("LongParameterList") // overrides SignalJournal.sendSignal
+    override suspend fun sendSignal(
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: String?,
+        idempotencyKey: String?,
+    ): SendSignalResult = signalStore.send(workflowId, signalName, payload, idempotencyKey)
+
+    override suspend fun lookupSignalWait(ref: SignalWaitRef): SignalWaitRecord? = signalStore.lookupWait(ref)
+
+    @Suppress("LongParameterList") // overrides SignalJournal.resolveOrRegisterWait
+    override suspend fun resolveOrRegisterWait(
+        ref: SignalWaitRef,
+        signalName: String,
+        deadline: Instant?,
+        now: Instant,
+    ): SignalWaitRecord = signalStore.resolveOrRegisterWait(ref, signalName, deadline, now)
+
+    override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> = signalStore.pollDueWaits(now)
+
+    override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
+        signalStore.listSignals(workflowId, signalName)
 }

@@ -1,5 +1,7 @@
 package dev.suspendo.core
 
+import kotlinx.serialization.KSerializer
+import kotlinx.serialization.serializer
 import kotlin.time.Duration
 import kotlinx.coroutines.delay as coroutineDelay
 
@@ -83,5 +85,67 @@ public object Suspendo {
         }
         val now = clock.now()
         return specs.map { spec -> scheduleJournal.upsertSchedule(spec, now) }
+    }
+
+    /**
+     * Sends an asynchronous external signal to [workflowId] under [signalName] carrying
+     * [payload] serialized via [codec] (design notes, D7 + D17).
+     *
+     * - Early signals (arriving before any matching `awaitSignal` wait) persist as
+     *   [SignalStatus.PENDING] and are consumed FIFO when the run reaches its wait.
+     * - Supplying [idempotencyKey] deduplicates retries for the same
+     *   `(workflowId, signalName, idempotencyKey)` across both `PENDING` and `CONSUMED`
+     *   signals ([SendSignalResult.Duplicate]).
+     * - Sends targeting a workflow whose run-header in `suspendo_workflows` is already
+     *   terminal (`COMPLETED` or `FAILED`) are rejected with
+     *   [SendSignalResult.WorkflowAlreadyTerminal] without inserting an orphaned row;
+     *   headerless or `RUNNING` workflows remain signalable.
+     * - Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     *   [SignalJournal].
+     */
+    // LongParameterList: idempotencyKey and codec are optional D17/D7 producer knobs with sensible defaults.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> sendSignal(
+        journal: Journal,
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: T?,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+    ): SendSignalResult = sendSignal(
+        journal = journal,
+        workflowId = workflowId,
+        signalName = signalName,
+        payload = payload,
+        serializer = serializer(),
+        idempotencyKey = idempotencyKey,
+        codec = codec,
+    )
+
+    /**
+     * Explicit-serializer overload of [sendSignal] (design notes, D7 + D17) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus optional idempotencyKey and codec knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <T> sendSignal(
+        journal: Journal,
+        workflowId: WorkflowId,
+        signalName: String,
+        payload: T?,
+        serializer: KSerializer<T>,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+    ): SendSignalResult {
+        require(signalName.isNotBlank()) { "signalName must not be blank" }
+        require(idempotencyKey == null || idempotencyKey.isNotBlank()) {
+            "idempotencyKey must not be blank when provided"
+        }
+        val signalJournal = journal as? SignalJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement SignalJournal",
+            )
+        val encoded = codec.encode(payload, serializer)
+        return signalJournal.sendSignal(workflowId, signalName, encoded, idempotencyKey)
     }
 }

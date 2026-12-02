@@ -1,6 +1,8 @@
 package dev.suspendo.core
 
+import kotlinx.serialization.serializer
 import java.time.Duration
+import java.time.Instant
 import kotlin.time.Duration as KotlinDuration
 
 /**
@@ -25,6 +27,8 @@ public class WorkflowContext internal constructor(
     private val declaredStepNames = mutableSetOf<String>()
 
     private val declaredTimerNames = mutableSetOf<String>()
+
+    private val declaredSignalWaitNames = mutableSetOf<String>()
 
     /**
      * Executes one durable step (design notes, D2 + D3 + D8 + D11).
@@ -123,41 +127,7 @@ public class WorkflowContext internal constructor(
         if (recorded is StepOutcome.Completed) {
             return recorded.payload
         }
-        return executeWithRetries(ref, timeout, retry, block)
-    }
-
-    // LongParameterList: private mirror of the `step` signature — timeout and
-    // retry are the same independent opt-in knobs, threaded through untouched.
-    @Suppress("LongParameterList")
-    private suspend fun executeWithRetries(
-        ref: StepRef,
-        timeout: KotlinDuration,
-        retry: RetryPolicy,
-        block: suspend () -> String?,
-    ): String? {
-        val causes = mutableListOf<Throwable>()
-        for (attempt in 1..retry.maxAttempts) {
-            journal.markRunning(ref)
-            val result = runAttempt(timeout, block)
-            if (result.isSuccess) {
-                val payload = result.getOrNull()
-                journal.complete(ref, StepOutcome.Completed(payload))
-                return payload
-            }
-            val failure = result.exceptionOrNull() ?: error("failed step result without exception")
-            val effectiveFailure = classifyFailure(failure, ref, timeout)
-            if (effectiveFailure == null) {
-                // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
-                throw failure
-            }
-            val willRetry = attempt < retry.maxAttempts
-            journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt))
-            causes += effectiveFailure
-            if (willRetry) {
-                delayFn(retry.delayAfter(attempt))
-            }
-        }
-        throw exhaustedException(ref, causes)
+        return executeStepWithRetries(journal, delayFn, ref, timeout, retry, block)
     }
 
     /**
@@ -268,6 +238,106 @@ public class WorkflowContext internal constructor(
             if (timer.status == TimerStatus.SCHEDULED) journal.markTimerFired(ref)
             return
         }
-        throw WorkflowYieldedException(workflowId, ref)
+        throw WorkflowYieldedException(workflowId, YieldReason.Timer(ref))
     }
+
+    /**
+     * Durable external signal wait (design notes, D17). Consumes the earliest `PENDING`
+     * signal for `([workflowId], [signalName])` (FIFO) or registers a `WAITING` row and
+     * ends the invocation with [WorkflowYieldedException] ([YieldReason.Signal]) — zero
+     * parked coroutines. Replays return the recorded payload deterministically (D2) via
+     * [codec] (D7).
+     */
+    @Suppress("UNCHECKED_CAST")
+    public suspend inline fun <reified T> awaitSignal(
+        name: String,
+        signalName: String = name,
+        codec: StepCodec = JsonStepCodec(),
+    ): T = resolveSignalWait(
+        SignalCall(name, signalName, deadline = null, allowTimeout = false, serializer<T>(), codec),
+    ) as T
+
+    /**
+     * Bounded durable signal wait (design notes, D17): like [awaitSignal], but pins a
+     * deadline of `clock.now() + timeout` on first registration (never shifted on replay).
+     * When the deadline elapses without a signal, journals [SignalWaitStatus.TIMED_OUT]
+     * and returns `null` (including on all future replays).
+     */
+    // LongParameterList: optional signalName and codec defaults keep `awaitSignalOrNull(name, timeout)` concise.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> awaitSignalOrNull(
+        name: String,
+        timeout: KotlinDuration,
+        signalName: String = name,
+        codec: StepCodec = JsonStepCodec(),
+    ): T? = resolveSignalWait(
+        SignalCall(
+            name,
+            signalName,
+            deadline = computeSignalDeadline(clock, timeout),
+            allowTimeout = true,
+            serializer = serializer<T>(),
+            codec = codec,
+        ),
+    )
+
+    /**
+     * Bounded durable signal wait with an explicit absolute [deadline] (design notes, D17):
+     * returns the decoded signal payload, or `null` once [deadline] elapses and
+     * [SignalWaitStatus.TIMED_OUT] is journaled.
+     */
+    // LongParameterList: optional signalName and codec defaults keep `awaitSignalOrNull(name, deadline)` concise.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> awaitSignalOrNull(
+        name: String,
+        deadline: Instant,
+        signalName: String = name,
+        codec: StepCodec = JsonStepCodec(),
+    ): T? = resolveSignalWait(
+        SignalCall(name, signalName, deadline, allowTimeout = true, serializer<T>(), codec),
+    )
+
+    @PublishedApi
+    internal suspend fun <T> resolveSignalWait(call: SignalCall<T>): T? {
+        if (!declaredSignalWaitNames.add(call.waitName)) {
+            throw DuplicateSignalWaitException(workflowId, call.waitName)
+        }
+        return call.execute(workflowId, journal, clock)
+    }
+}
+
+// LongParameterList: private retry driver for WorkflowContext.step — threads
+// journal, delay functor, and independent opt-in step knobs untouched.
+@Suppress("LongParameterList")
+private suspend fun executeStepWithRetries(
+    journal: Journal,
+    delayFn: suspend (KotlinDuration) -> Unit,
+    ref: StepRef,
+    timeout: KotlinDuration,
+    retry: RetryPolicy,
+    block: suspend () -> String?,
+): String? {
+    val causes = mutableListOf<Throwable>()
+    for (attempt in 1..retry.maxAttempts) {
+        journal.markRunning(ref)
+        val result = runAttempt(timeout, block)
+        if (result.isSuccess) {
+            val payload = result.getOrNull()
+            journal.complete(ref, StepOutcome.Completed(payload))
+            return payload
+        }
+        val failure = result.exceptionOrNull() ?: error("failed step result without exception")
+        val effectiveFailure = classifyFailure(failure, ref, timeout)
+        if (effectiveFailure == null) {
+            // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
+            throw failure
+        }
+        val willRetry = attempt < retry.maxAttempts
+        journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt))
+        causes += effectiveFailure
+        if (willRetry) {
+            delayFn(retry.delayAfter(attempt))
+        }
+    }
+    throw exhaustedException(ref, causes)
 }
