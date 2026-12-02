@@ -53,4 +53,35 @@ public object Suspendo {
         delay: suspend (Duration) -> Unit = { coroutineDelay(it) },
         block: suspend WorkflowContext.() -> T,
     ): T = WorkflowContext(workflowId, journal, clock, delay).block()
+
+    /**
+     * Reconciles code-declared schedule [specs] against [journal] at startup (design notes, D16).
+     *
+     * Code is the source of truth by [ScheduleSpec.id]: missing schedules are created as
+     * [ScheduleStatus.ACTIVE] with their first due time evaluated against [clock]; unchanged
+     * specs keep their persisted state (`nextDueAt`, `status`, `lastFiredAt`,
+     * `activeWorkflowId`); changed specs update in place and recompute `nextDueAt` when
+     * trigger or zone changed. Schedules absent from [specs] are deliberately **not**
+     * deleted so rolling deploys never drop another replica's schedules — use
+     * [ScheduleJournal.deleteSchedule] for explicit removal.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [ScheduleJournal], and with [IllegalArgumentException] if [specs] contains duplicate ids.
+     */
+    public suspend fun applySchedules(
+        journal: Journal,
+        specs: List<ScheduleSpec>,
+        clock: Clock = Clock.system,
+    ): List<ScheduleRecord> {
+        val scheduleJournal = journal as? ScheduleJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement ScheduleJournal",
+            )
+        val seen = HashSet<ScheduleId>(specs.size)
+        for (spec in specs) {
+            require(seen.add(spec.id)) { "duplicate schedule id in applySchedules: ${spec.id}" }
+        }
+        val now = clock.now()
+        return specs.map { spec -> scheduleJournal.upsertSchedule(spec, now) }
+    }
 }

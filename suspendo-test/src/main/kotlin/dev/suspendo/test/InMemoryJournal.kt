@@ -1,9 +1,17 @@
 package dev.suspendo.test
 
+import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.ScheduleClaimDecision
+import dev.suspendo.core.ScheduleEvaluator
+import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.ScheduleRecord
+import dev.suspendo.core.ScheduleSpec
+import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectStatus
@@ -14,6 +22,7 @@ import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
+import dev.suspendo.core.WorkflowId
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
 
@@ -37,13 +46,17 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal {
+public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal, ScheduleJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
     private val timers = ConcurrentHashMap<TimerRef, TimerRecord>()
 
     private val sideEffects = ConcurrentHashMap<StepRef, SideEffectRecord>()
+
+    private val scheduleLock = Any()
+    private val schedules = LinkedHashMap<ScheduleId, ScheduleRecord>()
+    private val scheduledRunStatus = HashMap<WorkflowId, StepStatus>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -125,6 +138,73 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffect
         sideEffects.computeIfPresent(ref) { _, existing ->
             if (existing.status == SideEffectStatus.COMPLETED) existing
             else existing.copy(status = SideEffectStatus.FAILED, payload = null, errorMessage = message)
+        }
+    }
+
+    override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
+        synchronized(scheduleLock) {
+            val reconciled = ScheduleEvaluator.reconcile(schedules[spec.id], spec, now)
+            schedules[spec.id] = reconciled
+            reconciled
+        }
+
+    override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? =
+        synchronized(scheduleLock) { schedules[id] }
+
+    override suspend fun listSchedules(): List<ScheduleRecord> =
+        synchronized(scheduleLock) { schedules.values.sortedBy { it.spec.id.value } }
+
+    override suspend fun pauseSchedule(id: ScheduleId): Boolean = synchronized(scheduleLock) {
+        val existing = schedules[id] ?: return false
+        if (existing.status != ScheduleStatus.ACTIVE) return false
+        schedules[id] = existing.copy(status = ScheduleStatus.PAUSED)
+        true
+    }
+
+    override suspend fun resumeSchedule(id: ScheduleId, now: Instant): Boolean = synchronized(scheduleLock) {
+        val existing = schedules[id] ?: return false
+        if (existing.status != ScheduleStatus.PAUSED) return false
+        schedules[id] = ScheduleEvaluator.resume(existing, now)
+        true
+    }
+
+    override suspend fun deleteSchedule(id: ScheduleId): Boolean =
+        synchronized(scheduleLock) { schedules.remove(id) != null }
+
+    override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? {
+        synchronized(scheduleLock) {
+            while (true) {
+                val due = schedules.values
+                    .filter { it.status == ScheduleStatus.ACTIVE && it.nextDueAt?.let { dueAt -> !dueAt.isAfter(now) } == true }
+                    .minWithOrNull(compareBy<ScheduleRecord>({ it.nextDueAt }, { it.spec.id.value }))
+                    ?: return null
+                val activeRunning = due.activeWorkflowId?.let { scheduledRunStatus[it] == StepStatus.RUNNING } == true
+                when (val decision = ScheduleEvaluator.evaluateClaim(due, now, activeRunning)) {
+                    is ScheduleClaimDecision.Skip -> {
+                        schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
+                    }
+                    is ScheduleClaimDecision.Fire -> {
+                        val alreadyStarted = scheduledRunStatus.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
+                        if (alreadyStarted) {
+                            schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
+                        } else {
+                            schedules[due.spec.id] = due.copy(
+                                status = decision.nextStatus,
+                                nextDueAt = decision.nextDueAt,
+                                lastFiredAt = now,
+                                activeWorkflowId = decision.workflowId,
+                            )
+                            return ClaimedSchedule(due.spec.id, decision.workflowId, decision.scheduledAt)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        synchronized(scheduleLock) {
+            scheduledRunStatus[workflowId] = if (completed) StepStatus.COMPLETED else StepStatus.FAILED
         }
     }
 }

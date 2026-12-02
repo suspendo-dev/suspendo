@@ -20,6 +20,12 @@ keyed by `(workflow_id, step_name)` with `idempotency_key`, `status`
 and a partial index `suspendo_side_effect_unknown` over `INTENT_RECORDED` rows
 for operator discovery.
 
+For scheduled workflows (`Suspendo.applySchedules` / `SchedulePoller`, design
+notes D16), also apply `src/main/resources/db/V3__create_schedules.sql`
+(`SCHEDULES_DDL_RESOURCE`). It adds `suspendo_schedules` with a partial index
+`suspendo_schedules_due` over `ACTIVE` rows; `claimDueSchedule` claims one due
+row atomically via `FOR UPDATE SKIP LOCKED` gated by Postgres `now()`.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`
