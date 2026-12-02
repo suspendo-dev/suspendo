@@ -211,38 +211,42 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-01 — M2 closed, 0.1.0 released, M3 in progress)
+## Current state (2026-12-02 — M3 closed, 0.2.0 released, M4 opened)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
   lease recovery (D5 — SKIP LOCKED, DB-clock only), ktor plugin (D6,
-  drain-aware), testkit (virtual clock, crash injection), example app —
-  PRs #11–#17 and #21.
+  drain-aware), testkit (virtual clock, crash injection), example app.
 - **M2 — operability: DONE** (released in 0.1.0). Unified `SuspendoException`
   hierarchy (#22; `WorkflowYieldedException` deliberately OUTSIDE it —
-  internal control flow, see KDoc), micrometer skeleton (#24), SQLite backend
-  (#29 — serialized writers, honest concurrency model), Spring SmartLifecycle
-  host (#31) + Boot autoconfiguration starter (#33), admin read (#30) and
-  write ops (#32), run listing (#27), native Postgres TimerJournal (#37),
-  JMH benchmarks (#39), docs site + getting-started, **0.1.0 published to
-  Maven Central** (io.github.suspendo-dev via vanniktech 0.37.0; signing
-  attached only when ORG_GRADLE_PROJECT_signingInMemoryKey is present).
-- **M3 — robustness & reach: in progress.** Landed: per-step execution
-  timeout (#61, D11), workflow run-header fix for the deleted-step re-claim
-  loop (#62, minimal D10 pulled forward), design docs D9 cancellation /
-  D10 versioning / D12 side effects (docs PRs #27/#25/#30), JaCoCo floor
-  0.80 (#59), README polish (#57), spring health indicators (#63),
-  sqlite-quickstart example (examples#7), examples repo CI (examples#6).
-  Open: #47 timer contract extraction + payload contract decision,
-  #51 spring-postgres example, #54 announcement draft, #55 dokka,
-  #44 roadmap refresh.
+  internal control flow, see KDoc), SQLite backend (#29), Spring host (#31) +
+  Boot starter (#33), admin read (#30) / write (#32), run listing (#27),
+  native Postgres TimerJournal (#37), JMH benchmarks (#39), docs site.
+- **M3 — robustness & reach: DONE** (released in **0.2.0**, 2026-12-01).
+  Per-step timeout (#61, D11), run-header re-claim fix (#62), spring health
+  (#63), suspendo-micrometer stabilized as the 7th artifact with Ktor/Spring
+  opt-in (#72, docs #37), shared timer contract + D13 semantic-JSON payload
+  contract (#71), Dokka API reference live at /suspendo-docs/api/ (#64 +
+  docs #32), announcement draft in-repo (#54, excluded from the site build),
+  getting-started/examples on released coordinates (#65), spring-postgres
+  example (#51), design docs D9/D10/D12 + investigations D14 (strict-mode
+  no-go on compiler plugins; detekt rule deferred candidate) / D15 (KMP
+  no-go for now). Release train issues (#69) and the milestone are closed;
+  release-mechanics post-mortem lives in the "Release mechanics" bullet
+  above.
+- **M4 — expressiveness & control: opened.** Scheduled workflows design
+  (D16, #75), signals design (D17, #76), exactly-once side effects
+  implementation per D12 (#77), suspendo-detekt Tier-1 rule (#78),
+  comparison docs page (#79). Announce decision (#54 draft → publish) is
+  the owner's call.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
-  Password/Id secrets), branch protection: PR + green `build` check +
+  Password/Id secrets — the key id secret is the 8-hex form C1D39519),
+  branch protection: PR + green `build` check +
   CODEOWNERS owner review for EXTERNAL PRs (never bypassed); internal PRs
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: milestone **M3 — robustness & reach**.
+- Entry point for a new session: milestone **M4 — expressiveness & control**.
 - If this section is stale — it is your first task to fix it.
