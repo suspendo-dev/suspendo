@@ -21,11 +21,13 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
-public class InMemoryJournal : Journal, StepStatusCounts, RunListing {
+public class InMemoryJournal : Journal, StepStatusCounts, RunListing, SideEffectJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
     private val timers = ConcurrentHashMap<TimerRef, TimerRecord>()
+
+    private val sideEffects = ConcurrentHashMap<StepRef, SideEffectRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -83,5 +85,27 @@ public class InMemoryJournal : Journal, StepStatusCounts, RunListing {
 
     override suspend fun markTimerFired(ref: TimerRef) {
         timers.compute(ref) { _, existing -> existing?.copy(status = TimerStatus.FIRED) }
+    }
+
+    override suspend fun lookupSideEffect(ref: StepRef): SideEffectRecord? = sideEffects[ref]
+
+    override suspend fun recordIntent(ref: StepRef, idempotencyKey: String): IntentRegistration {
+        val candidate = SideEffectRecord(ref, idempotencyKey, SideEffectStatus.INTENT_RECORDED)
+        val existing = sideEffects.putIfAbsent(ref, candidate)
+        return if (existing == null) IntentRegistration(candidate, created = true) else IntentRegistration(existing, created = false)
+    }
+
+    override suspend fun completeSideEffect(ref: StepRef, payload: String?) {
+        sideEffects.computeIfPresent(ref) { _, existing ->
+            if (existing.status == SideEffectStatus.COMPLETED) existing
+            else existing.copy(status = SideEffectStatus.COMPLETED, payload = payload, errorMessage = null)
+        }
+    }
+
+    override suspend fun failSideEffect(ref: StepRef, message: String?) {
+        sideEffects.computeIfPresent(ref) { _, existing ->
+            if (existing.status == SideEffectStatus.COMPLETED) existing
+            else existing.copy(status = SideEffectStatus.FAILED, payload = null, errorMessage = message)
+        }
     }
 }

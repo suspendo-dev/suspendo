@@ -11,6 +11,15 @@ before use — the module ships it as a classpath resource and never
 auto-migrates. The table is `suspendo_step_journal`, keyed by
 `(workflow_id, step_name)` (primary key, i.e. the issue's UNIQUE constraint).
 
+For write-ahead side effects (`WorkflowContext.sideEffect`, design notes D12),
+also apply `src/main/resources/db/V2__create_side_effect_journal.sql`
+(`SIDE_EFFECT_JOURNAL_DDL_RESOURCE`). It adds `suspendo_side_effect_journal`,
+keyed by `(workflow_id, step_name)` with `idempotency_key`, `status`
+(`INTENT_RECORDED` / `COMPLETED` / `FAILED`), `payload` (`jsonb`),
+`error_message`, `created_at` / `updated_at` (written by Postgres `now()`),
+and a partial index `suspendo_side_effect_unknown` over `INTENT_RECORDED` rows
+for operator discovery.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`

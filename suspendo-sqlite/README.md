@@ -14,9 +14,11 @@ construction is idempotent. This is a deliberate divergence from
 `PostgresJournal`, which ships its DDL and never auto-migrates: an embedded
 database is provisioned by design — zero setup is the point of this backend.
 
-Two tables, keyed by `(workflow_id, step_name)` and
-`(workflow_id, timer_name)` — the UNIQUE constraints the journal protocol
-needs. Storage notes (SQLite has no native types for these):
+Three tables: `suspendo_step_journal` keyed by `(workflow_id, step_name)`,
+`suspendo_timer_journal` keyed by `(workflow_id, timer_name)`, and
+`suspendo_side_effect_journal` keyed by `(workflow_id, step_name)` for
+write-ahead side-effect intents (`SideEffectJournal`, design notes D12).
+Storage notes (SQLite has no native types for these):
 
 - timestamps are INTEGER epoch milliseconds;
 - booleans are INTEGER 0/1/NULL;

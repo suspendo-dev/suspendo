@@ -2,13 +2,17 @@ package dev.suspendo.test
 
 import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
+import dev.suspendo.core.RetryPolicy
+import dev.suspendo.core.SideEffectRecoveryPolicy
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.Suspendo
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Internal crash signal: [TestWorkflowEngine.simulateCrash] throws it through
@@ -168,4 +172,36 @@ public class WorkflowRun internal constructor(
             throw cause
         }
     }
+
+    /**
+     * Runs or replays one write-ahead side effect (design notes D12) through the real
+     * [Suspendo.workflow] engine so [simulateCrash] inside [block] leaves the persisted
+     * intent in [TestWorkflowEngine.journal] and triggers replay on a fresh incarnation.
+     */
+    // LongParameterList: mirrors WorkflowContext.sideEffect so test workflows share the exact API shape.
+    @Suppress("LongParameterList")
+    public suspend fun sideEffect(
+        name: String,
+        idempotencyKey: String = "${workflowId.value}:$name",
+        onUnknownOutcome: SideEffectRecoveryPolicy = SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION,
+        timeout: KotlinDuration = KotlinDuration.INFINITE,
+        retry: RetryPolicy = RetryPolicy.none,
+        block: suspend (persistedKey: String) -> String?,
+    ): String? = try {
+        Suspendo.workflow(workflowId, engine.journal, engine.clock) {
+            sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry) { persistedKey ->
+                try {
+                    block(persistedKey)
+                } catch (crash: SimulatedCrashException) {
+                    // D9: exit the engine without wrapping or retrying so replay sees INTENT_RECORDED.
+                    throw CrashAbortException(crash)
+                }
+            }
+        }
+    } catch (aborted: CrashAbortException) {
+        throw aborted.crash
+    }
 }
+
+private class CrashAbortException(val crash: SimulatedCrashException) :
+    CancellationException("simulated crash aborting in-flight side effect")

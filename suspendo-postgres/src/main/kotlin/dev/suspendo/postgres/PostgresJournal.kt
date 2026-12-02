@@ -2,9 +2,12 @@ package dev.suspendo.postgres
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.SideEffectJournal
+import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
@@ -24,8 +27,11 @@ import java.time.ZoneOffset
 import javax.sql.DataSource
 import kotlin.time.Duration
 
-/** Classpath location of the DDL creating the journal tables; apply it before use. */
+/** Classpath location of the V1 DDL creating the step, timer, and workflow tables; apply before use. */
 public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_step_journal.sql"
+
+/** Classpath location of the V2 DDL creating the side-effect intent table (D12); apply after V1. */
+public const val SIDE_EFFECT_JOURNAL_DDL_RESOURCE: String = "db/V2__create_side_effect_journal.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -275,7 +281,9 @@ private val RUN_LISTING = """
  * callback rather than adopted by a `PostgresWorker` keep their header RUNNING
  * even when their replay finishes — only adopted replays finalize the header.
  *
- * Apply [JOURNAL_DDL_RESOURCE] before use — the module never auto-migrates.
+ * Apply [JOURNAL_DDL_RESOURCE] (and [SIDE_EFFECT_JOURNAL_DDL_RESOURCE] when
+ * using `WorkflowContext.sideEffect`, D12) before use — the module never
+ * auto-migrates.
  */
 // TooManyFunctions: the class implements two interfaces — the full journal
 // protocol (Journal, step + timer halves) plus the optional read capabilities
@@ -286,7 +294,7 @@ public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps {
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal {
 
     init {
         require(leaseDuration.inWholeMilliseconds > 0) { "leaseDuration must be at least 1ms, got $leaseDuration" }
@@ -602,6 +610,25 @@ public class PostgresJournal(
      */
     override suspend fun kill(workflowId: WorkflowId): AdminWriteResult =
         runAdminWrite(workflowId, KILL_RUN, StepStatus.FAILED.name)
+
+    /** Returns the recorded side-effect row for [ref], or `null` if no intent was written (D12). */
+    override suspend fun lookupSideEffect(ref: StepRef): SideEffectRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> readSideEffect(connection, ref) }
+    }
+
+    /** Atomically inserts an `INTENT_RECORDED` row if absent and returns the canonical record (D12). */
+    override suspend fun recordIntent(ref: StepRef, idempotencyKey: String): IntentRegistration =
+        transaction(dataSource) { connection -> registerSideEffectIntent(connection, ref, idempotencyKey) }
+
+    /** Guarded transition to `COMPLETED`; an existing `COMPLETED` row is terminal and untouched (D12). */
+    override suspend fun completeSideEffect(ref: StepRef, payload: String?) {
+        transaction(dataSource) { connection -> updateSideEffectCompleted(connection, ref, payload) }
+    }
+
+    /** Records a known `FAILED` outcome; leaves an existing `COMPLETED` row untouched (D12). */
+    override suspend fun failSideEffect(ref: StepRef, message: String?) {
+        transaction(dataSource) { connection -> updateSideEffectFailed(connection, ref, message) }
+    }
 
     private suspend fun runAdminWrite(
         workflowId: WorkflowId,
