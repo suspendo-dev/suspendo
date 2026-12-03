@@ -128,3 +128,28 @@ CREATE INDEX IF NOT EXISTS suspendo_signal_waits_waiting
 CREATE INDEX IF NOT EXISTS suspendo_signal_waits_deadline
     ON suspendo_signal_waits (deadline ASC)
     WHERE status = 'WAITING' AND deadline IS NOT NULL;
+
+CREATE TABLE IF NOT EXISTS suspendo_queue_items (
+    item_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+    queue_name        TEXT    NOT NULL,
+    deduplication_key TEXT    NULL,
+    workflow_id       TEXT    NOT NULL UNIQUE,
+    payload           TEXT    NULL,
+    status            TEXT    NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+    leased_by         TEXT    NULL,
+    lease_until       INTEGER NULL,
+    enqueued_at       INTEGER NOT NULL,
+    updated_at        INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS suspendo_queue_items_dedup
+    ON suspendo_queue_items (queue_name, deduplication_key)
+    WHERE deduplication_key IS NOT NULL;
+
+CREATE INDEX IF NOT EXISTS suspendo_queue_items_pending
+    ON suspendo_queue_items (queue_name, item_id ASC)
+    WHERE status = 'PENDING';
+
+CREATE INDEX IF NOT EXISTS suspendo_queue_items_running
+    ON suspendo_queue_items (queue_name)
+    WHERE status = 'RUNNING';

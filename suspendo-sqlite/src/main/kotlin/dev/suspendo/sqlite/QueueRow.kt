@@ -1,0 +1,260 @@
+package dev.suspendo.sqlite
+
+import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.WorkflowId
+import dev.suspendo.core.queueWorkflowId
+import java.sql.Connection
+import java.sql.ResultSet
+import java.time.Duration
+import java.time.Instant
+
+internal const val QUEUE_ITEMS_TABLE_NAME: String = "suspendo_queue_items"
+
+private val SELECT_QUEUE_ITEM_BY_DEDUP = """
+    SELECT item_id, workflow_id
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND deduplication_key = ?
+""".trimIndent()
+
+private val INSERT_QUEUE_ITEM = """
+    INSERT INTO $QUEUE_ITEMS_TABLE_NAME
+        (queue_name, deduplication_key, workflow_id, payload, status, enqueued_at, updated_at)
+    VALUES (?, ?, '', ?, '${QueueItemStatus.PENDING.name}', ?, ?)
+""".trimIndent()
+
+private val UPDATE_QUEUE_WORKFLOW_ID = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME SET workflow_id = ? WHERE item_id = ?
+""".trimIndent()
+
+private val COUNT_ACTIVE_RUNNING = """
+    SELECT COUNT(*)
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = '${QueueItemStatus.RUNNING.name}' AND lease_until > ?
+""".trimIndent()
+
+private val SELECT_EXPIRED_RUNNING = """
+    SELECT item_id
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ?
+      AND status = '${QueueItemStatus.RUNNING.name}'
+      AND (lease_until IS NULL OR lease_until <= ?)
+    ORDER BY item_id ASC
+    LIMIT 1
+""".trimIndent()
+
+private val SELECT_NEXT_PENDING = """
+    SELECT item_id
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
+    ORDER BY item_id ASC
+    LIMIT 1
+""".trimIndent()
+
+private val LEASE_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.RUNNING.name}', leased_by = ?, lease_until = ?, updated_at = ?
+    WHERE item_id = ?
+""".trimIndent()
+
+private val SELECT_QUEUE_ITEM_BY_ID = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE item_id = ?
+""".trimIndent()
+
+private val FINISH_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = ?, leased_by = NULL, lease_until = NULL, updated_at = ?
+    WHERE item_id = ?
+""".trimIndent()
+
+private val LIST_QUEUE_ITEMS = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ?
+    ORDER BY item_id ASC
+""".trimIndent()
+
+private val LIST_QUEUE_ITEMS_BY_STATUS = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = ?
+    ORDER BY item_id ASC
+""".trimIndent()
+
+private val COUNT_PENDING_DEPTH = """
+    SELECT COUNT(*)
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
+""".trimIndent()
+
+/** Transactional SQLite operations backing [SqliteJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
+internal object SqliteQueueStore {
+
+    // LongParameterList: internal store helper matching QueueJournal.enqueue + clock nowMs.
+    @Suppress("LongParameterList")
+    fun enqueue(
+        connection: Connection,
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+        nowMs: Long,
+    ): EnqueueResult {
+        if (deduplicationKey != null) {
+            findByDedup(connection, queueName, deduplicationKey)?.let { return it }
+        }
+        connection.prepareStatement(INSERT_QUEUE_ITEM).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setString(2, deduplicationKey)
+            stmt.setString(3, payload)
+            stmt.setLong(4, nowMs)
+            stmt.setLong(5, nowMs)
+            stmt.executeUpdate()
+        }
+        val rawId = connection.createStatement().use { stmt ->
+            stmt.executeQuery("SELECT last_insert_rowid()").use { rs ->
+                check(rs.next()) { "last_insert_rowid() returned no row" }
+                rs.getLong(1)
+            }
+        }
+        val itemId = QueueItemId(rawId)
+        val workflowId = queueWorkflowId(queueName, itemId)
+        connection.prepareStatement(UPDATE_QUEUE_WORKFLOW_ID).use { stmt ->
+            stmt.setString(1, workflowId.value)
+            stmt.setLong(2, itemId.value)
+            stmt.executeUpdate()
+        }
+        return EnqueueResult.Accepted(itemId = itemId, workflowId = workflowId)
+    }
+
+    // LongParameterList: claim needs queueName, maxConcurrency, workerId, leaseDuration, and clock nowMs.
+    @Suppress("LongParameterList")
+    fun claimNextItem(
+        connection: Connection,
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: Duration,
+        nowMs: Long,
+    ): QueueItemRecord? {
+        if (countActiveRunning(connection, queueName, nowMs) >= maxConcurrency) return null
+
+        val candidateId = findExpiredRunning(connection, queueName, nowMs)
+            ?: findNextPending(connection, queueName)
+            ?: return null
+
+        return connection.leaseCandidate(candidateId, workerId, nowMs, nowMs + leaseDuration.toMillis())
+    }
+
+    fun Connection.finishItem(itemId: QueueItemId, status: QueueItemStatus, nowMs: Long) {
+        prepareStatement(FINISH_QUEUE_ITEM).use { stmt ->
+            stmt.setString(1, status.name)
+            stmt.setLong(2, nowMs)
+            stmt.setLong(3, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    private fun countActiveRunning(connection: Connection, queueName: String, nowMs: Long): Int =
+        connection.prepareStatement(COUNT_ACTIVE_RUNNING).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setLong(2, nowMs)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+        }
+
+    // LongParameterList: internal SQLite lease update helper.
+    @Suppress("LongParameterList")
+    private fun Connection.leaseCandidate(
+        candidateId: Long,
+        workerId: String,
+        nowMs: Long,
+        leaseUntilMs: Long,
+    ): QueueItemRecord? {
+        prepareStatement(LEASE_QUEUE_ITEM).use { stmt ->
+            stmt.setString(1, workerId)
+            stmt.setLong(2, leaseUntilMs)
+            stmt.setLong(3, nowMs)
+            stmt.setLong(4, candidateId)
+            stmt.executeUpdate()
+        }
+        return prepareStatement(SELECT_QUEUE_ITEM_BY_ID).use { stmt ->
+            stmt.setLong(1, candidateId)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toQueueItemRecord() else null }
+        }
+    }
+
+    fun listQueueItems(
+        connection: Connection,
+        queueName: String,
+        status: QueueItemStatus?,
+    ): List<QueueItemRecord> {
+        val sql = if (status == null) LIST_QUEUE_ITEMS else LIST_QUEUE_ITEMS_BY_STATUS
+        return connection.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, queueName)
+            if (status != null) stmt.setString(2, status.name)
+            stmt.executeQuery().use { rs ->
+                buildList {
+                    while (rs.next()) add(rs.toQueueItemRecord())
+                }
+            }
+        }
+    }
+
+    fun queueDepth(connection: Connection, queueName: String): Long =
+        connection.prepareStatement(COUNT_PENDING_DEPTH).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
+
+    private fun findByDedup(
+        connection: Connection,
+        queueName: String,
+        deduplicationKey: String,
+    ): EnqueueResult.Duplicate? =
+        connection.prepareStatement(SELECT_QUEUE_ITEM_BY_DEDUP).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setString(2, deduplicationKey)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) {
+                    EnqueueResult.Duplicate(
+                        itemId = QueueItemId(rs.getLong("item_id")),
+                        workflowId = WorkflowId(rs.getString("workflow_id")),
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+
+    private fun findExpiredRunning(connection: Connection, queueName: String, nowMs: Long): Long? =
+        connection.prepareStatement(SELECT_EXPIRED_RUNNING).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setLong(2, nowMs)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong("item_id") else null }
+        }
+
+    private fun findNextPending(connection: Connection, queueName: String): Long? =
+        connection.prepareStatement(SELECT_NEXT_PENDING).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong("item_id") else null }
+        }
+}
+
+private fun ResultSet.toQueueItemRecord(): QueueItemRecord {
+    val leaseUntilRaw = getLong("lease_until")
+    val leaseUntil = if (wasNull()) null else Instant.ofEpochMilli(leaseUntilRaw)
+    return QueueItemRecord(
+        itemId = QueueItemId(getLong("item_id")),
+        queueName = getString("queue_name"),
+        deduplicationKey = getString("deduplication_key"),
+        workflowId = WorkflowId(getString("workflow_id")),
+        payload = getString("payload"),
+        status = QueueItemStatus.valueOf(getString("status")),
+        leasedBy = getString("leased_by"),
+        leaseUntil = leaseUntil,
+        enqueuedAt = Instant.ofEpochMilli(getLong("enqueued_at")),
+    )
+}

@@ -194,4 +194,59 @@ public object Suspendo {
         val encoded = codec.encode(payload, serializer)
         return signalJournal.sendSignal(workflowId, signalName, encoded, idempotencyKey)
     }
+
+    /**
+     * Enqueues a durable work item onto [queueName] carrying [payload] serialized via [codec]
+     * (design notes, D7 + D18).
+     *
+     * Persists the item as [QueueItemStatus.PENDING] regardless of current queue depth
+     * (backpressure is enforced at dispatch by [QueuePoller]). Supplying [deduplicationKey]
+     * deduplicates retries for the same `(queueName, deduplicationKey)` and returns
+     * [EnqueueResult.Duplicate] carrying the existing item's identifiers.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [QueueJournal].
+     */
+    // LongParameterList: deduplicationKey and codec are optional D18/D7 producer knobs with sensible defaults.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> enqueue(
+        journal: Journal,
+        queueName: String,
+        payload: T?,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+    ): EnqueueResult = enqueue(
+        journal = journal,
+        queueName = queueName,
+        payload = payload,
+        serializer = serializer(),
+        deduplicationKey = deduplicationKey,
+        codec = codec,
+    )
+
+    /**
+     * Explicit-serializer overload of [enqueue] (design notes, D7 + D18) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus optional deduplicationKey and codec knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <T> enqueue(
+        journal: Journal,
+        queueName: String,
+        payload: T?,
+        serializer: KSerializer<T>,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+    ): EnqueueResult {
+        require(queueName.isNotBlank()) { "queueName must not be blank" }
+        require(deduplicationKey == null || deduplicationKey.isNotBlank()) {
+            "deduplicationKey must not be blank when provided"
+        }
+        val queueJournal = journal as? QueueJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement QueueJournal",
+            )
+        val encoded = codec.encode(payload, serializer)
+        return queueJournal.enqueue(queueName, encoded, deduplicationKey)
+    }
 }
