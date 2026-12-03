@@ -211,7 +211,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-03 — M4 closed, 0.3.0 released, next milestone not sliced)
+## Current state (2026-12-03 — M5 closed, 0.3.0 current release, queues implementation unsliced)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -253,8 +253,11 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: slice the next milestone (candidates:
-  durable queues per the comparison-page gap list, D12 side-effect
-  resolution ops follow-ups, schedule admin trigger-on-demand, announcement
-  refresh + publish — owner's call).
+- Entry point for a new session: the **M5 — durable queues & resolution ops**
+  milestone is CLOSED (all of #91–#94 done, released only up to 0.3.0 — the
+  D18 queues implementation is UNSLICED and is the natural next milestone
+  headline, alongside a 0.4.0 release-train decision). Other candidates:
+  D12 resolution-ops admin polish, schedule docs sync already done (see
+  docs/scheduled-workflows.md), announcement publish (owner's call — the
+  0.3.0-refreshed draft is in docs/announcement.md, excluded from the site).
 - If this section is stale — it is your first task to fix it.
