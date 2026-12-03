@@ -130,7 +130,7 @@ and the Micrometer artifact. Next milestone: **M3 — robustness & reach**
 
 ## License
 
-[Apache-2.0](LICENSE).
+[MIT](LICENSE). (Versions 0.1.0–0.3.0 were published under Apache-2.0.)
 
 ## Changelog
 
