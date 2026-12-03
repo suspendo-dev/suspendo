@@ -1,6 +1,7 @@
 package dev.suspendo.spring
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueuePoller
 import dev.suspendo.core.SchedulePoller
 import dev.suspendo.core.SignalPoller
 import org.springframework.beans.factory.ObjectProvider
@@ -30,14 +31,16 @@ import org.springframework.context.annotation.Configuration
 @Configuration(proxyBeanMethods = false)
 public class SuspendoSpringConfig {
 
-    /** Collects optional [SchedulePoller] and [SignalPoller] beans for [suspendoLifecycle]. */
+    /** Collects optional [SchedulePoller], [SignalPoller], and [QueuePoller] beans for [suspendoLifecycle]. */
     @Bean
     public fun suspendoPollers(
         schedulePoller: ObjectProvider<SchedulePoller>,
         signalPoller: ObjectProvider<SignalPoller>,
+        queuePoller: ObjectProvider<QueuePoller>,
     ): SuspendoPollers = SuspendoPollers(
         schedulePoller = schedulePoller.ifAvailable,
         signalPoller = signalPoller.ifAvailable,
+        queuePoller = queuePoller.ifAvailable,
     )
 
     /**

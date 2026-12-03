@@ -2,6 +2,12 @@ package dev.suspendo.spring
 
 import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
+import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.QueuePoller
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SchedulePoller
@@ -204,8 +210,8 @@ class SuspendoLifecycleSpec : FunSpec({
         }.message shouldBe "Suspendo `drain-timeout-millis` must be positive, got 0"
     }
 
-    test("hosted schedule and signal pollers start with lifecycle and cancel on stop") {
-        val journal = object : FakeJournal(), ScheduleJournal, SignalJournal {
+    test("hosted schedule, signal, and queue pollers start with lifecycle and cancel on stop") {
+        val journal = object : FakeJournal(), ScheduleJournal, SignalJournal, QueueJournal {
             override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord = error("unused")
             override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? = null
             override suspend fun listSchedules(): List<ScheduleRecord> = emptyList()
@@ -238,6 +244,19 @@ class SuspendoLifecycleSpec : FunSpec({
             ): SignalWaitRecord = error("unused")
             override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> = emptyList()
             override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> = emptyList()
+            override suspend fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult =
+                error("unused")
+            @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+            override suspend fun claimNextItem(
+                queueName: String,
+                maxConcurrency: Int,
+                workerId: String,
+                leaseDuration: Duration,
+            ): QueueItemRecord? = null
+            override suspend fun completeItem(itemId: QueueItemId) = Unit
+            override suspend fun failItem(itemId: QueueItemId) = Unit
+            override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
+            override suspend fun queueDepth(queueName: String): Long = 0L
         }
         val lifecycle = SuspendoLifecycle(
             journal = journal,
@@ -245,15 +264,18 @@ class SuspendoLifecycleSpec : FunSpec({
             pollers = SuspendoPollers(
                 schedulePoller = SchedulePoller(journal, scanInterval = Duration.ofHours(1), handlers = emptyMap()),
                 signalPoller = SignalPoller(journal, scanInterval = Duration.ofHours(1)) { },
+                queuePoller = QueuePoller(journal, queues = emptyList(), scanInterval = Duration.ofHours(1)),
             ),
         )
 
         lifecycle.start()
         lifecycle.schedulePollerJob?.isActive shouldBe true
         lifecycle.signalPollerJob?.isActive shouldBe true
+        lifecycle.queuePollerJob?.isActive shouldBe true
 
         lifecycle.stop()
         lifecycle.schedulePollerJob?.isCancelled shouldBe true
         lifecycle.signalPollerJob?.isCancelled shouldBe true
+        lifecycle.queuePollerJob?.isCancelled shouldBe true
     }
 })

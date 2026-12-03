@@ -64,10 +64,14 @@ public class SuspendoLifecycle(
     internal var signalPollerJob: Job? = null
         private set
 
+    /** Job of the hosted `QueuePoller` scan loop, when configured; internal for tests. */
+    internal var queuePollerJob: Job? = null
+        private set
+
     override fun start() {
         if (!running.compareAndSet(false, true)) return
         host.start()
-        if (pollers.schedulePoller != null || pollers.signalPoller != null) {
+        if (pollers.schedulePoller != null || pollers.signalPoller != null || pollers.queuePoller != null) {
             val scope = CoroutineScope(
                 SupervisorJob() +
                     CoroutineName("suspendo-pollers") +
@@ -80,6 +84,7 @@ public class SuspendoLifecycle(
             pollerScope = scope
             schedulePollerJob = pollers.schedulePoller?.start(scope)
             signalPollerJob = pollers.signalPoller?.start(scope)
+            queuePollerJob = pollers.queuePoller?.start(scope)
         }
     }
 
@@ -92,6 +97,7 @@ public class SuspendoLifecycle(
         }
         schedulePollerJob?.cancel()
         signalPollerJob?.cancel()
+        queuePollerJob?.cancel()
         val result = runBlocking { host.drain(settings.drainTimeout) }
         if (result == DrainResult.TimedOut) {
             log.warn(

@@ -1,11 +1,13 @@
 package dev.suspendo.spring.boot
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueuePoller
 import dev.suspendo.core.SchedulePoller
 import dev.suspendo.core.SignalPoller
 import dev.suspendo.spring.SuspendoHealth
 import dev.suspendo.spring.SuspendoLifecycle
 import dev.suspendo.spring.SuspendoPollers
+import dev.suspendo.spring.SuspendoQueueSpecs
 import dev.suspendo.spring.SuspendoScheduleHandlers
 import dev.suspendo.spring.SuspendoSettings
 import dev.suspendo.spring.SuspendoSignalResumer
@@ -50,6 +52,7 @@ import java.time.Duration
 @AutoConfiguration
 @ConditionalOnBean(Journal::class)
 @EnableConfigurationProperties(SuspendoProperties::class)
+@Suppress("TooManyFunctions") // cohesive Spring Boot @Bean declarations for lifecycle, pollers, and health
 public class SuspendoAutoConfiguration {
 
     /**
@@ -105,15 +108,35 @@ public class SuspendoAutoConfiguration {
         },
     )
 
-    /** Collects optional [SchedulePoller] and [SignalPoller] beans for [suspendoLifecycle]. */
+    /**
+     * Autoconfigures [QueuePoller] when the application registers a
+     * [SuspendoQueueSpecs] bean (D18). Fails fast if [journal] lacks `QueueJournal`.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(SuspendoQueueSpecs::class)
+    public fun suspendoQueuePoller(
+        journal: Journal,
+        queues: SuspendoQueueSpecs,
+        properties: SuspendoProperties,
+    ): QueuePoller = QueuePoller(
+        journal = journal,
+        queues = queues.specs,
+        leaseDuration = Duration.ofMillis(properties.queues.leaseDurationMillis),
+        scanInterval = Duration.ofMillis(properties.queues.scanIntervalMillis),
+    )
+
+    /** Collects optional [SchedulePoller], [SignalPoller], and [QueuePoller] beans for [suspendoLifecycle]. */
     @Bean
     @ConditionalOnMissingBean
     public fun suspendoPollers(
         schedulePoller: ObjectProvider<SchedulePoller>,
         signalPoller: ObjectProvider<SignalPoller>,
+        queuePoller: ObjectProvider<QueuePoller>,
     ): SuspendoPollers = SuspendoPollers(
         schedulePoller = schedulePoller.ifAvailable,
         signalPoller = signalPoller.ifAvailable,
+        queuePoller = queuePoller.ifAvailable,
     )
 
     /**
