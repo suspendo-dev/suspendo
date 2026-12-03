@@ -1,17 +1,24 @@
 package dev.suspendo.postgres
 
+import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.MissedRunPolicy
 import dev.suspendo.core.OverlapPolicy
 import dev.suspendo.core.ScheduleClaimDecision
 import dev.suspendo.core.ScheduleEvaluator
 import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.ScheduleOpsEvaluator
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.ScheduleTrigger
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
+import dev.suspendo.core.scheduleWorkflowId
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -21,6 +28,7 @@ import java.time.Instant
 import java.time.OffsetDateTime
 import java.time.ZoneId
 import java.time.ZoneOffset
+import javax.sql.DataSource
 
 /** Name of the schedules table created by [SCHEDULES_DDL_RESOURCE] (design notes, D16). */
 internal const val SCHEDULE_TABLE_NAME: String = "suspendo_schedules"
@@ -97,6 +105,64 @@ internal sealed interface ScheduleClaimStep {
     data class Claimed(val claimed: ClaimedSchedule) : ScheduleClaimStep
 }
 
+/** [ScheduleJournal] delegate for [PostgresJournal] (D16). */
+@Suppress("TooManyFunctions") // implements the 10-method ScheduleJournal protocol
+internal class PostgresScheduleJournal(private val dataSource: DataSource) : ScheduleJournal {
+
+    override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
+        transaction(dataSource) { connection -> PostgresScheduleStore.upsert(connection, spec, now) }
+
+    override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresScheduleStore.lookup(connection, id) }
+    }
+
+    override suspend fun listSchedules(): List<ScheduleRecord> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresScheduleStore.list(connection) }
+    }
+
+    override suspend fun pauseSchedule(id: ScheduleId): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.pause(connection, id) }
+
+    override suspend fun resumeSchedule(id: ScheduleId, now: Instant): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.resume(connection, id, now) }
+
+    override suspend fun deleteSchedule(id: ScheduleId): Boolean =
+        transaction(dataSource) { connection -> PostgresScheduleStore.delete(connection, id) }
+
+    override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? {
+        while (true) {
+            val step = transaction(dataSource) { connection ->
+                PostgresScheduleStore.claimOneStep(connection, now)
+            }
+            when (step) {
+                is ScheduleClaimStep.None -> return null
+                is ScheduleClaimStep.Skipped -> continue
+                is ScheduleClaimStep.Claimed -> return step.claimed
+            }
+        }
+    }
+
+    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
+        val status = if (completed) StepStatus.COMPLETED.name else StepStatus.FAILED.name
+        transaction(dataSource) { connection -> connection.upsertWorkflowHeaderRow(workflowId, status) }
+    }
+
+    @Suppress("LongParameterList") // overrides ScheduleJournal.backfillSchedule
+    override suspend fun backfillSchedule(
+        id: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> = transaction(dataSource) { connection ->
+        with(PostgresScheduleOps) { connection.backfill(id, from..to, bounds) }
+    }
+
+    override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
+        transaction(dataSource) { connection ->
+            with(PostgresScheduleOps) { connection.trigger(id, now) }
+        }
+}
+
 internal object PostgresScheduleStore {
 
     fun lookup(connection: Connection, id: ScheduleId, forUpdate: Boolean = false): ScheduleRecord? =
@@ -161,6 +227,45 @@ internal object PostgresScheduleStore {
                 ScheduleClaimStep.Skipped
             }
             is ScheduleClaimDecision.Fire -> connection.applyFireDecision(record.spec.id, decision, now)
+        }
+    }
+}
+
+internal object PostgresScheduleOps {
+
+    fun Connection.backfill(
+        id: ScheduleId,
+        window: ClosedRange<Instant>,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> {
+        val record = requireNotNull(PostgresScheduleStore.lookup(this, id)) { "unknown schedule '$id'" }
+        val ticks = ScheduleOpsEvaluator.ticksInWindow(record.spec, window.start, window.endInclusive, bounds)
+        return buildList {
+            prepareStatement(INSERT_WORKFLOW_IF_ABSENT).use { stmt ->
+                for (tick in ticks) {
+                    val workflowId = scheduleWorkflowId(id, tick)
+                    stmt.setString(1, workflowId.value)
+                    if (stmt.executeUpdate() == 1) add(ClaimedSchedule(id, workflowId, tick))
+                }
+            }
+        }
+    }
+
+    fun Connection.trigger(id: ScheduleId, now: Instant): TriggerScheduleResult {
+        val record = PostgresScheduleStore.lookup(this, id, forUpdate = true)
+        return when {
+            record == null -> TriggerScheduleResult.NotFound
+            record.status != ScheduleStatus.ACTIVE -> TriggerScheduleResult.NotActive(record.status)
+            isActiveWorkflowRunning(this, record) ->
+                TriggerScheduleResult.OverlapSkipped(checkNotNull(record.activeWorkflowId))
+            else -> {
+                val decision = ScheduleOpsEvaluator.evaluateTrigger(record, now)
+                when (val step = applyFireDecision(id, decision, now)) {
+                    is ScheduleClaimStep.Claimed -> TriggerScheduleResult.Triggered(step.claimed)
+                    is ScheduleClaimStep.Skipped, ScheduleClaimStep.None ->
+                        TriggerScheduleResult.AlreadyTriggered(decision.workflowId)
+                }
+            }
         }
     }
 }

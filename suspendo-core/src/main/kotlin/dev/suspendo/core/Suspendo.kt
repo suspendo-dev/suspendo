@@ -2,6 +2,7 @@ package dev.suspendo.core
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
+import java.time.Instant
 import kotlin.time.Duration
 import kotlinx.coroutines.delay as coroutineDelay
 
@@ -85,6 +86,51 @@ public object Suspendo {
         }
         val now = clock.now()
         return specs.map { spec -> scheduleJournal.upsertSchedule(spec, now) }
+    }
+
+    /**
+     * Claims all unclaimed historical ticks of [scheduleId] inside the bounded inclusive
+     * window `[from, to]` (design notes, D16).
+     *
+     * Each tick registers its deterministic `schedule:<id>:<epochSecond>` workflow header;
+     * ticks already started, completed, or failed in [journal] are skipped by the workflow-id
+     * uniqueness guard. Rejects inverted windows or windows exceeding [bounds] before writing
+     * any rows. Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [ScheduleJournal], and with [IllegalArgumentException] if [scheduleId] is unknown or the
+     * window violates [bounds].
+     */
+    // LongParameterList: bounds carries a safe default so callers omit it for standard windows.
+    @Suppress("LongParameterList")
+    public suspend fun backfillSchedule(
+        journal: Journal,
+        scheduleId: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds = BackfillBounds.DEFAULT,
+    ): List<ClaimedSchedule> {
+        val scheduleJournal = journal as? ScheduleJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement ScheduleJournal",
+            )
+        return scheduleJournal.backfillSchedule(scheduleId, from, to, bounds)
+    }
+
+    /**
+     * Atomically claims the next due tick of [scheduleId] immediately at [clock] without
+     * waiting for `nextDueAt` to elapse (design notes, D16), respecting [OverlapPolicy].
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [ScheduleJournal].
+     */
+    public suspend fun triggerSchedule(
+        journal: Journal,
+        scheduleId: ScheduleId,
+        clock: Clock = Clock.system,
+    ): TriggerScheduleResult {
+        val scheduleJournal = journal as? ScheduleJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement ScheduleJournal",
+            )
+        return scheduleJournal.triggerSchedule(scheduleId, clock.now())
     }
 
     /**

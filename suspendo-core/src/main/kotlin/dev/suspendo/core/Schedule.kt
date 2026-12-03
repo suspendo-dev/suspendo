@@ -132,7 +132,7 @@ public fun scheduleWorkflowId(scheduleId: ScheduleId, scheduledAt: Instant): Wor
  * without this interface fails fast with [UnsupportedOperationException].
  */
 // TooManyFunctions: the D16 schedule protocol requires reconcile, lookup, list,
-// pause, resume, delete, atomic claim, and run-completion tracking (8 operations).
+// pause, resume, delete, atomic claim, run-completion tracking, backfill, and trigger (10 operations).
 @Suppress("TooManyFunctions")
 public interface ScheduleJournal {
 
@@ -182,6 +182,31 @@ public interface ScheduleJournal {
      * [OverlapPolicy.SKIP] for subsequent ticks.
      */
     public suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean = true)
+
+    /**
+     * Claims all unclaimed historical ticks of [id] inside the inclusive window `[from, to]`,
+     * bounded by [bounds] (`maxWindow` and `maxTicks`, design notes D16).
+     *
+     * Registers each tick's deterministic `schedule:<id>:<epochSecond>` workflow header with
+     * insert-if-absent semantics so ticks already started, completed, or failed are naturally
+     * deduplicated across retries and competing workers. Leaves the schedule row's `nextDueAt`
+     * and `status` untouched. Throws [IllegalArgumentException] if [id] is unknown or the
+     * window violates [bounds] (before writing any rows).
+     */
+    // LongParameterList: bounds carries a safe default so callers omit it for standard windows.
+    @Suppress("LongParameterList")
+    public suspend fun backfillSchedule(
+        id: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds = BackfillBounds.DEFAULT,
+    ): List<ClaimedSchedule>
+
+    /**
+     * Atomically claims the next due tick of [id] immediately at [now] without waiting for
+     * `nextDueAt` to elapse (design notes, D16), respecting [OverlapPolicy].
+     */
+    public suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult
 }
 
 /** Outcome of evaluating a due [ScheduleRecord] inside a backend claim transaction (D16). */

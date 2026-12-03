@@ -65,12 +65,47 @@ public class SchedulePoller(
         while (true) {
             val tick = scheduleJournal.claimDueSchedule(clock.now()) ?: break
             claimed.add(tick)
-            runTick(tick)
+            executeClaimed(tick)
         }
         return claimed
     }
 
-    private suspend fun runTick(tick: ClaimedSchedule) {
+    /**
+     * Claims and executes all unclaimed historical ticks of [scheduleId] inside the bounded
+     * inclusive window `[from, to]` via [ScheduleJournal.backfillSchedule] (design notes, D16).
+     */
+    // LongParameterList: bounds carries a safe default so callers omit it for standard windows.
+    @Suppress("LongParameterList")
+    public suspend fun backfill(
+        scheduleId: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds = BackfillBounds.DEFAULT,
+    ): List<ClaimedSchedule> {
+        val claimed = scheduleJournal.backfillSchedule(scheduleId, from, to, bounds)
+        for (tick in claimed) {
+            executeClaimed(tick)
+        }
+        return claimed
+    }
+
+    /**
+     * Claims and executes the next due tick of [scheduleId] immediately via
+     * [ScheduleJournal.triggerSchedule] (respecting [OverlapPolicy], design notes D16).
+     */
+    public suspend fun triggerNow(scheduleId: ScheduleId): TriggerScheduleResult {
+        val result = scheduleJournal.triggerSchedule(scheduleId, clock.now())
+        if (result is TriggerScheduleResult.Triggered) {
+            executeClaimed(result.claimed)
+        }
+        return result
+    }
+
+    /**
+     * Runs one already-claimed [tick] inside [Suspendo.workflow] using its registered handler
+     * and finalizes the workflow header via [ScheduleJournal.finishScheduledRun].
+     */
+    public suspend fun executeClaimed(tick: ClaimedSchedule) {
         val handler = checkNotNull(handlers[tick.scheduleId]) {
             "No handler registered in SchedulePoller for claimed schedule '${tick.scheduleId}'"
         }

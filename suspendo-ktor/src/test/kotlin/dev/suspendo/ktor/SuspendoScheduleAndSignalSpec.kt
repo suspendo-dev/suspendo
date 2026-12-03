@@ -207,6 +207,32 @@ class SuspendoScheduleAndSignalSpec : FunSpec({
             app.client.post("/admin/schedules/nightly/resume").status.value shouldBe 202
             app.client.post("/admin/schedules/nightly/resume").status.value shouldBe 409
             app.client.post("/admin/schedules/missing/resume").status.value shouldBe 404
+
+            // Trigger on-demand: 202 Accepted, then 409 under OverlapPolicy.SKIP while active run is RUNNING
+            val triggerResp = app.client.post("/admin/schedules/nightly/trigger")
+            triggerResp.status.value shouldBe 202
+            val triggeredJson = Json.parseToJsonElement(triggerResp.bodyAsText()).jsonObject
+            triggeredJson["scheduleId"]?.jsonPrimitive?.content shouldBe "nightly"
+            triggeredJson["action"]?.jsonPrimitive?.content shouldBe "trigger"
+            triggeredJson["status"]?.jsonPrimitive?.content shouldBe "triggered"
+            val triggeredWfId = WorkflowId(triggeredJson["workflowId"]!!.jsonPrimitive.content)
+
+            val skipResp = app.client.post("/admin/schedules/nightly/trigger")
+            skipResp.status.value shouldBe 409
+            skipResp.bodyAsText() shouldContain "SKIP"
+
+            // Finish active run, pre-backfill next tick -> AlreadyTriggered returns 409
+            runBlocking {
+                journal.finishScheduledRun(triggeredWfId, completed = true)
+                val nextDue = journal.lookupSchedule(spec.id)!!.nextDueAt!!
+                journal.backfillSchedule(spec.id, nextDue, nextDue)
+            }
+            app.client.post("/admin/schedules/nightly/trigger").status.value shouldBe 409
+
+            // Paused -> 409; missing -> 404
+            app.client.post("/admin/schedules/nightly/pause").status.value shouldBe 202
+            app.client.post("/admin/schedules/nightly/trigger").status.value shouldBe 409
+            app.client.post("/admin/schedules/missing/trigger").status.value shouldBe 404
         } finally {
             runBlocking { app.stop() }
         }
@@ -229,8 +255,58 @@ class SuspendoScheduleAndSignalSpec : FunSpec({
             list501.bodyAsText() shouldContain "ScheduleJournal"
             noSchedulesApp.client.post("/admin/schedules/nightly/pause").status.value shouldBe 501
             noSchedulesApp.client.post("/admin/schedules/nightly/resume").status.value shouldBe 501
+            val trigger501 = noSchedulesApp.client.post("/admin/schedules/nightly/trigger")
+            trigger501.status.value shouldBe 501
+            trigger501.bodyAsText() shouldContain "ScheduleJournal"
         } finally {
             runBlocking { noSchedulesApp.stop() }
+        }
+    }
+
+    test("admin schedule trigger starts the registered Ktor schedules handler immediately and enforces SKIP") {
+        val journal = InMemoryJournal()
+        val spec = ScheduleSpec(ScheduleId("manual-job"), ScheduleTrigger.Cron("0 0 1 1 *"))
+        val started = CompletableDeferred<Instant>()
+        val release = CompletableDeferred<Unit>()
+        val finished = CompletableDeferred<Unit>()
+
+        val app = TestApplication {
+            application {
+                install(Suspendo) {
+                    this.journal = journal
+                    admin { }
+                    schedules {
+                        scanInterval = 1.hours
+                        schedule(spec) { scheduledAt ->
+                            started.complete(scheduledAt)
+                            release.await()
+                            step("ran-on-demand") { "ok" }
+                            finished.complete(Unit)
+                        }
+                    }
+                }
+            }
+        }
+        try {
+            runBlocking { app.start() }
+            val expectedDue = runBlocking { journal.lookupSchedule(spec.id)!!.nextDueAt!! }
+            val resp = app.client.post("/admin/schedules/manual-job/trigger")
+            resp.status.value shouldBe 202
+            val executedAt = runBlocking { withTimeout(10.seconds) { started.await() } }
+            executedAt shouldBe expectedDue
+
+            // While handler is in-flight, repeat trigger returns 409 under OverlapPolicy.SKIP
+            val conflict = app.client.post("/admin/schedules/manual-job/trigger")
+            conflict.status.value shouldBe 409
+            conflict.bodyAsText() shouldContain "SKIP"
+
+            release.complete(Unit)
+            runBlocking { withTimeout(10.seconds) { finished.await() } }
+            val wfId = Json.parseToJsonElement(resp.bodyAsText()).jsonObject["workflowId"]!!.jsonPrimitive.content
+            runBlocking { journal.lookup(StepRef(WorkflowId(wfId), "ran-on-demand")) } shouldBe StepOutcome.Completed("ok")
+        } finally {
+            release.complete(Unit)
+            runBlocking { app.stop() }
         }
     }
 })

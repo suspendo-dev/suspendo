@@ -2,15 +2,11 @@ package dev.suspendo.postgres
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
-import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
-import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
-import dev.suspendo.core.ScheduleRecord
-import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
@@ -310,7 +306,8 @@ public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, ScheduleJournal, SignalJournal,
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal,
+    ScheduleJournal by PostgresScheduleJournal(dataSource),
     SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
 
     init {
@@ -647,54 +644,6 @@ public class PostgresJournal(
         transaction(dataSource) { connection -> updateSideEffectFailed(connection, ref, message) }
     }
 
-    /** Reconciles [spec] at [now] atomically in one transaction (D16). */
-    override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord =
-        transaction(dataSource) { connection -> PostgresScheduleStore.upsert(connection, spec, now) }
-
-    /** Returns the persisted schedule record for [id], or `null` if absent (D16). */
-    override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? = withContext(Dispatchers.IO) {
-        dataSource.connection.use { connection -> PostgresScheduleStore.lookup(connection, id) }
-    }
-
-    /** Lists all persisted schedules ordered by id ascending (D16). */
-    override suspend fun listSchedules(): List<ScheduleRecord> = withContext(Dispatchers.IO) {
-        dataSource.connection.use { connection -> PostgresScheduleStore.list(connection) }
-    }
-
-    /** Pauses an `ACTIVE` schedule without touching running workflows (D16). */
-    override suspend fun pauseSchedule(id: ScheduleId): Boolean =
-        transaction(dataSource) { connection -> PostgresScheduleStore.pause(connection, id) }
-
-    /** Resumes a `PAUSED` schedule, recomputing `nextDueAt` from [now] for cron triggers (D16). */
-    override suspend fun resumeSchedule(id: ScheduleId, now: Instant): Boolean =
-        transaction(dataSource) { connection -> PostgresScheduleStore.resume(connection, id, now) }
-
-    /** Deletes a schedule row without touching already-started runs (D16). */
-    override suspend fun deleteSchedule(id: ScheduleId): Boolean =
-        transaction(dataSource) { connection -> PostgresScheduleStore.delete(connection, id) }
-
-    /**
-     * Atomically claims the next due `ACTIVE` schedule gated by both [now] and Postgres
-     * `now()` via `FOR UPDATE SKIP LOCKED` (D5/D16).
-     */
-    override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? {
-        while (true) {
-            val step = transaction(dataSource) { connection ->
-                PostgresScheduleStore.claimOneStep(connection, now)
-            }
-            when (step) {
-                is ScheduleClaimStep.None -> return null
-                is ScheduleClaimStep.Skipped -> continue
-                is ScheduleClaimStep.Claimed -> return step.claimed
-            }
-        }
-    }
-
-    /** Marks the scheduled run's workflow header terminal so `OverlapPolicy.SKIP` unblocks (D16). */
-    override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
-        if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
-    }
-
     /** Persists a `PENDING` signal, deduplicating on [idempotencyKey] and rejecting terminal workflows (D17). */
     @Suppress("LongParameterList") // overrides SignalJournal.sendSignal
     override suspend fun sendSignal(
@@ -766,11 +715,16 @@ public class PostgresJournal(
 
     /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
     private fun upsertWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
-        connection.prepareStatement(UPSERT_WORKFLOW_HEADER).use { statement ->
-            statement.setString(1, workflowId.value)
-            statement.setString(2, status)
-            statement.executeUpdate()
-        }
+        connection.upsertWorkflowHeaderRow(workflowId, status)
+    }
+}
+
+/** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
+internal fun Connection.upsertWorkflowHeaderRow(workflowId: WorkflowId, status: String) {
+    prepareStatement(UPSERT_WORKFLOW_HEADER).use { statement ->
+        statement.setString(1, workflowId.value)
+        statement.setString(2, status)
+        statement.executeUpdate()
     }
 }
 
