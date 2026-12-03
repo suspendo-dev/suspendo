@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **License: Apache-2.0 → MIT.** The sole copyright holder relicensed the codebase to the more permissive MIT license; versions 0.1.0–0.3.0 remain published under Apache-2.0 on Maven Central (their POMs are immutable), and every release from 0.4.0 on declares MIT.
 - `SideEffectRecord` now carries nullable `createdAt: Instant? = null`, populated by `PostgresJournal`, `SqliteJournal`, and `InMemoryJournal` (source-compatible default, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
 
 ### Fixed
