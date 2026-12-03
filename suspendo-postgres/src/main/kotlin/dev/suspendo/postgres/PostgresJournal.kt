@@ -2,8 +2,13 @@ package dev.suspendo.postgres
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleJournal
@@ -45,6 +50,9 @@ public const val SCHEDULES_DDL_RESOURCE: String = "db/V3__create_schedules.sql"
 
 /** Classpath location of the V4 DDL creating the signals and signal-waits tables (D17); apply after V1. */
 public const val SIGNALS_DDL_RESOURCE: String = "db/V4__create_signals.sql"
+
+/** Classpath location of the V5 DDL creating the durable queues table (D18); apply after V1. */
+public const val QUEUES_DDL_RESOURCE: String = "db/V5__create_queue_items.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -298,15 +306,15 @@ private val RUN_LISTING = """
  * `WorkflowContext.sideEffect`, D12, and [SCHEDULES_DDL_RESOURCE] for
  * scheduled workflows, D16) before use — the module never auto-migrates.
  */
-// TooManyFunctions: the class implements Journal (steps + timers) plus optional
+// TooManyFunctions / LargeClass: the class implements Journal (steps + timers) plus optional
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
-// ScheduleJournal, and SignalJournal.
-@Suppress("TooManyFunctions")
+// ScheduleJournal, SignalJournal, and QueueJournal.
+@Suppress("TooManyFunctions", "LargeClass")
 public class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal,
+) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
     ScheduleJournal by PostgresScheduleJournal(dataSource),
     SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
 
@@ -681,6 +689,55 @@ public class PostgresJournal(
         withContext(Dispatchers.IO) {
             dataSource.connection.use { connection -> PostgresSignalStore.listSignals(connection, workflowId, signalName) }
         }
+
+    override suspend fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+    ): EnqueueResult = transaction(dataSource) { connection ->
+        PostgresQueueStore.enqueue(connection, queueName, payload, deduplicationKey)
+    }
+
+    @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+    override suspend fun claimNextItem(
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: java.time.Duration,
+    ): QueueItemRecord? {
+        require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
+        require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
+        return transaction(dataSource) { connection ->
+            PostgresQueueStore.claimNextItem(connection, queueName, maxConcurrency, workerId, leaseDuration)
+        }
+    }
+
+    override suspend fun completeItem(itemId: QueueItemId) {
+        transaction(dataSource) { connection ->
+            PostgresQueueStore.finishItem(connection, itemId, QueueItemStatus.COMPLETED)
+        }
+    }
+
+    override suspend fun failItem(itemId: QueueItemId) {
+        transaction(dataSource) { connection ->
+            PostgresQueueStore.finishItem(connection, itemId, QueueItemStatus.FAILED)
+        }
+    }
+
+    override suspend fun listQueueItems(
+        queueName: String,
+        status: QueueItemStatus?,
+    ): List<QueueItemRecord> = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresQueueStore.listQueueItems(connection, queueName, status)
+        }
+    }
+
+    override suspend fun queueDepth(queueName: String): Long = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresQueueStore.queueDepth(connection, queueName)
+        }
+    }
 
     private suspend fun runAdminWrite(
         workflowId: WorkflowId,

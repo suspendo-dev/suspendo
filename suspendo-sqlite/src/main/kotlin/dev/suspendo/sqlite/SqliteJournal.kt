@@ -3,8 +3,13 @@ package dev.suspendo.sqlite
 import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
@@ -202,14 +207,21 @@ private val MARK_TIMER_FIRED = """
 // which includes TimerJournal) plus the optional StepStatusCounts capability
 // (issue #20) and the claim/renew lease surface — thirteen public operations
 // are the combined surface, not bloat.
-@Suppress("TooManyFunctions")
+@Suppress("TooManyFunctions", "LargeClass")
 public class SqliteJournal(
     /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
     public val jdbcUrl: String,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = DEFAULT_LEASE_DURATION,
     public val clock: Clock = Clock.system,
-) : Journal, StepStatusCounts, SideEffectJournal, SideEffectResolutionOps, ScheduleJournal, SignalJournal, AutoCloseable {
+) : Journal,
+    StepStatusCounts,
+    SideEffectJournal,
+    SideEffectResolutionOps,
+    ScheduleJournal,
+    SignalJournal,
+    QueueJournal,
+    AutoCloseable {
 
     private val mutex = Mutex()
 
@@ -584,6 +596,64 @@ public class SqliteJournal(
     /** Lists recorded signals for [workflowId] ordered by `signal_id ASC` (D17). */
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
         read { database -> SqliteSignalStore.listSignals(database, workflowId, signalName) }
+
+    /** Persists a `PENDING` queue item inside `BEGIN IMMEDIATE`, deduplicating on [deduplicationKey] (D18). */
+    override suspend fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+    ): EnqueueResult = write { database ->
+        SqliteQueueStore.enqueue(database, queueName, payload, deduplicationKey, clock.now().toEpochMilli())
+    }
+
+    /** Atomically claims the next eligible queue item up to [maxConcurrency] inside `BEGIN IMMEDIATE` (D18). */
+    @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+    override suspend fun claimNextItem(
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: java.time.Duration,
+    ): QueueItemRecord? {
+        require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
+        require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
+        return write { database ->
+            SqliteQueueStore.claimNextItem(
+                database,
+                queueName,
+                maxConcurrency,
+                workerId,
+                leaseDuration,
+                clock.now().toEpochMilli(),
+            )
+        }
+    }
+
+    /** Marks [itemId] `COMPLETED` and releases its concurrency slot (D18). */
+    override suspend fun completeItem(itemId: QueueItemId) {
+        write { database ->
+            with(SqliteQueueStore) { database.finishItem(itemId, QueueItemStatus.COMPLETED, clock.now().toEpochMilli()) }
+        }
+    }
+
+    /** Marks [itemId] `FAILED` and releases its concurrency slot (D18). */
+    override suspend fun failItem(itemId: QueueItemId) {
+        write { database ->
+            with(SqliteQueueStore) { database.finishItem(itemId, QueueItemStatus.FAILED, clock.now().toEpochMilli()) }
+        }
+    }
+
+    /** Lists persisted queue items in [queueName], optionally filtered by [status] (D18). */
+    override suspend fun listQueueItems(
+        queueName: String,
+        status: QueueItemStatus?,
+    ): List<QueueItemRecord> = read { database ->
+        SqliteQueueStore.listQueueItems(database, queueName, status)
+    }
+
+    /** Returns the number of `PENDING` items in [queueName] (D18). */
+    override suspend fun queueDepth(queueName: String): Long = read { database ->
+        SqliteQueueStore.queueDepth(database, queueName)
+    }
 
     /** Closes the journal's single connection; the journal is unusable afterwards. */
     override fun close() {

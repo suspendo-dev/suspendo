@@ -3,9 +3,14 @@ package dev.suspendo.test
 import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.OverlapPolicy
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleClaimDecision
@@ -67,7 +72,8 @@ public class InMemoryJournal(
     SideEffectJournal,
     SideEffectResolutionOps,
     ScheduleJournal,
-    SignalJournal {
+    SignalJournal,
+    QueueJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -85,6 +91,8 @@ public class InMemoryJournal(
             status == StepStatus.COMPLETED || status == StepStatus.FAILED
         }
     }
+
+    private val queueStore = InMemoryQueueStore(clock)
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -333,6 +341,35 @@ public class InMemoryJournal(
 
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
         signalStore.listSignals(workflowId, signalName)
+
+    override suspend fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+    ): EnqueueResult = queueStore.enqueue(queueName, payload, deduplicationKey)
+
+    @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+    override suspend fun claimNextItem(
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: java.time.Duration,
+    ): QueueItemRecord? = queueStore.claimNextItem(queueName, maxConcurrency, workerId, leaseDuration)
+
+    override suspend fun completeItem(itemId: QueueItemId) {
+        queueStore.finishItem(itemId, QueueItemStatus.COMPLETED)
+    }
+
+    override suspend fun failItem(itemId: QueueItemId) {
+        queueStore.finishItem(itemId, QueueItemStatus.FAILED)
+    }
+
+    override suspend fun listQueueItems(
+        queueName: String,
+        status: QueueItemStatus?,
+    ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status)
+
+    override suspend fun queueDepth(queueName: String): Long = queueStore.queueDepth(queueName)
 }
 
 @Suppress("LongParameterList") // internal in-memory store helper keeping InMemoryJournal concise
