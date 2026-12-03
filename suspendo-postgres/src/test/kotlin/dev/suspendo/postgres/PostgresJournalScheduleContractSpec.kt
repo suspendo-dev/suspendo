@@ -5,9 +5,11 @@ import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.ScheduleTrigger
 import dev.suspendo.core.Suspendo
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.scheduleWorkflowId
 import dev.suspendo.test.AbstractScheduleJournalContract
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -106,6 +108,81 @@ class PostgresJournalScheduleContractSpec : AbstractScheduleJournalContract({
                     journal.markWorkflowCompleted(first.workflowId)
                     val third = journal.claimDueSchedule(Instant.parse("2026-01-01T03:00:00Z")).shouldNotBeNull()
                     third.scheduledAt shouldBe Instant.parse("2026-01-01T03:00:00Z")
+                } finally {
+                    journal.deleteSchedule(id)
+                }
+            }
+
+            test("concurrent backfillSchedule across 8 Postgres workers deduplicates every tick exactly once") {
+                val id = ScheduleId("pg-sched-backfill-race-${UUID.randomUUID()}")
+                val base = Instant.parse("2026-01-01T00:00:00Z")
+                val h1 = Instant.parse("2026-01-01T01:00:00Z")
+                val h2 = Instant.parse("2026-01-01T02:00:00Z")
+                val h3 = Instant.parse("2026-01-01T03:00:00Z")
+                val h4 = Instant.parse("2026-01-01T04:00:00Z")
+                val h5 = Instant.parse("2026-01-01T05:00:00Z")
+                try {
+                    journal.upsertSchedule(ScheduleSpec(id, ScheduleTrigger.Cron("0 * * * *")), base)
+                    val preFired = journal.claimDueSchedule(h1).shouldNotBeNull()
+                    journal.markWorkflowCompleted(preFired.workflowId)
+
+                    val workers = List(8) { idx ->
+                        PostgresJournal(TestPostgres.dataSource, workerId = WorkerId("bf-worker-$idx"))
+                    }
+                    val gate = CompletableDeferred<Unit>()
+                    val allClaimed = coroutineScope {
+                        val deferred = workers.mapIndexed { idx, worker ->
+                            async {
+                                gate.await()
+                                // Half race [01:00, 04:00], half race [03:00, 05:00]
+                                if (idx % 2 == 0) {
+                                    worker.backfillSchedule(id, h1, h4)
+                                } else {
+                                    worker.backfillSchedule(id, h3, h5)
+                                }
+                            }
+                        }
+                        gate.complete(Unit)
+                        deferred.awaitAll().flatten()
+                    }
+
+                    // Every unclaimed tick (02:00..05:00) is claimed by exactly one worker; 01:00 stayed deduplicated
+                    allClaimed.map { it.scheduledAt }.sorted() shouldContainExactly listOf(h2, h3, h4, h5)
+                    allClaimed.map { it.workflowId }.toSet().size shouldBe 4
+                    for (claimed in allClaimed) {
+                        TestPostgres.storedWorkflow(claimed.workflowId).status shouldBe "RUNNING"
+                    }
+                } finally {
+                    journal.deleteSchedule(id)
+                }
+            }
+
+            test("concurrent triggerSchedule across 8 Postgres workers fires once under OverlapPolicy.SKIP") {
+                val id = ScheduleId("pg-sched-trigger-race-${UUID.randomUUID()}")
+                val base = Instant.parse("2026-01-01T00:00:00Z")
+                val early = Instant.parse("2026-01-01T00:10:00Z")
+                try {
+                    journal.upsertSchedule(ScheduleSpec(id, ScheduleTrigger.Cron("0 * * * *")), base)
+                    val workers = List(8) { idx ->
+                        PostgresJournal(TestPostgres.dataSource, workerId = WorkerId("trig-worker-$idx"))
+                    }
+                    val gate = CompletableDeferred<Unit>()
+                    val outcomes = coroutineScope {
+                        val deferred = workers.map { worker ->
+                            async {
+                                gate.await()
+                                worker.triggerSchedule(id, early)
+                            }
+                        }
+                        gate.complete(Unit)
+                        deferred.awaitAll()
+                    }
+
+                    val triggered = outcomes.filterIsInstance<TriggerScheduleResult.Triggered>()
+                    val skipped = outcomes.filterIsInstance<TriggerScheduleResult.OverlapSkipped>()
+                    triggered.size shouldBe 1
+                    skipped.size shouldBe 7
+                    skipped.all { it.activeWorkflowId == triggered.single().claimed.workflowId } shouldBe true
                 } finally {
                     journal.deleteSchedule(id)
                 }

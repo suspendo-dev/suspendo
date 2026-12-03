@@ -1,5 +1,6 @@
 package dev.suspendo.spring
 
+import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
@@ -12,6 +13,7 @@ import dev.suspendo.core.SignalPoller
 import dev.suspendo.core.SignalRecord
 import dev.suspendo.core.SignalWaitRecord
 import dev.suspendo.core.SignalWaitRef
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
@@ -212,6 +214,15 @@ class SuspendoLifecycleSpec : FunSpec({
             override suspend fun deleteSchedule(id: ScheduleId): Boolean = false
             override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? = null
             override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) = Unit
+            @Suppress("LongParameterList") // overrides ScheduleJournal.backfillSchedule
+            override suspend fun backfillSchedule(
+                id: ScheduleId,
+                from: Instant,
+                to: Instant,
+                bounds: BackfillBounds,
+            ): List<ClaimedSchedule> = emptyList()
+            override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
+                TriggerScheduleResult.NotFound
             override suspend fun sendSignal(
                 workflowId: WorkflowId,
                 signalName: String,

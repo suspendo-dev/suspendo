@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.ScheduleId
@@ -68,7 +69,11 @@ public class SignalsConfig {
     public var resume: (suspend (SignalWaitRecord) -> Unit)? = null
 }
 
-internal fun installSchedulePoller(application: Application, journal: Journal, schedules: SchedulesConfig) {
+internal fun installSchedulePoller(
+    application: Application,
+    journal: Journal,
+    schedules: SchedulesConfig,
+): (ClaimedSchedule) -> Unit {
     require(schedules.scanInterval.isPositive()) {
         "Suspendo schedules `scanInterval` must be positive, got ${schedules.scanInterval}"
     }
@@ -95,6 +100,16 @@ internal fun installSchedulePoller(application: Application, journal: Journal, s
                     application.log.error("Suspendo schedule tick failed", cause)
                 }
                 delay(schedules.scanInterval)
+            }
+        }
+    }
+    return { tick ->
+        if (tick.scheduleId in handlers) {
+            scope.launch {
+                runCatching { poller.executeClaimed(tick) }.onFailure { cause ->
+                    if (cause is CancellationException) throw cause
+                    application.log.error("Suspendo triggered schedule tick failed", cause)
+                }
             }
         }
     }

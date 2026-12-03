@@ -2,6 +2,7 @@ package dev.suspendo.ktor
 
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
@@ -9,6 +10,7 @@ import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleTrigger
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
@@ -79,6 +81,16 @@ internal data class ScheduleActionDto(
     val scheduleId: String,
     val action: String,
     val status: String,
+)
+
+/** JSON body of an accepted on-demand schedule trigger (`POST .../trigger`). */
+@Serializable
+internal data class ScheduleTriggerDto(
+    val scheduleId: String,
+    val action: String,
+    val status: String,
+    val workflowId: String,
+    val scheduledAt: String,
 )
 
 internal fun ScheduleRecord.toDto(): ScheduleRecordDto = ScheduleRecordDto(
@@ -163,7 +175,11 @@ internal fun Route.suspendoAdminRoutes(
     }
 }
 
-internal fun Route.suspendoScheduleAdminRoutes(basePath: String, schedules: ScheduleJournal?) {
+internal fun Route.suspendoScheduleAdminRoutes(
+    basePath: String,
+    schedules: ScheduleJournal?,
+    onTriggered: ((ClaimedSchedule) -> Unit)? = null,
+) {
     route(basePath) {
         get("/schedules") {
             if (schedules == null) {
@@ -185,6 +201,58 @@ internal fun Route.suspendoScheduleAdminRoutes(basePath: String, schedules: Sche
                 resumeSchedule(it, Clock.system.now())
             }
         }
+
+        post("/schedules/{scheduleId}/trigger") {
+            call.handleScheduleTrigger(schedules, Clock.system, onTriggered)
+        }
+    }
+}
+
+private suspend fun ApplicationCall.handleScheduleTrigger(
+    schedules: ScheduleJournal?,
+    clock: Clock,
+    onTriggered: ((ClaimedSchedule) -> Unit)?,
+) {
+    if (schedules == null) {
+        respond(
+            HttpStatusCode.NotImplemented,
+            AdminErrorDto("journal does not implement dev.suspendo.core.ScheduleJournal — schedule trigger is unavailable"),
+        )
+        return
+    }
+    val rawId = parameters["scheduleId"].orEmpty()
+    when (val result = schedules.triggerSchedule(ScheduleId(rawId), clock.now())) {
+        is TriggerScheduleResult.Triggered -> {
+            onTriggered?.invoke(result.claimed)
+            respond(
+                HttpStatusCode.Accepted,
+                ScheduleTriggerDto(
+                    scheduleId = rawId,
+                    action = "trigger",
+                    status = "triggered",
+                    workflowId = result.claimed.workflowId.value,
+                    scheduledAt = result.claimed.scheduledAt.toString(),
+                ),
+            )
+        }
+        TriggerScheduleResult.NotFound -> respond(
+            HttpStatusCode.NotFound,
+            AdminErrorDto("no schedule with id '$rawId'"),
+        )
+        is TriggerScheduleResult.NotActive -> respond(
+            HttpStatusCode.Conflict,
+            AdminErrorDto("schedule '$rawId' cannot be triggered from status ${result.status}"),
+        )
+        is TriggerScheduleResult.OverlapSkipped -> respond(
+            HttpStatusCode.Conflict,
+            AdminErrorDto(
+                "schedule '$rawId' already has active run '${result.activeWorkflowId.value}' (overlap policy SKIP)",
+            ),
+        )
+        is TriggerScheduleResult.AlreadyTriggered -> respond(
+            HttpStatusCode.Conflict,
+            AdminErrorDto("tick '${result.workflowId.value}' for schedule '$rawId' has already been triggered"),
+        )
     }
 }
 

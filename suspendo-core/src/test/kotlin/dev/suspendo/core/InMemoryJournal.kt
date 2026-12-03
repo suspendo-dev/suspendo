@@ -250,6 +250,19 @@ public class InMemoryJournal(
         if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
     }
 
+    @Suppress("LongParameterList") // overrides ScheduleJournal.backfillSchedule
+    override suspend fun backfillSchedule(
+        id: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> = synchronized(scheduleLock) {
+        backfillInMemory(schedules, workflowHeaders, id, from, to, bounds)
+    }
+
+    override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
+        synchronized(scheduleLock) { triggerInMemory(schedules, workflowHeaders, id, now) }
+
     @Suppress("LongParameterList")
     override suspend fun sendSignal(
         workflowId: WorkflowId,
@@ -324,4 +337,52 @@ public class InMemoryJournal(
         synchronized(signalLock) {
             signals.filter { it.workflowId == workflowId && (signalName == null || it.signalName == signalName) }
         }
+}
+
+@Suppress("LongParameterList")
+private fun backfillInMemory(
+    schedules: Map<ScheduleId, ScheduleRecord>,
+    workflowHeaders: MutableMap<WorkflowId, StepStatus>,
+    id: ScheduleId,
+    from: Instant,
+    to: Instant,
+    bounds: BackfillBounds,
+): List<ClaimedSchedule> {
+    val record = requireNotNull(schedules[id]) { "unknown schedule '$id'" }
+    return ScheduleOpsEvaluator.ticksInWindow(record.spec, from, to, bounds).mapNotNull { tick ->
+        val wfId = scheduleWorkflowId(id, tick)
+        if (workflowHeaders.putIfAbsent(wfId, StepStatus.RUNNING) == null) ClaimedSchedule(id, wfId, tick) else null
+    }
+}
+
+@Suppress("LongParameterList")
+private fun triggerInMemory(
+    schedules: MutableMap<ScheduleId, ScheduleRecord>,
+    workflowHeaders: MutableMap<WorkflowId, StepStatus>,
+    id: ScheduleId,
+    now: Instant,
+): TriggerScheduleResult {
+    val record = schedules[id]
+    val activeRunning = record?.spec?.overlap == OverlapPolicy.SKIP &&
+        record.activeWorkflowId?.let { workflowHeaders[it] == StepStatus.RUNNING } == true
+    return when {
+        record == null -> TriggerScheduleResult.NotFound
+        record.status != ScheduleStatus.ACTIVE -> TriggerScheduleResult.NotActive(record.status)
+        activeRunning -> TriggerScheduleResult.OverlapSkipped(checkNotNull(record.activeWorkflowId))
+        else -> {
+            val decision = ScheduleOpsEvaluator.evaluateTrigger(record, now)
+            if (workflowHeaders.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null) {
+                schedules[id] = record.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
+                TriggerScheduleResult.AlreadyTriggered(decision.workflowId)
+            } else {
+                schedules[id] = record.copy(
+                    status = decision.nextStatus,
+                    nextDueAt = decision.nextDueAt,
+                    lastFiredAt = now,
+                    activeWorkflowId = decision.workflowId,
+                )
+                TriggerScheduleResult.Triggered(ClaimedSchedule(id, decision.workflowId, decision.scheduledAt))
+            }
+        }
+    }
 }

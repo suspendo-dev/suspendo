@@ -1,5 +1,6 @@
 package dev.suspendo.sqlite
 
+import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.IntentRegistration
@@ -24,6 +25,7 @@ import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -528,6 +530,23 @@ public class SqliteJournal(
     override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) {
         if (completed) markWorkflowCompleted(workflowId) else markWorkflowFailed(workflowId)
     }
+
+    /** Claims unclaimed historical ticks in `[from, to]` inside `BEGIN IMMEDIATE` (D16). */
+    @Suppress("LongParameterList") // overrides ScheduleJournal.backfillSchedule
+    override suspend fun backfillSchedule(
+        id: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> = write { database ->
+        with(SqliteScheduleOps(clock.now().toEpochMilli())) { database.backfill(id, from..to, bounds) }
+    }
+
+    /** Atomically claims the next due tick of [id] immediately inside `BEGIN IMMEDIATE` (D16). */
+    override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
+        write { database ->
+            with(SqliteScheduleOps(now.toEpochMilli())) { database.trigger(id, now) }
+        }
 
     /** Persists a `PENDING` signal inside `BEGIN IMMEDIATE`, deduplicating on [idempotencyKey] and rejecting terminal runs (D17). */
     @Suppress("LongParameterList") // overrides SignalJournal.sendSignal

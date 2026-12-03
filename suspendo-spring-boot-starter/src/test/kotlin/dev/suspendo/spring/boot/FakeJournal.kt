@@ -1,5 +1,6 @@
 package dev.suspendo.spring.boot
 
+import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Journal
 import dev.suspendo.core.ScheduleId
@@ -13,6 +14,7 @@ import dev.suspendo.core.SignalWaitRecord
 import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicInteger
@@ -52,6 +54,15 @@ internal open class PollerCapableFakeJournal(
     override suspend fun deleteSchedule(id: ScheduleId): Boolean = false
     override suspend fun claimDueSchedule(now: Instant): ClaimedSchedule? = null
     override suspend fun finishScheduledRun(workflowId: WorkflowId, completed: Boolean) = Unit
+    @Suppress("LongParameterList") // overrides ScheduleJournal.backfillSchedule
+    override suspend fun backfillSchedule(
+        id: ScheduleId,
+        from: Instant,
+        to: Instant,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> = emptyList()
+    override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
+        TriggerScheduleResult.NotFound
     override suspend fun sendSignal(
         workflowId: WorkflowId,
         signalName: String,

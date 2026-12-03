@@ -1,17 +1,21 @@
 package dev.suspendo.sqlite
 
+import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.MissedRunPolicy
 import dev.suspendo.core.OverlapPolicy
 import dev.suspendo.core.ScheduleClaimDecision
 import dev.suspendo.core.ScheduleEvaluator
 import dev.suspendo.core.ScheduleId
+import dev.suspendo.core.ScheduleOpsEvaluator
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.ScheduleTrigger
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
+import dev.suspendo.core.scheduleWorkflowId
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.ResultSet
@@ -163,6 +167,46 @@ internal object SqliteScheduleStore {
                 SqliteScheduleClaimStep.Skipped
             }
             is ScheduleClaimDecision.Fire -> connection.applyFireDecision(record.spec.id, decision, now)
+        }
+    }
+}
+
+internal class SqliteScheduleOps(private val nowMs: Long) {
+
+    fun Connection.backfill(
+        id: ScheduleId,
+        window: ClosedRange<Instant>,
+        bounds: BackfillBounds,
+    ): List<ClaimedSchedule> {
+        val record = requireNotNull(SqliteScheduleStore.lookup(this, id)) { "unknown schedule '$id'" }
+        val ticks = ScheduleOpsEvaluator.ticksInWindow(record.spec, window.start, window.endInclusive, bounds)
+        return buildList {
+            prepareStatement(INSERT_WORKFLOW_IF_ABSENT).use { stmt ->
+                for (tick in ticks) {
+                    val workflowId = scheduleWorkflowId(id, tick)
+                    stmt.setString(1, workflowId.value)
+                    stmt.setLong(2, nowMs)
+                    if (stmt.executeUpdate() == 1) add(ClaimedSchedule(id, workflowId, tick))
+                }
+            }
+        }
+    }
+
+    fun Connection.trigger(id: ScheduleId, now: Instant): TriggerScheduleResult {
+        val record = SqliteScheduleStore.lookup(this, id)
+        return when {
+            record == null -> TriggerScheduleResult.NotFound
+            record.status != ScheduleStatus.ACTIVE -> TriggerScheduleResult.NotActive(record.status)
+            isActiveWorkflowRunning(this, record) ->
+                TriggerScheduleResult.OverlapSkipped(checkNotNull(record.activeWorkflowId))
+            else -> {
+                val decision = ScheduleOpsEvaluator.evaluateTrigger(record, now)
+                when (val step = applyFireDecision(id, decision, now)) {
+                    is SqliteScheduleClaimStep.Claimed -> TriggerScheduleResult.Triggered(step.claimed)
+                    is SqliteScheduleClaimStep.Skipped, SqliteScheduleClaimStep.None ->
+                        TriggerScheduleResult.AlreadyTriggered(decision.workflowId)
+                }
+            }
         }
     }
 }

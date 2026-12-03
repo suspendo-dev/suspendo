@@ -283,6 +283,16 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
             "Suspendo admin routes require a journal implementing dev.suspendo.core.RunListing " +
                 "(${journal::class.qualifiedName} does not) — use a capable backend or disable admin"
         }
+    }
+
+    // Pollers (D4/D16/D17) — wired BEFORE the worker subscriptions below so
+    // their ApplicationStopping handlers cancel the scan loops first and the
+    // drain handler runs second: the documented safe shutdown order.
+    config.timers?.let { installTimerPoller(application, journal, it) }
+    val onScheduleTriggered = config.schedules?.let { installSchedulePoller(application, journal, it) }
+    config.signals?.let { installSignalPoller(application, journal, it) }
+
+    if (admin != null) {
         // The admin routes serve JSON via Ktor's standard content negotiation
         // (issue #28). Installing here keeps `install(Suspendo)` self-contained;
         // if the application configures its own ContentNegotiation *after*
@@ -293,12 +303,13 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
         application.routing {
             suspendoAdminRoutes(
                 basePath = admin.basePath,
-                listing = journal,
+                listing = journal as RunListing,
                 writeOps = journal as? AdminWriteOps,
             )
             suspendoScheduleAdminRoutes(
                 basePath = admin.basePath,
                 schedules = journal as? ScheduleJournal,
+                onTriggered = onScheduleTriggered,
             )
             suspendoSideEffectAdminRoutes(
                 basePath = admin.basePath,
@@ -306,13 +317,6 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
             )
         }
     }
-
-    // Pollers (D4/D16/D17) — wired BEFORE the worker subscriptions below so
-    // their ApplicationStopping handlers cancel the scan loops first and the
-    // drain handler runs second: the documented safe shutdown order.
-    config.timers?.let { installTimerPoller(application, journal, it) }
-    config.schedules?.let { installSchedulePoller(application, journal, it) }
-    config.signals?.let { installSignalPoller(application, journal, it) }
 
     config.metrics?.let { installMetrics(journal, it) }
 
