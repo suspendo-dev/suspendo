@@ -253,11 +253,13 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: the **M5 — durable queues & resolution ops**
-  milestone is CLOSED (all of #91–#94 done, released only up to 0.3.0 — the
-  D18 queues implementation is UNSLICED and is the natural next milestone
-  headline, alongside a 0.4.0 release-train decision). Other candidates:
-  D12 resolution-ops admin polish, schedule docs sync already done (see
-  docs/scheduled-workflows.md), announcement publish (owner's call — the
-  0.3.0-refreshed draft is in docs/announcement.md, excluded from the site).
+- Entry point for a new session: milestone **M6 — durable queues**. The D18
+  design is decided; the engine implementation is in flight (#97 —
+  `QueueJournal` + V5 migration + `Suspendo.enqueue`/`QueueSpec` consumer
+  workflows via `QueuePoller`, deterministic `queue:<queueName>:<itemId>`
+  ids, per-queue maxConcurrency lease gates). Follow-ups after it lands:
+  Ktor `queues { }`/Spring wiring + docs pages, an enqueue/consume example.
+  Release state: 0.3.0 current; 0.4.0 holds the M5 ops work in
+  `Unreleased` (resolution ops, backfill, trigger) — release timing is the
+  owner's call (ship-ops-now vs hold-for-queues).
 - If this section is stale — it is your first task to fix it.
