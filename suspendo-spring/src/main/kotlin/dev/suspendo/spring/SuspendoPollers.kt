@@ -1,5 +1,7 @@
 package dev.suspendo.spring
 
+import dev.suspendo.core.QueuePoller
+import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.SchedulePoller
 import dev.suspendo.core.SignalPoller
@@ -24,8 +26,17 @@ public fun interface SuspendoSignalResumer {
     public suspend fun resume(wait: SignalWaitRecord)
 }
 
-/** Optional [SchedulePoller] and [SignalPoller] hosted alongside workers by [SuspendoLifecycle]. */
+/**
+ * Spring hook registering code-declared queue consumer specs for [QueuePoller] (D18).
+ * Applications declare a bean of this type to opt into Spring-managed queue polling.
+ */
+public data class SuspendoQueueSpecs(
+    public val specs: List<QueueSpec<*>>,
+)
+
+/** Optional [SchedulePoller], [SignalPoller], and [QueuePoller] hosted alongside workers by [SuspendoLifecycle]. */
 public data class SuspendoPollers(
     public val schedulePoller: SchedulePoller? = null,
     public val signalPoller: SignalPoller? = null,
+    public val queuePoller: QueuePoller? = null,
 )

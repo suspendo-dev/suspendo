@@ -203,6 +203,17 @@ public class SuspendoConfig {
     public fun signals(block: SignalsConfig.() -> Unit) {
         signals = (signals ?: SignalsConfig()).apply(block)
     }
+
+    /** Opt-in durable queues poller configuration (D18); `null` keeps queue polling disabled. */
+    public var queues: QueuesConfig? = null
+
+    /**
+     * Enables the hosted `QueuePoller` scan loop (started with the application, cancelled
+     * before worker drain). Repeat calls reconfigure the same [QueuesConfig].
+     */
+    public fun queues(block: QueuesConfig.() -> Unit) {
+        queues = (queues ?: QueuesConfig()).apply(block)
+    }
 }
 
 /**
@@ -285,12 +296,13 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
         }
     }
 
-    // Pollers (D4/D16/D17) — wired BEFORE the worker subscriptions below so
+    // Pollers (D4/D16/D17/D18) — wired BEFORE the worker subscriptions below so
     // their ApplicationStopping handlers cancel the scan loops first and the
     // drain handler runs second: the documented safe shutdown order.
     config.timers?.let { installTimerPoller(application, journal, it) }
     val onScheduleTriggered = config.schedules?.let { installSchedulePoller(application, journal, it) }
     config.signals?.let { installSignalPoller(application, journal, it) }
+    config.queues?.let { installQueuePoller(application, journal, it) }
 
     if (admin != null) {
         // The admin routes serve JSON via Ktor's standard content negotiation

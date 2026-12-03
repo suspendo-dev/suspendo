@@ -3,6 +3,9 @@ package dev.suspendo.ktor
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.QueuePoller
+import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SchedulePoller
@@ -30,6 +33,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import java.time.Instant
 import kotlin.time.Duration
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 import kotlin.time.toJavaDuration
 import dev.suspendo.core.Suspendo as CoreSuspendo
@@ -39,6 +43,9 @@ public val SuspendoSchedulePollerJobKey: AttributeKey<Job> = AttributeKey("Suspe
 
 /** Attribute key exposing the [Job] of the plugin-hosted [SignalPoller] scan loop when `signals { ... }` is enabled. */
 public val SuspendoSignalPollerJobKey: AttributeKey<Job> = AttributeKey("SuspendoSignalPollerJob")
+
+/** Attribute key exposing the [Job] of the plugin-hosted [QueuePoller] scan loop when `queues { ... }` is enabled. */
+public val SuspendoQueuePollerJobKey: AttributeKey<Job> = AttributeKey("SuspendoQueuePollerJob")
 
 /** Opt-in scheduled workflows configuration (`schedules { ... }` on [SuspendoConfig], D16); disabled by default. */
 public class SchedulesConfig {
@@ -67,6 +74,19 @@ public class SignalsConfig {
 
     /** Re-invokes the workflow whose signal wait became ready (signal arrived or deadline elapsed). Required. */
     public var resume: (suspend (SignalWaitRecord) -> Unit)? = null
+}
+
+/** Opt-in durable queues poller configuration (`queues { ... }` on [SuspendoConfig], D18); disabled by default. */
+public class QueuesConfig {
+
+    /** How often [QueuePoller] scans for claimable queue items. Defaults to 200 ms (matching [QueuePoller]). */
+    public var scanInterval: Duration = 200.milliseconds
+
+    /** Lease duration per claimed queue item. Defaults to 30 seconds (matching [QueuePoller]). */
+    public var leaseDuration: Duration = 30.seconds
+
+    /** Code-declared queue consumer specs registered on [QueuePoller]. */
+    public val specs: MutableList<QueueSpec<*>> = mutableListOf()
 }
 
 internal fun installSchedulePoller(
@@ -132,6 +152,39 @@ internal fun installSignalPoller(application: Application, journal: Journal, sig
         scope.launch { resume(wait) }
     }
     application.bindPollerLifecycle(scope, SuspendoSignalPollerJobKey) { poller.start(scope) }
+}
+
+internal fun installQueuePoller(application: Application, journal: Journal, queues: QueuesConfig) {
+    require(queues.scanInterval.isPositive()) {
+        "Suspendo queues `scanInterval` must be positive, got ${queues.scanInterval}"
+    }
+    require(queues.leaseDuration.isPositive()) {
+        "Suspendo queues `leaseDuration` must be positive, got ${queues.leaseDuration}"
+    }
+    check(journal is QueueJournal) {
+        "Suspendo queues require a journal implementing dev.suspendo.core.QueueJournal " +
+            "(${journal::class.qualifiedName} does not) — use a capable backend or remove the queues block"
+    }
+
+    val scope = createPollerScope(application, "suspendo-queue-poller", "Suspendo queue poller failed")
+    val poller = QueuePoller(
+        journal = journal,
+        queues = queues.specs.toList(),
+        leaseDuration = queues.leaseDuration.toJavaDuration(),
+        clock = Clock.system,
+        scanInterval = queues.scanInterval.toJavaDuration(),
+    )
+    application.bindPollerLifecycle(scope, SuspendoQueuePollerJobKey) {
+        scope.launch {
+            while (isActive) {
+                runCatching { poller.pollOnce() }.onFailure { cause ->
+                    if (cause is CancellationException) throw cause
+                    application.log.error("Suspendo queue poll failed", cause)
+                }
+                delay(queues.scanInterval)
+            }
+        }
+    }
 }
 
 private fun createPollerScope(application: Application, name: String, errorMsg: String): CoroutineScope = CoroutineScope(

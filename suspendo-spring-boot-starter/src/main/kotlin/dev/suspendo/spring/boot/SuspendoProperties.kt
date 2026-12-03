@@ -41,6 +41,9 @@ public class SuspendoProperties {
     /** Signal wakeup poller settings (`suspendo.signals.*`). */
     public val signals: Poller = Poller()
 
+    /** Queue poller settings (`suspendo.queues.*`). */
+    public val queues: Queues = Queues()
+
     /** Nested properties for Micrometer metrics auto-binding (`suspendo.metrics.*`). */
     public class Metrics {
 
@@ -58,5 +61,15 @@ public class SuspendoProperties {
 
         /** Scan interval in milliseconds; 5000 by default (matching the Ktor plugin). */
         public var scanIntervalMillis: Long = 5000
+    }
+
+    /** Queue poller settings (`suspendo.queues.*`, D18). */
+    public class Queues {
+
+        /** Scan interval in milliseconds; 200 by default (matching `QueuePoller`). */
+        public var scanIntervalMillis: Long = 200
+
+        /** Lease duration per claimed item in milliseconds; 30000 by default (matching `QueuePoller`). */
+        public var leaseDurationMillis: Long = 30000
     }
 }

@@ -2,7 +2,12 @@ package dev.suspendo.spring.boot
 
 import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.QueueItemRecord
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
@@ -16,7 +21,9 @@ import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.WorkflowId
+import java.time.Duration
 import java.time.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
@@ -44,8 +51,11 @@ internal open class FakeJournal : Journal {
 
 internal open class PollerCapableFakeJournal(
     private val initialWaits: List<SignalWaitRecord> = emptyList(),
-) : FakeJournal(), ScheduleJournal, SignalJournal {
+    initialQueueItems: List<QueueItemRecord> = emptyList(),
+) : FakeJournal(), ScheduleJournal, SignalJournal, QueueJournal {
     private var polled = false
+    private val pendingItems = CopyOnWriteArrayList(initialQueueItems)
+    val completedItems = CopyOnWriteArrayList<QueueItemId>()
     override suspend fun upsertSchedule(spec: ScheduleSpec, now: Instant): ScheduleRecord = error("unused")
     override suspend fun lookupSchedule(id: ScheduleId): ScheduleRecord? = null
     override suspend fun listSchedules(): List<ScheduleRecord> = emptyList()
@@ -84,4 +94,22 @@ internal open class PollerCapableFakeJournal(
             emptyList()
         }
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> = emptyList()
+    override suspend fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult =
+        error("unused")
+    @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+    override suspend fun claimNextItem(
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: Duration,
+    ): QueueItemRecord? {
+        val next = pendingItems.firstOrNull { it.queueName == queueName } ?: return null
+        return if (pendingItems.remove(next)) next else null
+    }
+    override suspend fun completeItem(itemId: QueueItemId) {
+        completedItems.add(itemId)
+    }
+    override suspend fun failItem(itemId: QueueItemId) = Unit
+    override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
+    override suspend fun queueDepth(queueName: String): Long = pendingItems.count { it.queueName == queueName }.toLong()
 }
