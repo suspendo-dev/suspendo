@@ -740,6 +740,13 @@ public class PostgresJournal(
         }
     }
 
+    /** Returns the persisted queue item for [itemId], or `null` when it does not exist (D18, issue #108). */
+    override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresQueueStore.getQueueItem(connection, itemId)
+        }
+    }
+
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,

@@ -657,6 +657,11 @@ public class SqliteJournal(
         }
     }
 
+    /** Returns the persisted queue item for [itemId], or `null` when it does not exist (D18, issue #108). */
+    override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = read { database ->
+        SqliteQueueStore.getQueueItem(database, itemId)
+    }
+
     /** Lists persisted queue items in [queueName], optionally filtered by [status] (D18). */
     override suspend fun listQueueItems(
         queueName: String,

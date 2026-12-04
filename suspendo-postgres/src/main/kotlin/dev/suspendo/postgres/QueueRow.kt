@@ -100,6 +100,12 @@ private val LIST_QUEUE_ITEMS = """
     ORDER BY item_id ASC
 """.trimIndent()
 
+private val SELECT_QUEUE_ITEM_BY_ID = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE item_id = ?
+""".trimIndent()
+
 private val LIST_QUEUE_ITEMS_BY_STATUS = """
     SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
@@ -235,6 +241,13 @@ internal object PostgresQueueStore {
             }
         }
     }
+
+    /** Returns the persisted [QueueItemRecord] for [itemId], or `null` when it does not exist (issue #108). */
+    fun getQueueItem(connection: Connection, itemId: QueueItemId): QueueItemRecord? =
+        connection.prepareStatement(SELECT_QUEUE_ITEM_BY_ID).use { stmt ->
+            stmt.setLong(1, itemId.value)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toQueueItemRecord() else null }
+        }
 
     fun queueDepth(connection: Connection, queueName: String): Long =
         connection.prepareStatement(COUNT_PENDING_DEPTH).use { stmt ->

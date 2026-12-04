@@ -133,6 +133,9 @@ internal class InMemoryQueueStore(private val clock: Clock) {
             }
         }
 
+    /** Returns the persisted record for [itemId], or `null` when it does not exist (issue #108). */
+    fun getItem(itemId: QueueItemId): QueueItemRecord? = synchronized(lock) { items[itemId] }
+
     fun queueDepth(queueName: String): Long =
         synchronized(lock) {
             items.values.count { item ->
