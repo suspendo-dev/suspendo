@@ -88,7 +88,9 @@ internal fun QueueItemRecord.toDto(): QueueItemDto = QueueItemDto(
  * - `GET {basePath}/queues` — the host's registered [QueueSpec]s with PENDING `depth`
  *   and `dead` counts from `countQueueItems` (200 / 501);
  * - `GET {basePath}/queues/{queueName}/items?status=&limit=` — bounded item listing from
- *   `listQueueItems`, `limit` defaulting to 50 and capped at 500 (200 / 400 / 404 / 501);
+ *   `listQueueItems`, `limit` defaulting to 50 and capped at 500 — the resolved `limit`
+ *   is passed down and applied by the journal's backend query, never by `take()` on an
+ *   unbounded result (issue #136) (200 / 400 / 404 / 501);
  * - `POST {basePath}/queues/{queueName}/items/{itemId}/requeue` — maps `requeueItem`
  *   1:1 (202 REQUEUED / 404 NOT_FOUND / 409 NOT_TERMINAL);
  * - `POST {basePath}/queues/{queueName}/items/{itemId}/dead-letter` — applies
@@ -137,7 +139,9 @@ internal fun Route.suspendoQueueAdminRoutes(
  * parameter filters by exact [QueueItemStatus] name (absent — all statuses), and
  * `limit` defaults to [QUEUE_ITEMS_DEFAULT_LIMIT] and is capped at
  * [QUEUE_ITEMS_MAX_LIMIT]; unknown queues and invalid parameters are refused
- * before the journal is consulted.
+ * before the journal is consulted. The resolved `limit` is handed to
+ * [QueueJournal.listQueueItems], which applies it inside the backend query
+ * (issue #136).
  */
 private suspend fun ApplicationCall.handleQueueItemList(
     queueJournal: QueueJournal?,
@@ -153,7 +157,9 @@ private suspend fun ApplicationCall.handleQueueItemList(
         return
     }
     val (status, limit) = resolveQueueItemQuery() ?: return
-    val items = queueJournal.listQueueItems(queueName, status).take(limit)
+    // The limit is applied by the journal's backend query (`LIMIT ?`, issue #136) — the
+    // route never materializes an unbounded listing only to trim it with `take(limit)`.
+    val items = queueJournal.listQueueItems(queueName, status, limit)
     respond(HttpStatusCode.OK, items.map { it.toDto() })
 }
 

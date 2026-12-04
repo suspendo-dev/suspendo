@@ -47,6 +47,42 @@ public data class UpdateReplyRecord(
 )
 
 /**
+ * Widened outcome of [UpdateJournal.lookupUpdateReply] — the update-side poller
+ * contract (design notes, D20, question 5). The pre-D20 nullable return made
+ * "not yet replied" and "row gone" indistinguishable, so a caller polling a row
+ * that journal retention pruned would spin until its own timeout and then read
+ * a timeout `null`. The sealed result lets the poll tell the cases apart:
+ *
+ * - [Awaiting] — the update row exists but carries no durable reply yet (still
+ *   `PENDING`, consumed but unanswered): keep polling until the deadline.
+ * - [Replied] — the reply is durable on the replying wait row; [record] holds it.
+ * - [Missing] — no row exists for the update id. For a handle obtained from
+ *   [SendUpdateResult.Accepted] / [SendUpdateResult.Duplicate] the update
+ *   provably existed, so this is always "vanished after seen" — a retention
+ *   prune — and [UpdateHandle.reply] raises [UpdateReplyPrunedException]
+ *   immediately, never a spin.
+ *
+ * `null` stays reserved for **timeout** in every `…OrNull` variant of
+ * [UpdateHandle.reply]; a pruned reply is a typed failure, never a `null`.
+ */
+public sealed interface UpdateReplyLookup {
+
+    /** The update row exists but carries no durable reply yet — keep polling until the deadline. */
+    public data object Awaiting : UpdateReplyLookup
+
+    /** The reply is durable on the replying wait row; [record] carries the persisted reply. */
+    public data class Replied(public val record: UpdateReplyRecord) : UpdateReplyLookup
+
+    /**
+     * No update row exists for the polled id: the row was pruned by journal
+     * retention (D20) — for a handle from [SendUpdateResult.Accepted] /
+     * [SendUpdateResult.Duplicate] the update provably existed ("vanished after
+     * seen") — or the id never belonged to a persisted update.
+     */
+    public data object Missing : UpdateReplyLookup
+}
+
+/**
  * Typed outcome of [Suspendo.sendUpdate] / [UpdateJournal.sendUpdate] (design notes, D19),
  * mirroring [SendSignalResult].
  */
@@ -104,6 +140,12 @@ public class UpdateHandle(
      * timeout — an update that expired unconsumed never receives a reply and surfaces
      * as the same timeout `null` (the D18 `enqueueAndAwaitOrNull` convention).
      *
+     * A reply row that journal retention pruned mid-poll is **not** a timeout: the
+     * polled update provably existed (this handle came from
+     * [SendUpdateResult.Accepted] / [SendUpdateResult.Duplicate]), so the lookup's
+     * [UpdateReplyLookup.Missing] — "vanished after seen" (design notes, D20) —
+     * raises [UpdateReplyPrunedException] immediately, never a spin until the bound.
+     *
      * Both deadline halves of the update deadline pair are independent: this caller
      * poll bound, and the workflow-side wait deadline pinned by
      * [WorkflowContext.awaitUpdateOrNull] (D17) — either side expiring does not move
@@ -141,9 +183,13 @@ public class UpdateHandle(
         }
         val deadline = clock.now().plus(timeout)
         while (true) {
-            val record = journal.lookupUpdateReply(updateId)
-            if (record?.repliedAt != null) {
-                return decodeReplyPayload(record, serializer, codec)
+            // Vanished after seen (D20): the polled update provably existed when this
+            // handle was issued, so a missing row mid-poll is always a retention prune —
+            // typed failure, no spin; `null` stays reserved for the timeout.
+            when (val lookup = journal.lookupUpdateReply(updateId)) {
+                is UpdateReplyLookup.Replied -> return decodeReplyPayload(lookup.record, serializer, codec)
+                is UpdateReplyLookup.Missing -> throw UpdateReplyPrunedException(updateId)
+                is UpdateReplyLookup.Awaiting -> Unit
             }
             if (!clock.now().isBefore(deadline)) return null
             delayFn(pollInterval)
@@ -229,10 +275,18 @@ public interface UpdateJournal : SignalJournal {
     ): UpdateReplyStatus
 
     /**
-     * Read-only lookup backing [UpdateHandle.reply]'s poll: resolves [updateId] through
-     * its consumption record to the replying wait and returns that wait's durable reply,
-     * or `null` while the update is unconsumed (or unknown). `repliedAt == null` on a
-     * non-null record means the update was consumed but not yet replied.
+     * Read-only lookup backing [UpdateHandle.reply]'s poll: resolves [updateId]
+     * through its consumption record to the replying wait and answers with the
+     * widened D20 contract [UpdateReplyLookup]:
+     *
+     * - [UpdateReplyLookup.Replied] once the reply is durable on the replying wait
+     *   row ([UpdateReplyLookup.Replied.record] carries the persisted reply).
+     * - [UpdateReplyLookup.Awaiting] while the update row exists but carries no
+     *   durable reply yet — unconsumed (`PENDING`, including expired-unconsumed,
+     *   which stays recorded and terminal) or consumed but not yet answered.
+     * - [UpdateReplyLookup.Missing] when no row exists for [updateId] — journal
+     *   retention pruned it (D20 "vanished after seen") or the id never belonged
+     *   to a persisted update.
      */
-    public suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord?
+    public suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup
 }

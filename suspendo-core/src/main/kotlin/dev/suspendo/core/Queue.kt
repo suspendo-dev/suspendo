@@ -285,11 +285,22 @@ public interface QueueJournal {
 
     /**
      * Lists persisted items in [queueName], optionally filtered by [status], ordered by
-     * [QueueItemRecord.itemId] ascending.
+     * [QueueItemRecord.itemId] ascending — the monotonic insert order, i.e. FIFO enqueue
+     * order. (The claim order is `(updated_at, item_id)` because retries and requeues
+     * bump `updated_at`; the listing order stays stable across such transitions and is
+     * stated explicitly as `ORDER BY item_id ASC` in every backend's SQL.)
+     *
+     * When [limit] is non-null, the backend returns **at most the first [limit] rows of
+     * that same order**, applied inside the backend query (`LIMIT ?` on the SQL backends,
+     * early loop exit on the in-memory backend) so a bounded listing never materializes
+     * the unbounded result only to trim it (issue #136). A non-positive [limit] fails
+     * fast with [IllegalArgumentException], naming the parameter and the offending value;
+     * `null` — the default — keeps the unlimited listing exactly as before.
      */
     public suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus? = null,
+        limit: Int? = null,
     ): List<QueueItemRecord>
 
     /** Returns the number of [QueueItemStatus.PENDING] items currently waiting in [queueName]. */

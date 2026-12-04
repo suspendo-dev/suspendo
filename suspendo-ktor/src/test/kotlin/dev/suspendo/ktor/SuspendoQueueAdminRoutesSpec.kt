@@ -50,6 +50,33 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
         ): QueueItemRecord? = null
     }
 
+    /**
+     * Delegating stub that records the `limit` every `listQueueItems` call received
+     * (issue #136): pins that the route passes the RESOLVED limit down to the journal
+     * instead of trimming an unbounded result with `take(limit)`.
+     */
+    class RecordingQueueJournal(private val delegate: InMemoryJournal = InMemoryJournal()) :
+        Journal by delegate, RunListing by delegate, QueueJournal by delegate {
+        @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+        override suspend fun claimNextItem(
+            queueName: String,
+            maxConcurrency: Int,
+            workerId: String,
+            leaseDuration: Duration,
+        ): QueueItemRecord? = null
+
+        val receivedLimits = mutableListOf<Int?>()
+
+        override suspend fun listQueueItems(
+            queueName: String,
+            status: QueueItemStatus?,
+            limit: Int?,
+        ): List<QueueItemRecord> {
+            receivedLimits += limit
+            return delegate.listQueueItems(queueName, status, limit)
+        }
+    }
+
     /** Journal without the [QueueJournal] capability — every queue admin route must answer 501. */
     class ListingOnlyJournal(private val delegate: InMemoryJournal = InMemoryJournal()) :
         Journal by delegate, RunListing by delegate
@@ -166,6 +193,25 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
             unknown.status.value shouldBe 404
             Json.parseToJsonElement(unknown.bodyAsText()).jsonObject["error"]?.jsonPrimitive?.content shouldContain
                 "no queue 'nope'"
+        }
+    }
+
+    test("GET queue items passes the resolved limit to the journal instead of trimming an unbounded result") {
+        val journal = RecordingQueueJournal()
+        runBlocking { repeat(3) { index -> CoreSuspendo.enqueue(journal, "emails", "p$index") } }
+
+        adminTest({
+            this.journal = journal
+            admin { }
+            queues {
+                scanInterval = 60.seconds
+                specs += QueueSpec<String>(name = "emails", maxConcurrency = 2) { }
+            }
+        }) {
+            client.get("/admin/queues/emails/items") // no limit param -> the default 50
+            client.get("/admin/queues/emails/items?limit=2")
+            client.get("/admin/queues/emails/items?limit=9999") // capped at 500 before it reaches the journal
+            journal.receivedLimits shouldBe listOf(50, 2, 500)
         }
     }
 

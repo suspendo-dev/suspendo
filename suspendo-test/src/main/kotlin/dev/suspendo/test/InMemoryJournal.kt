@@ -45,7 +45,7 @@ import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.UpdateHandle
 import dev.suspendo.core.UpdateJournal
-import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.scheduleWorkflowId
@@ -382,8 +382,8 @@ public class InMemoryJournal(
         replyPayload: String?,
     ): UpdateReplyStatus = signalStore.recordReply(SignalWaitRef(workflowId, waitName), replyPayload, clock.now())
 
-    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
-    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = signalStore.lookupReply(updateId)
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19/D20). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup = signalStore.lookupReply(updateId)
 
     override suspend fun enqueue(
         queueName: String,
@@ -426,10 +426,12 @@ public class InMemoryJournal(
     /** Returns the persisted queue item for [itemId], or `null` when it does not exist (D18, issue #108). */
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = queueStore.getItem(itemId)
 
+    /** Lists queue items in insertion order, with an optional row cap honored during the scan (issue #136). */
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,
-    ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status)
+        limit: Int?,
+    ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status, limit)
 
     override suspend fun queueDepth(queueName: String): Long = queueStore.queueDepth(queueName)
 

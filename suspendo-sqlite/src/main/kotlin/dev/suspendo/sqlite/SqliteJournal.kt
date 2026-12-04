@@ -36,7 +36,7 @@ import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.UpdateJournal
-import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
@@ -634,8 +634,8 @@ public class SqliteJournal(
         )
     }
 
-    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
-    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? =
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19/D20). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup =
         read { database -> SqliteUpdateStore.lookupReply(database, updateId) }
 
     /** Persists a `PENDING` queue item inside `BEGIN IMMEDIATE`, deduplicating on [deduplicationKey] (D18). */
@@ -713,12 +713,13 @@ public class SqliteJournal(
         SqliteQueueStore.getQueueItem(database, itemId)
     }
 
-    /** Lists persisted queue items in [queueName], optionally filtered by [status] (D18). */
+    /** Lists persisted queue items in [queueName], with an optional backend-side row cap (D18, issue #136). */
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,
+        limit: Int?,
     ): List<QueueItemRecord> = read { database ->
-        SqliteQueueStore.listQueueItems(database, queueName, status)
+        SqliteQueueStore.listQueueItems(database, queueName, status, limit)
     }
 
     /** Returns the number of `PENDING` items in [queueName] (D18). */

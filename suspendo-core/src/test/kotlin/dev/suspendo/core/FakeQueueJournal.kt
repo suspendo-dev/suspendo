@@ -103,8 +103,16 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
 
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = items[itemId]
 
-    override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> =
-        items.values.filter { it.queueName == queueName && (status == null || it.status == status) }
+    override suspend fun listQueueItems(
+        queueName: String,
+        status: QueueItemStatus?,
+        limit: Int?,
+    ): List<QueueItemRecord> {
+        require(limit == null || limit > 0) { "limit must be positive when given, got $limit" }
+        return items.values
+            .filter { it.queueName == queueName && (status == null || it.status == status) }
+            .let { records -> if (limit == null) records else records.take(limit) }
+    }
 
     override suspend fun queueDepth(queueName: String): Long =
         items.values.count { it.queueName == queueName && it.status == QueueItemStatus.PENDING }.toLong()

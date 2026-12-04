@@ -6,6 +6,7 @@ import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.SignalWaitStatus
 import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
@@ -24,7 +25,8 @@ import java.util.UUID
  * must satisfy these cases. Updates ride the D17 signal storage — consumption,
  * FIFO, dedup, and wait deadlines are pinned by [AbstractSignalJournalContract]; this
  * contract pins the D19 additions: the `expires_at` bound, the reply columns, and the
- * reply lookup join behind [dev.suspendo.core.UpdateHandle.reply]'s poll.
+ * widened D20 reply lookup ([UpdateReplyLookup]) behind
+ * [dev.suspendo.core.UpdateHandle.reply]'s poll.
  *
  * Payload comparisons use semantic JSON equality (D13) so normalizing backends
  * (Postgres `jsonb`) and verbatim backends (SQLite `TEXT`, in-memory) share one contract.
@@ -45,8 +47,15 @@ public abstract class AbstractUpdateJournalContract(
 
         fun newWorkflow(tag: String): WorkflowId = WorkflowId("upd-$tag-${UUID.randomUUID()}")
 
-        test("an unconsumed (or unknown) update has no reply record") {
-            journal.lookupUpdateReply(newWorkflow("absent").hashCode().toLong()).shouldBeNull()
+        test("an unknown update id answers Missing (the D20 vanished-after-seen contract)") {
+            journal.lookupUpdateReply(newWorkflow("absent").hashCode().toLong()) shouldBe UpdateReplyLookup.Missing
+        }
+
+        test("an unconsumed (PENDING) update answers Awaiting: the row exists, the poll keeps waiting") {
+            val wf = newWorkflow("pending")
+            val sent = journal.sendUpdate(wf, "await", UPD_PAYLOAD)
+                .shouldBeInstanceOf<SendUpdateResult.Accepted>()
+            journal.lookupUpdateReply(sent.updateId) shouldBe UpdateReplyLookup.Awaiting
         }
 
         test("early update persists as PENDING and is consumed by the earliest-claim at the wait") {
@@ -56,7 +65,7 @@ public abstract class AbstractUpdateJournalContract(
             val sent = journal.sendUpdate(wf, "manager-approval", UPD_PAYLOAD)
                 .shouldBeInstanceOf<SendUpdateResult.Accepted>()
             journal.listSignals(wf, "manager-approval").single().status shouldBe SignalStatus.PENDING
-            journal.lookupUpdateReply(sent.updateId).shouldBeNull()
+            journal.lookupUpdateReply(sent.updateId) shouldBe UpdateReplyLookup.Awaiting
 
             val resolved = journal.resolveOrRegisterWait(ref, "manager-approval", deadline = null, now = baseTime)
             resolved.status shouldBe SignalWaitStatus.RESOLVED
@@ -149,19 +158,21 @@ public abstract class AbstractUpdateJournalContract(
             val sent = journal.sendUpdate(wf, "manager-approval", UPD_PAYLOAD)
                 .shouldBeInstanceOf<SendUpdateResult.Accepted>()
 
-            journal.lookupUpdateReply(sent.updateId).shouldBeNull()
+            // unconsumed: the row exists, the poll keeps waiting (D20 Awaiting)
+            journal.lookupUpdateReply(sent.updateId) shouldBe UpdateReplyLookup.Awaiting
 
             journal.resolveOrRegisterWait(ref, "manager-approval", deadline = null, now = baseTime)
                 .status shouldBe SignalWaitStatus.RESOLVED
-            val consumed = journal.lookupUpdateReply(sent.updateId).shouldNotBeNull()
-            consumed.workflowId shouldBe wf
-            consumed.waitName shouldBe "manager-approval"
-            consumed.repliedAt.shouldBeNull()
+            // consumed but not yet replied: still Awaiting (never a null record)
+            journal.lookupUpdateReply(sent.updateId) shouldBe UpdateReplyLookup.Awaiting
 
             journal.recordUpdateReply(wf, "manager-approval", UPD_PAYLOAD) shouldBe UpdateReplyStatus.RECORDED
-            val replied = journal.lookupUpdateReply(sent.updateId).shouldNotBeNull()
-            replied.repliedAt.shouldNotBeNull()
-            Json.parseToJsonElement(replied.replyPayload.shouldNotBeNull()) shouldBe
+            val replied = journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+            replied.record.updateId shouldBe sent.updateId
+            replied.record.workflowId shouldBe wf
+            replied.record.waitName shouldBe "manager-approval"
+            replied.record.repliedAt.shouldNotBeNull()
+            Json.parseToJsonElement(replied.record.replyPayload.shouldNotBeNull()) shouldBe
                 Json.parseToJsonElement(UPD_PAYLOAD)
         }
 
@@ -173,9 +184,9 @@ public abstract class AbstractUpdateJournalContract(
                 SignalWaitStatus.RESOLVED
             journal.recordUpdateReply(wf, "ping", null) shouldBe UpdateReplyStatus.RECORDED
 
-            val nullReply = journal.lookupUpdateReply(sent.updateId).shouldNotBeNull()
-            nullReply.replyPayload.shouldBeNull()
-            nullReply.repliedAt.shouldNotBeNull()
+            val nullReply = journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+            nullReply.record.replyPayload.shouldBeNull()
+            nullReply.record.repliedAt.shouldNotBeNull()
         }
 
         test("sendUpdate rejects workflows whose run-header is COMPLETED or FAILED without inserting a row") {
