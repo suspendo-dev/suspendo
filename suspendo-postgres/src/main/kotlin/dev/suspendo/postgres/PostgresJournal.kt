@@ -8,6 +8,7 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
@@ -777,6 +778,19 @@ public class PostgresJournal(
             PostgresQueueStore.deadLetterItem(connection, itemId)
         }
     }
+
+    /** Returns a terminal FAILED/DEAD item to PENDING at the FIFO tail (issue #122). */
+    override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = transaction(dataSource) { connection ->
+        PostgresQueueStore.requeueItem(connection, itemId)
+    }
+
+    /** Bounded per-status item count for gauges and admin listings (issue #122). */
+    override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long =
+        withContext(Dispatchers.IO) {
+            dataSource.connection.use { connection ->
+                PostgresQueueStore.countQueueItems(connection, queueName, status)
+            }
+        }
 
     /** Returns the persisted queue item for [itemId], or `null` when it does not exist (D18, issue #108). */
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = withContext(Dispatchers.IO) {

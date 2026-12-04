@@ -4,6 +4,7 @@ import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.queueWorkflowId
 import java.sql.Connection
@@ -135,6 +136,28 @@ private val COUNT_PENDING_DEPTH = """
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
 """.trimIndent()
 
+private val REQUEUE_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.PENDING.name}',
+        attempts = 0,
+        leased_by = NULL,
+        lease_until = NULL,
+        updated_at = ?
+    WHERE item_id = ? AND status IN ('${QueueItemStatus.FAILED.name}', '${QueueItemStatus.DEAD.name}')
+""".trimIndent()
+
+private val SELECT_QUEUE_ITEM_STATUS = """
+    SELECT status
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE item_id = ?
+""".trimIndent()
+
+private val COUNT_QUEUE_ITEMS_BY_STATUS = """
+    SELECT COUNT(*)
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = ?
+""".trimIndent()
+
 /** Transactional SQLite operations backing [SqliteJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
 // TooManyFunctions: the store mirrors the QueueJournal surface plus the issue-#106
 // failure-policy operations — one helper per SQL statement, by convention.
@@ -223,6 +246,33 @@ internal object SqliteQueueStore {
             stmt.executeUpdate()
         }
     }
+
+    /**
+     * Returns a terminal FAILED/DEAD item to PENDING with a fresh attempt budget, its
+     * lease cleared, and the clock's `updated_at` putting it at the FIFO tail (issue #122).
+     * When the guarded UPDATE matched no row, a read-back decides NOT_FOUND vs NOT_TERMINAL.
+     */
+    fun Connection.requeueItem(itemId: QueueItemId, nowMs: Long): RequeueResult {
+        prepareStatement(REQUEUE_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, nowMs)
+            stmt.setLong(2, itemId.value)
+            if (stmt.executeUpdate() > 0) return RequeueResult.REQUEUED
+        }
+        return prepareStatement(SELECT_QUEUE_ITEM_STATUS).use { stmt ->
+            stmt.setLong(1, itemId.value)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) RequeueResult.NOT_TERMINAL else RequeueResult.NOT_FOUND
+            }
+        }
+    }
+
+    /** Bounded per-status count for gauges and admin listings (issue #122). */
+    fun countQueueItems(connection: Connection, queueName: String, status: QueueItemStatus): Long =
+        connection.prepareStatement(COUNT_QUEUE_ITEMS_BY_STATUS).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setString(2, status.name)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+        }
 
     private fun countActiveRunning(connection: Connection, queueName: String, nowMs: Long): Int =
         connection.prepareStatement(COUNT_ACTIVE_RUNNING).use { stmt ->
