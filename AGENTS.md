@@ -245,7 +245,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-05 — RESUMED by owner: 0.5.0 released, M9 at 7 of 13, wave 3 in flight)
+## Current state (2026-12-05 — PAUSED by owner: M9 functional scope complete at 12 of 13, nothing in flight)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -317,19 +317,26 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (`update-roundtrip` → released 0.5.0), docs sweep (0.5.0 coordinates;
   M7/M8 headers; fixed a wrong "License: Apache-2.0" line on the docs
   landing page and 0.2.0-era banners on index/metrics).
-- **M9 — retention, queue ops & reach: IN PROGRESS, 7 of 13 closed** (milestone #9).
-  Done: D20 design (#118), retention engine (#119 — `RetentionOps` with a
-  dry-run count and a bounded prune, guarded header re-check, V8,
-  `QueueItemPrunedException`; PR #137), `requeueItem` + `countQueueItems`
-  (#122, PR #130), queue gauges (#123, PR #134), queue admin routes (#124,
-  PR #135), `suspendo-test` in `publishedModules` (#125, PR #132 — reaches
-  Maven Central with 0.6.0), announcement draft refresh (#126). Open: #120
-  (host wiring), #121 (guide), #136 (bounded `listQueueItems(limit)`), #138
-  (SQLite `RetentionOps` + the contract on a third backend), #139
-  (update-side `UpdateReplyPrunedException`), #140 (run start vs prune
-  window — reproduce first). **0.6.0 is blocked on #136, #138, #139 and
-  #140** (or an explicitly accepted, documented limitation); #120's
-  scheduled prune should not ship before #140 is resolved.
+- **M9 — retention, queue ops & reach: PAUSED, functional scope COMPLETE**
+  (12 of 13 closed; milestone #9). Done: D20 design (#118 + the #140
+  third-hard-part decision, docs PRs #65/#73), retention engine (#119, PR
+  #137), retention wiring (#120, PRs #147 Ktor + #148 Spring/Micrometer),
+  `requeueItem` + `countQueueItems` (#122, PR #130), queue gauges (#123,
+  PR #134), queue admin routes (#124, PR #135), bounded `listQueueItems(limit)`
+  (#136, PR #145), SQLite `RetentionOps` + the contract on a third backend
+  (#138, PR #146), update-side `UpdateReplyPrunedException` (#139, PR #144),
+  run-start-vs-prune hardening (#140 — reproduced in PR #143, fixed by
+  **guarded replay start** in PR #150: `Journal.touchWorkflowHeader` before
+  every journaled access until the first `markRunning`, typed
+  `WorkflowHistoryPrunedException` on a pruned-mid-replay invocation,
+  host-side finalization guarded via `WorkflowContext.finalizeRun`,
+  `markRunning` upserts the `RUNNING` header on every backend),
+  `suspendo-test` in `publishedModules` (#125, PR #132), announcement draft
+  refresh (#126). Open in the milestone: **#149** (wire the
+  run-start-vs-prune contract on SQLite — the engine's third backend; split
+  from #150 under the sizing rule) and **#121** (the retention guide —
+  written last so it documents the final semantics). The 0.6.0 release
+  train follows those two (all former blockers landed); expect 9 artifacts.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -339,20 +346,22 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **the owner resumed the pipeline on
-  2026-12-05** ("lets continue") after a pause in which everything in
-  flight was merged. **Wave 3 is in flight**: #138 (SQLite `RetentionOps`),
-  #139 (update-side poller contract) and #136 (bounded listings) in parallel
-  in disjoint zones, plus the **#140 reproduction** (test-only — it must
-  show or rule out the run-start-vs-prune window before any fix is chosen).
-  State: M1–M8 closed; **0.5.0** is the current Maven Central release (8
-  artifacts, MIT); `main` is at `0.6.0-SNAPSHOT`; M9 is at 7 of 13 (see
-  above). After wave 3 lands: decide the #140 mechanism from the
-  reproduction write-up (design note first), then #120 + #121; after that
-  the roadmap flips, the milestone close, and the 0.6.0 release train (same
-  playbook as 0.5.0 — merge the examples pin flip BEFORE the next-cycle
-  PR, because examples CI publishes library `main` to Maven Local; expect
-  9 artifacts this time, `suspendo-test` included).
+- Entry point for a new session: **the owner paused the pipeline on
+  2026-12-05** ("pause when finish current subagents") — every in-flight
+  agent finished and its work was merged; nothing is running. **Do not
+  launch anything until the owner says to continue.** State: M1–M8 closed;
+  **0.5.0** is the current Maven Central release (8 artifacts, MIT);
+  `main` is at `0.6.0-SNAPSHOT` carrying the whole M9 functional scope
+  (retention on all three backends + guarded replay start, queue operator
+  surface, `suspendo-test` ready to publish). M9 is at 12 of 13 (see
+  above). On resume, in this order: #149 (SQLite contract wiring, small) →
+  #121 (retention guide) → roadmap/milestone close → CHANGELOG `Unreleased`
+  entries for the whole milestone → the 0.6.0 release train (same playbook
+  as 0.5.0 — merge the examples pin flip BEFORE the next-cycle PR, because
+  examples CI publishes library `main` to Maven Local; expect 9 artifacts
+  this time, `suspendo-test` included). Verify #149 and #121 are still open
+  and re-check the shared `Journal`/journals files before launching —
+  a resumed wave must branch from the `main` that exists then.
   Candidates after M9: read-only query API and update-with-start
   (deferred by D19), outbound workflow events (DBOS `set_event` shape),
   queue priority / rate limits / bounded-depth rejection (deferred by
