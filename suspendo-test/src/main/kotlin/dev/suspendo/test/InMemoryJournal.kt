@@ -114,8 +114,31 @@ public class InMemoryJournal(
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
+    /**
+     * Upserts [ref]'s run-header to `RUNNING` (design notes, D20; issue #140) —
+     * the prune-excluded status and the guarded replay start's end marker,
+     * mirroring `PostgresJournal.markRunning`'s header write: a run whose step
+     * is in flight is a run in flight. `RUNNING` is still lease state (D5) for
+     * the step rows — nothing durable is recorded for those in-memory.
+     */
     override suspend fun markRunning(ref: StepRef) {
-        // RUNNING is lease state (design notes D5); nothing durable to record in-memory
+        synchronized(scheduleLock) {
+            workflowHeaders[ref.workflowId] = InMemoryRunHeader(StepStatus.RUNNING, clock.now())
+        }
+    }
+
+    /**
+     * Freshens [workflowId]'s run-header on this journal's [Clock] (design
+     * notes, D20 — the guarded replay start, issue #140): `true` when a header
+     * row exists (now freshened — the run's retention age has reset), `false`
+     * when no header row exists. No status change; the engine aborts a replay
+     * on the `false`-after-observation verdict instead of writing over pruned
+     * history.
+     */
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = synchronized(scheduleLock) {
+        val existing = workflowHeaders[workflowId] ?: return false
+        workflowHeaders[workflowId] = existing.copy(updatedAt = clock.now())
+        true
     }
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {

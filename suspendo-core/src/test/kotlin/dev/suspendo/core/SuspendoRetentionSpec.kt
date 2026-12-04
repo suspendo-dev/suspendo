@@ -20,6 +20,7 @@ class SuspendoRetentionSpec : FunSpec({
             override suspend fun markRunning(ref: StepRef) = Unit
             override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
             override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
+            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
         }
         shouldThrow<UnsupportedOperationException> {
             Suspendo.prune(bareJournal, Duration.ofHours(1))
@@ -70,7 +71,7 @@ private class FakeRetentionJournal : Journal, RetentionOps {
     override suspend fun markRunning(ref: StepRef) = Unit
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
-
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
     override suspend fun countPrunable(retention: Duration): Int {
         lastRetention = retention
         return 7

@@ -36,6 +36,15 @@ public class WorkflowContext internal constructor(
     private val declaredSignalWaitNames = mutableSetOf<String>()
 
     /**
+     * The guarded replay start (design notes, D20; issue #140): every journaled
+     * access of this invocation is admitted through this guard until the first
+     * [Journal.markRunning] makes the run-header prune-excluded. A prune that
+     * commits under a parked replay is detected at the next access and aborts
+     * the invocation with [WorkflowHistoryPrunedException] — never a write.
+     */
+    private val guard = ReplayGuard(journal, workflowId)
+
+    /**
      * Executes one durable step (design notes, D2 + D3 + D8 + D11).
      *
      * Journal semantics for `([workflowId], [name])`:
@@ -128,11 +137,11 @@ public class WorkflowContext internal constructor(
             throw DuplicateStepException(workflowId, name)
         }
         val ref = StepRef(workflowId, name)
-        val recorded = journal.lookup(ref)
+        val recorded = guard.access { journal.lookup(ref) }
         if (recorded is StepOutcome.Completed) {
             return recorded.payload
         }
-        return executeStepWithRetries(journal, delayFn, ref, timeout, retry, block)
+        return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, block)
     }
 
     /**
@@ -201,6 +210,7 @@ public class WorkflowContext internal constructor(
                 maxKeyAge = maxKeyAge,
                 delayFn = delayFn,
             ),
+            guard = guard,
             block = block,
         )
     }
@@ -243,13 +253,13 @@ public class WorkflowContext internal constructor(
         }
         if (duration.isZero) return // nothing to wait for — no journal write
         val ref = TimerRef(workflowId, name)
-        val timer = journal.lookupTimer(ref)
+        val timer = guard.access { journal.lookupTimer(ref) }
             ?: TimerRecord(ref, clock.now().plus(duration), TimerStatus.SCHEDULED)
-                .also { journal.scheduleTimer(it) }
+                .also { record -> guard.access { journal.scheduleTimer(record) } }
         if (timer.status == TimerStatus.FIRED || !clock.now().isBefore(timer.dueAt)) {
             // the deadline has passed (fired by the poller or elapsed between
             // replays): consume the timer and continue past the sleep
-            if (timer.status == TimerStatus.SCHEDULED) journal.markTimerFired(ref)
+            if (timer.status == TimerStatus.SCHEDULED) guard.access { journal.markTimerFired(ref) }
             return
         }
         throw WorkflowYieldedException(workflowId, YieldReason.Timer(ref))
@@ -400,7 +410,8 @@ public class WorkflowContext internal constructor(
                     "cannot reply to update wait '$name'",
             )
         val encoded = codec.encode(reply, serializer)
-        when (updateJournal.recordUpdateReply(workflowId, name, encoded)) {
+        val recorded = guard.access { updateJournal.recordUpdateReply(workflowId, name, encoded) }
+        when (recorded) {
             UpdateReplyStatus.RECORDED, UpdateReplyStatus.ALREADY_REPLIED -> Unit
             UpdateReplyStatus.NO_WAIT -> throw IllegalStateException(
                 "update reply for wait '$name' in workflow '$workflowId' has no resolved wait — " +
@@ -425,7 +436,7 @@ public class WorkflowContext internal constructor(
         if (!declaredSignalWaitNames.add(call.waitName)) {
             throw DuplicateSignalWaitException(workflowId, call.waitName)
         }
-        return call.execute(workflowId, journal, clock)
+        return guard.access { call.execute(workflowId, journal, clock) }
     }
 
     @PublishedApi
@@ -433,14 +444,38 @@ public class WorkflowContext internal constructor(
         if (!declaredSignalWaitNames.add(call.waitName)) {
             throw DuplicateSignalWaitException(workflowId, call.waitName)
         }
-        return call.execute(workflowId, journal, clock)
+        return guard.access { call.execute(workflowId, journal, clock) }
+    }
+
+    /**
+     * Runs a host-side terminal verdict — [write] — under the same guarded touch
+     * rule as every journaled access (design notes, D20; issue #140). Worker
+     * loops and pollers finalize a run **outside** any journaled access, in the
+     * gap between the invocation's last guarded touch and the verdict write; a
+     * prune committing inside that gap must not be overridden by the verdict.
+     * When this invocation observed the run's history (a touch found the
+     * header), [write] is admitted only if a fresh touch still finds it — a
+     * pruned header aborts with [WorkflowHistoryPrunedException] and [write]
+     * never runs, so the verdict cannot resurrect a header over emptied
+     * journal. An invocation that never observed a header (a first run, or a
+     * headerless legacy run the prune never selects) writes unconditionally —
+     * creating a header is the documented issue #60 finalization semantics.
+     *
+     * Call this inside the workflow body (the [WorkflowContext] receiver exists
+     * only there), immediately after the work whose verdict [write] records —
+     * the touch and the write then run back-to-back, with no user code in
+     * between.
+     */
+    public suspend fun finalizeRun(write: suspend () -> Unit) {
+        guard.admitFinalization(write)
     }
 }
 
 // LongParameterList: private retry driver for WorkflowContext.step — threads
-// journal, delay functor, and independent opt-in step knobs untouched.
+// the replay guard, journal, delay functor, and independent opt-in step knobs untouched.
 @Suppress("LongParameterList")
 private suspend fun executeStepWithRetries(
+    guard: ReplayGuard,
     journal: Journal,
     delayFn: suspend (KotlinDuration) -> Unit,
     ref: StepRef,
@@ -450,11 +485,18 @@ private suspend fun executeStepWithRetries(
 ): String? {
     val causes = mutableListOf<Throwable>()
     for (attempt in 1..retry.maxAttempts) {
-        journal.markRunning(ref)
+        // The guarded write (D20): the touch preceding this call is what makes
+        // the first markRunning safe — a prune that committed under the parked
+        // replay aborts here, before the header-resurrecting upsert. The first
+        // successful markRunning flips the header to the prune-excluded RUNNING
+        // and ends the guard for the rest of the invocation, including the
+        // backoff re-entries below.
+        guard.access { journal.markRunning(ref) }
+        guard.endAtMarkRunning()
         val result = runAttempt(timeout, block)
         if (result.isSuccess) {
             val payload = result.getOrNull()
-            journal.complete(ref, StepOutcome.Completed(payload))
+            guard.access { journal.complete(ref, StepOutcome.Completed(payload)) }
             return payload
         }
         val failure = result.exceptionOrNull() ?: error("failed step result without exception")
@@ -464,11 +506,83 @@ private suspend fun executeStepWithRetries(
             throw failure
         }
         val willRetry = attempt < retry.maxAttempts
-        journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt))
+        guard.access { journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt)) }
         causes += effectiveFailure
         if (willRetry) {
             delayFn(retry.delayAfter(attempt))
         }
     }
     throw exhaustedException(ref, causes)
+}
+
+/**
+ * The guarded replay start (design notes, D20; issue #140): a retention prune
+ * serializes against `AdminWriteOps.retry` but not against a **run start** — a
+ * direct re-invocation of a terminal id reads its history through lock-free
+ * `lookup`s and only later writes its first `markRunning`, and a prune winning
+ * that window leaves a live header over an emptied journal (the next replay
+ * re-executes completed steps). The guard closes the window: until the
+ * invocation's first [Journal.markRunning] flips the header to the
+ * prune-excluded `RUNNING`, every journaled access is admitted through
+ * [access], which touches the header ([Journal.touchWorkflowHeader]) first.
+ *
+ * Verdicts (D20): a touch finding the header (`true`) means fresh or freshened
+ * — continue, and the history is now *observed*; a touch finding no header
+ * before anything was observed means a first run (or a headerless legacy run,
+ * which the prune never selects) — continue, and the negative verdict is sticky
+ * (nothing can be pruned out from under reads that observe absence, so an
+ * ordinary first run pays exactly one touch); a touch finding no header after
+ * observation means the journal was pruned mid-replay — the invocation aborts
+ * with [WorkflowHistoryPrunedException] and never writes.
+ */
+internal class ReplayGuard(private val journal: Journal, private val workflowId: WorkflowId) {
+
+    /** True once a touch found the header — this invocation observed the run's history. */
+    private var historyObserved = false
+
+    /**
+     * True once the guard no longer admits accesses with a touch: either the
+     * first successful [Journal.markRunning] committed (the header is now
+     * RUNNING — prune-excluded), or the invocation's first touch found no
+     * header (a first run — the sticky negative verdict).
+     */
+    private var ended = false
+
+    /** Admits one journaled access — [block] — behind the touch verdict (D20). */
+    suspend fun <T> access(block: suspend () -> T): T {
+        if (ended) return block()
+        if (journal.touchWorkflowHeader(workflowId)) {
+            historyObserved = true
+        } else if (historyObserved) {
+            // The header this invocation watched was pruned mid-replay: the
+            // history its reads still trust is gone — abort, never write (D20).
+            throw WorkflowHistoryPrunedException(workflowId)
+        } else {
+            // A first run (or headerless legacy run): sticky negative verdict,
+            // an ordinary first run pays exactly one touch.
+            ended = true
+        }
+        return block()
+    }
+
+    /**
+     * The first successful [Journal.markRunning] makes the header RUNNING and
+     * ends the guard (D20) — called by the step driver right after the guarded
+     * write commits; idempotent for the retry backoff re-entries.
+     */
+    fun endAtMarkRunning() {
+        ended = true
+    }
+
+    /**
+     * Guarded finalization (D20): admits the host's terminal verdict [write]
+     * behind the same touch rule — observed history requires a header to still
+     * be there, otherwise the verdict must not resurrect it.
+     */
+    suspend fun admitFinalization(write: suspend () -> Unit) {
+        if (historyObserved && !journal.touchWorkflowHeader(workflowId)) {
+            throw WorkflowHistoryPrunedException(workflowId)
+        }
+        write()
+    }
 }

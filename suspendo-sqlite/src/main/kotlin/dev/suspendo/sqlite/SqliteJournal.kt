@@ -55,6 +55,19 @@ import kotlin.time.Duration.Companion.seconds
 public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_sqlite_journal.sql"
 
 /**
+ * The guarded replay start's primitive (design notes, D20; issue #140): one
+ * statement freshening the run-header's `updated_at` to the journal's own
+ * [Clock][dev.suspendo.core.Clock] — no status change, no lock held after the
+ * statement (the embedded analogue of the Postgres journal's DB-clock touch).
+ * A touch committing after a prune transaction's start defeats that prune's
+ * cutoff re-check (the run rolls back); a touch arriving after it commits
+ * matches no row, which is the pruned-mid-replay verdict the engine aborts on.
+ */
+private val TOUCH_WORKFLOW_HEADER = """
+    UPDATE $WORKFLOW_TABLE_NAME SET updated_at = ? WHERE workflow_id = ?
+""".trimIndent()
+
+/**
  * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
  * RUNNING rows count one more attempt (crash + replay), FAILED rows return to
  * RUNNING (failed is not terminal — the next attempt re-executes) with their
@@ -260,6 +273,28 @@ public class SqliteJournal(
                 statement.setLong(6, now)
                 statement.executeUpdate()
             }
+            // A run whose step is in flight is a run in flight (issue #60): the
+            // same transaction upserts the run-header to RUNNING — the
+            // prune-excluded status and the guarded replay start's end marker
+            // (design notes, D20; issue #140) — mirroring
+            // PostgresJournal.markRunning.
+            database.finishScheduledRunRow(ref.workflowId, StepStatus.RUNNING, now)
+        }
+    }
+
+    /**
+     * Freshens [workflowId]'s run-header on this journal's [Clock] (design
+     * notes, D20 — the guarded replay start, issue #140): `true` when a header
+     * row exists (now freshened — the run's retention age has reset), `false`
+     * when no header row exists. No status change; the engine aborts a replay
+     * on the `false`-after-observation verdict instead of writing over pruned
+     * history.
+     */
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = write { database ->
+        database.prepareStatement(TOUCH_WORKFLOW_HEADER).use { statement ->
+            statement.setLong(1, clock.now().toEpochMilli())
+            statement.setString(2, workflowId.value)
+            statement.executeUpdate() == 1
         }
     }
 

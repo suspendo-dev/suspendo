@@ -73,12 +73,17 @@ public class PostgresWorker(
             }
         }
         try {
-            Suspendo.workflow(workflowId, executionJournal, block = workflow)
-            // A normal return is the workflow-level verdict COMPLETED (issue
-            // #60): claimNext stops claiming this run's remaining rows, so a
-            // journaled step the body no longer calls is orphaned once, never
-            // re-claimed forever.
-            executionJournal.markWorkflowCompleted(workflowId)
+            Suspendo.workflow(workflowId, executionJournal) {
+                workflow()
+                // A normal return is the workflow-level verdict COMPLETED (issue
+                // #60): claimNext stops claiming this run's remaining rows, so a
+                // journaled step the body no longer calls is orphaned once, never
+                // re-claimed forever. The verdict is a journaled-context call now
+                // (guarded replay start, D20; issue #140): a run whose journal
+                // was pruned mid-invocation aborts here instead of resurrecting
+                // a header over the emptied history.
+                finalizeRun { executionJournal.markWorkflowCompleted(workflowId) }
+            }
         } finally {
             heartbeat.cancel()
         }

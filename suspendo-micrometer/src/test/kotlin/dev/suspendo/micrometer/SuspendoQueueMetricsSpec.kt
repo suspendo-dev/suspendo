@@ -24,6 +24,7 @@ private class BareJournal : Journal {
     override suspend fun lookup(ref: StepRef): StepOutcome? = null
 
     override suspend fun markRunning(ref: StepRef) = Unit
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
 
