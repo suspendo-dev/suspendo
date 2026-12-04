@@ -151,7 +151,7 @@ and loses the ref (incident 2026-12-01, PR #64 — recovered from
 confirmed, and re-point the PR at a restored branch (`git fetch origin
 pull/N/head`) if this ever happens again.
 
-Release mechanics (incidents 2026-12-01, tag v0.2.0):
+Release mechanics (incidents 2026-12-01 tag v0.2.0, 2026-12-04 tag v0.5.0):
 
 - A tag's workflow run executes the release.yml **from the tag's commit** —
   fixes merged to main after the tag was cut do not apply to that run. Cut
@@ -167,6 +167,15 @@ Release mechanics (incidents 2026-12-01, tag v0.2.0):
   signing failure repeats after re-setting a secret, reproduce locally
   first (`ORG_GRADLE_PROJECT_signingInMemoryKey=… ./gradlew
   :suspendo-core:signMavenPublication`) — the local error prints the value.
+- Maven Central can answer **429 Too Many Requests** to the release runner
+  while Gradle resolves Dokka/plugin artifacts (tag v0.5.0: the build died
+  in `:suspendo-core:dokkaGeneratePublicationHtml` 19 s in). That failure
+  happens **before any publish task**, so nothing was uploaded — confirm it
+  in the log (no `publishMavenPublicationToMavenCentralRepository` line,
+  no "Uploaded bundle to Central Portal" line), wait a minute or two, then
+  `gh run rerun <run-id> --failed`. If a run fails **after** the "Uploaded
+  bundle" line, the deployment already exists on the Portal: check its
+  state there before re-running.
 
 ### Task sizing (project rule)
 
@@ -211,7 +220,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-04 — M7+M8 closed, 0.4.0 released, 0.5.0 assembled on main)
+## Current state (2026-12-05 — 0.5.0 released, M9 open, first wave in flight)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -257,16 +266,16 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (#102), docs queues guide, queue-worker example (#14 — kill mid-job →
   restart → exactly-once + FIFO drain, live-verified). M6 milestone closed,
   #97/#100/#101 done.
-- **M7 — updates & queue polish: DONE** (unreleased on `main`, ships in
-  **0.5.0**). D19 updates design (GO), queue failure policy (#110 —
+- **M7 — updates & queue polish: DONE** (released in **0.5.0**, 2026-12-04).
+  D19 updates design (GO), queue failure policy (#110 —
   `QueueSpec.maxFailures` / `retryDelay`, attempt counter on the item row,
   terminal `QueueItemStatus.DEAD`, V6 migration, FIFO claim order
   `(updated_at, item_id)`), `enqueueAndAwait` (#111 — caller-side polling of
   the item row, typed `QueueItemFailedException`, `QueueJournal.getQueueItem`),
   announcement draft refreshed to 0.4.0 (still draft-only). M7 milestone
   closed, #105–#108 done.
-- **M8 — updates-with-result: DONE** (unreleased on `main`, ships in
-  **0.5.0**). Updates engine (#113 — `UpdateJournal` extending
+- **M8 — updates-with-result: DONE** (released in **0.5.0**, 2026-12-04).
+  Updates engine (#113 — `UpdateJournal` extending
   `SignalJournal`, V7 migration on the D17 tables, `awaitUpdate` /
   `replyUpdate` workflow-side, `sendUpdate` + `UpdateHandle.reply`
   producer-side, five D19 hard parts tested on real Postgres), docs updates
@@ -274,6 +283,27 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   waits), update-roundtrip example (examples PR #16 — kill mid-await →
   restart → still waiting, live-verified). M8 milestone closed,
   #112/#114/#115 done.
+- **0.5.0 release train: DONE** (2026-12-04). Release PR #117 (CHANGELOG
+  flip, version, README — also fixed the M3-era Roadmap paragraph and the
+  Postgres schema sentence), tag `v0.5.0` on f8daef5, release run green on
+  attempt 2 (attempt 1 hit a Maven Central 429 — see *Release mechanics*),
+  repo1 verified for all 8 artifacts, GitHub Release published, next-cycle
+  PR #127 (`0.6.0-SNAPSHOT` + fresh `Unreleased`), examples pin flip
+  (`update-roundtrip` → released 0.5.0), docs sweep (0.5.0 coordinates;
+  M7/M8 headers; fixed a wrong "License: Apache-2.0" line on the docs
+  landing page and 0.2.0-era banners on index/metrics).
+- **M9 — retention, queue ops & reach: IN PROGRESS** (milestone #9,
+  issues #118–#126). Retention: D20 design (#118, docs) → engine slice
+  (#119 — `RetentionOps`, bounded prune, safety invariants; alone on the
+  journal files) → host wiring (#120 — Ktor/Spring scheduled prune, admin
+  routes, Micrometer counter) → guide (#121). Queue operator story:
+  `requeueItem` + `countQueueItems` (#122) → queue gauges (#123) and
+  admin routes (#124). Reach: publish `suspendo-test` as the 9th artifact
+  (#125), announcement draft refresh (#126). Waves: #118/#122/#125/#126
+  are independent and run first; #119/#123/#124 follow their blockers;
+  #120/#121 come last. Docs-side branches that touch `comparison.md`,
+  `index.md`, or `roadmap.md` must branch from a docs `main` that already
+  contains the 0.5.0 sweep commit.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -283,18 +313,19 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M8 are CLOSED**; **0.4.0** is the
-  current Maven Central release; `main` is at `0.5.0-SNAPSHOT` carrying the
-  M7 + M8 features (queue failure policy, `enqueueAndAwait`,
-  updates-with-result). Next step is the 0.5.0 release train (release PR →
-  tag `v0.5.0` → repo1 → GitHub Release → next-cycle PR → examples/docs
-  sweep); the next milestone is not sliced. Candidate headlines: journal
-  retention/pruning of terminal runs, queue operator ops (requeue a `DEAD`
-  item, admin routes), read-only query API and update-with-start (deferred
-  by D19), queue priority / rate limits / bounded-depth rejection (deferred
-  by D18), versioning tooling (D10), web console, announcement publish
-  (owner's call — the 0.4.0-era draft in docs/announcement.md needs a 0.5.0
-  refresh first).
+- Entry point for a new session: **M1–M8 are CLOSED**; **0.5.0** is the
+  current Maven Central release (8 artifacts, MIT); `main` is at
+  `0.6.0-SNAPSHOT`. **M9 is open** (see above): check which of #118–#126
+  are still open, launch the ones whose blockers are merged, and keep
+  2–3 ready-to-start issues queued. After M9's functional scope closes:
+  roadmap flips, milestone close, then the 0.6.0 release train (same
+  playbook as 0.5.0 — merge the examples pin flip BEFORE the next-cycle
+  PR, because examples CI publishes library `main` to Maven Local).
+  Candidates after M9: read-only query API and update-with-start
+  (deferred by D19), outbound workflow events (DBOS `set_event` shape),
+  queue priority / rate limits / bounded-depth rejection (deferred by
+  D18), versioning tooling (D10), web console, announcement publish
+  (owner's call — the 0.5.0-era draft in docs/announcement.md).
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
