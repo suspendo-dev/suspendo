@@ -16,9 +16,15 @@ import kotlin.time.toKotlinDuration
  * via [QueueJournal.claimNextItem] and executing each claimed item as a normal
  * [Suspendo.workflow] under the deterministic [WorkflowId] `queue:<queueName>:<itemId>`.
  *
- * A failed consumer workflow marks its queue item [QueueItemStatus.FAILED] (releasing the
- * concurrency slot) and propagates the failure — no queue-level dead-letter or retry in 0.x
- * (step retries follow D8; mid-run crashes are re-adopted after [leaseDuration] expires).
+ * A failed consumer workflow journals the failure-policy outcome and propagates the
+ * exception (issue #106): with the default `maxFailures = 0` the item is marked
+ * [QueueItemStatus.FAILED] (unchanged 0.4 behavior); under an opt-in [QueueSpec.maxFailures]
+ * cap the item returns to [QueueItemStatus.PENDING] via [QueueJournal.retryItem] (attempt
+ * counter incremented, re-claimable after [QueueSpec.retryDelay]) until the cap is exceeded,
+ * then dead-letters to terminal [QueueItemStatus.DEAD] via [QueueJournal.deadLetterItem].
+ * The deterministic workflow id never changes, so a retried item resumes its journaled
+ * workflow — completed steps are skipped, not re-run. Mid-run crashes are re-adopted after
+ * [leaseDuration] expires; step retries inside one execution follow D8.
  *
  * Fails fast at construction with [UnsupportedOperationException] if [journal] does not
  * implement [QueueJournal].
@@ -87,7 +93,12 @@ public class QueuePoller(
 
     /**
      * Runs one already-claimed [item] inside [Suspendo.workflow] using [spec]'s codec and
-     * handler, then marks the item [QueueItemStatus.COMPLETED] or [QueueItemStatus.FAILED].
+     * handler, then journals the item outcome: [QueueItemStatus.COMPLETED] on success;
+     * on an unhandled failure [QueueItemStatus.FAILED] (no cap), a capped retry back to
+     * [QueueItemStatus.PENDING], or terminal [QueueItemStatus.DEAD] once
+     * [QueueSpec.maxFailures] attempts are exceeded (issue #106). The failure is
+     * rethrown in every failure branch so the calling scan aborts — the retried item
+     * is re-claimed by a later scan, never hot-looped inside one.
      */
     public suspend fun <T> executeClaimed(spec: QueueSpec<T>, item: QueueItemRecord) {
         val outcome = runCatching {
@@ -108,11 +119,21 @@ public class QueuePoller(
                     is WorkflowYieldedException -> Unit
                     is CancellationException -> throw cause
                     else -> {
-                        queueJournal.failItem(item.itemId)
+                        journalFailurePolicyOutcome(spec, item)
                         throw cause
                     }
                 }
             },
         )
+    }
+
+    /** Applies [spec]'s failure policy to a failed execution of [item] (issue #106). */
+    private suspend fun journalFailurePolicyOutcome(spec: QueueSpec<*>, item: QueueItemRecord) {
+        val attempts = item.attempts + 1
+        when {
+            spec.maxFailures <= 0 -> queueJournal.failItem(item.itemId)
+            attempts > spec.maxFailures -> queueJournal.deadLetterItem(item.itemId)
+            else -> queueJournal.retryItem(item.itemId, spec.retryDelay)
+        }
     }
 }

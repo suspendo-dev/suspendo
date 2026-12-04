@@ -364,6 +364,15 @@ public class InMemoryJournal(
         queueStore.finishItem(itemId, QueueItemStatus.FAILED)
     }
 
+    override suspend fun retryItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        queueStore.retryItem(itemId, retryDelay)
+    }
+
+    override suspend fun deadLetterItem(itemId: QueueItemId) {
+        queueStore.deadLetterItem(itemId)
+    }
+
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,

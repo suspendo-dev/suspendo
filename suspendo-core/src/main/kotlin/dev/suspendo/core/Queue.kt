@@ -32,6 +32,15 @@ public enum class QueueItemStatus {
 
     /** Consumer workflow exited with an unhandled failure; concurrency slot released. */
     FAILED,
+
+    /**
+     * Terminal dead-letter state (design notes, D18): the consumer workflow failed more
+     * than [QueueSpec.maxFailures] times, or the item was explicitly dead-lettered via
+     * [QueueJournal.deadLetterItem]. DEAD items hold no concurrency slot, never leave
+     * [QueueJournal.queueDepth], and are surfaced for inspection via
+     * [QueueJournal.listQueueItems].
+     */
+    DEAD,
 }
 
 /** One persisted durable queue item from `suspendo_queue_items` (design notes, D18). */
@@ -45,6 +54,13 @@ public data class QueueItemRecord(
     public val leasedBy: String? = null,
     public val leaseUntil: Instant? = null,
     public val enqueuedAt: Instant? = null,
+
+    /**
+     * Number of failed consumer executions recorded on the item row (issue #106).
+     * Incremented by [QueueJournal.retryItem]; the deterministic workflow id never
+     * encodes the attempt — a retried item resumes the same journaled workflow.
+     */
+    public val attempts: Int = 0,
 )
 
 /** Typed outcome of [Suspendo.enqueue] / [QueueJournal.enqueue] (design notes, D18). */
@@ -75,12 +91,24 @@ public sealed interface EnqueueResult {
  * Code-declared consumer specification for a named durable queue (design notes, D18).
  *
  * Registered on [QueuePoller] so the host owns the Kotlin [handler] lambda (D1/D16/D18).
+ *
+ * [maxFailures] opts the queue into the failure policy (issue #106): with the default `0`,
+ * a consumer workflow that exits with an unhandled failure marks its item
+ * [QueueItemStatus.FAILED] immediately (no retry, unchanged 0.4 behavior). With a positive
+ * cap, each failed execution increments the item's attempt counter and returns it to
+ * [QueueItemStatus.PENDING] for re-claim under the same deterministic workflow id
+ * (`queue:<queueName>:<itemId>` — the retried item resumes its journaled workflow); once
+ * the attempts exceed [maxFailures], the item transitions to terminal
+ * [QueueItemStatus.DEAD]. [retryDelay] gates how soon a retried item becomes claimable
+ * again (measured on the backend's own clock), so retries never hot-loop.
  */
-// LongParameterList: QueueSpec carries name, maxConcurrency, serializer, codec, and handler per D18.
+// LongParameterList: QueueSpec carries name, maxConcurrency, failure policy, serializer, codec, and handler per D18.
 @Suppress("LongParameterList")
 public class QueueSpec<T>(
     public val name: String,
     public val maxConcurrency: Int,
+    public val maxFailures: Int = 0,
+    public val retryDelay: Duration = Duration.ofSeconds(1),
     public val serializer: KSerializer<T>,
     public val codec: StepCodec = JsonStepCodec(),
     public val handler: suspend WorkflowContext.(T) -> Unit,
@@ -88,20 +116,26 @@ public class QueueSpec<T>(
     init {
         require(name.isNotBlank()) { "queue name must not be blank" }
         require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
+        require(maxFailures >= 0) { "maxFailures must not be negative, got $maxFailures" }
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
     }
 }
 
 /** Reified factory for [QueueSpec] deriving the [KSerializer] from [T] (D7/D18). */
-// LongParameterList: D18 factory signature (codec has a default).
+// LongParameterList: D18 factory signature (codec and failure policy have defaults).
 @Suppress("LongParameterList")
 public inline fun <reified T> QueueSpec(
     name: String,
     maxConcurrency: Int,
+    maxFailures: Int = 0,
+    retryDelay: Duration = Duration.ofSeconds(1),
     codec: StepCodec = JsonStepCodec(),
     noinline handler: suspend WorkflowContext.(T) -> Unit,
 ): QueueSpec<T> = QueueSpec(
     name = name,
     maxConcurrency = maxConcurrency,
+    maxFailures = maxFailures,
+    retryDelay = retryDelay,
     serializer = serializer(),
     codec = codec,
     handler = handler,
@@ -116,6 +150,10 @@ public inline fun <reified T> QueueSpec(
  * Calling [Suspendo.enqueue] or constructing [QueuePoller] on a backend without this
  * interface fails fast with [UnsupportedOperationException].
  */
+// TooManyFunctions: the six D18 operations plus the two issue-#106 failure-policy
+// operations are the queue capability's actual surface — splitting the interface
+// would force capability checks on every backend.
+@Suppress("TooManyFunctions")
 public interface QueueJournal {
 
     /**
@@ -154,6 +192,26 @@ public interface QueueJournal {
 
     /** Marks [itemId] [QueueItemStatus.FAILED] and releases its concurrency slot. */
     public suspend fun failItem(itemId: QueueItemId)
+
+    /**
+     * Returns [itemId] to [QueueItemStatus.PENDING] for re-claim after a failed consumer
+     * execution (issue #106): the attempt counter is incremented, the concurrency slot is
+     * released, and the item becomes claimable again once [retryDelay] has elapsed on the
+     * backend's own clock. A retried item keeps its original workflow id and FIFO position
+     * among newer pending items — it never jumps ahead of items enqueued before its
+     * failure. No-op when the item is not currently [QueueItemStatus.RUNNING].
+     */
+    public suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration)
+
+    /**
+     * Transitions [itemId] to terminal [QueueItemStatus.DEAD] (issue #106): the
+     * concurrency slot is released and the item stays inspectable via
+     * [listQueueItems] but is never claimed again. Serves both the exhausted
+     * [QueueSpec.maxFailures] cap (called by [QueuePoller]) and explicit operator
+     * dead-lettering of a stuck item. No-op when the item is already
+     * [QueueItemStatus.COMPLETED], [QueueItemStatus.FAILED], or [QueueItemStatus.DEAD].
+     */
+    public suspend fun deadLetterItem(itemId: QueueItemId)
 
     /**
      * Lists persisted items in [queueName], optionally filtered by [status], ordered by

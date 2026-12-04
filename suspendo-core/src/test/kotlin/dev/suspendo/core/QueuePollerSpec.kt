@@ -69,6 +69,113 @@ class QueuePollerSpec : FunSpec({
         shouldThrow<IllegalArgumentException> { Suspendo.enqueue(journal, "  ", "x") }
         shouldThrow<IllegalArgumentException> { Suspendo.enqueue(journal, "q", "x", deduplicationKey = " ") }
     }
+
+    test("QueueSpec validates negative maxFailures and negative retryDelay") {
+        shouldThrow<IllegalArgumentException> {
+            QueueSpec<String>("jobs", maxConcurrency = 1, maxFailures = -1) {}
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueueSpec<String>("jobs", maxConcurrency = 1, retryDelay = Duration.ofMillis(-5)) {}
+        }
+    }
+
+    test("failure policy retries a failed item up to maxFailures then dead-letters it") {
+        val journal = FakeQueueJournal()
+        val r1 = Suspendo.enqueue(journal, "jobs", "flaky").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("jobs", maxConcurrency = 1, maxFailures = 2, retryDelay = Duration.ZERO) {
+                    error("boom")
+                },
+            ),
+        )
+
+        // execution 1 fails -> retried (attempts=1); execution 2 fails -> retried (attempts=2);
+        // execution 3 fails -> cap exceeded -> terminal DEAD
+        repeat(2) { attempt ->
+            shouldThrow<IllegalStateException> { poller.pollOnce() }
+            journal.listQueueItems("jobs", QueueItemStatus.PENDING).single().attempts shouldBe attempt + 1
+        }
+        shouldThrow<IllegalStateException> { poller.pollOnce() }
+        val dead = journal.listQueueItems("jobs", QueueItemStatus.DEAD).single()
+        dead.itemId shouldBe r1.itemId
+        dead.workflowId shouldBe r1.workflowId
+        dead.attempts shouldBe 2
+        journal.queueDepth("jobs") shouldBe 0L
+    }
+
+    test("a retried item does not jump the queue ahead of older pending items") {
+        val journal = FakeQueueJournal()
+        val r1 = Suspendo.enqueue(journal, "jobs", "flaky").shouldBeInstanceOf<EnqueueResult.Accepted>()
+        val r2 = Suspendo.enqueue(journal, "jobs", "healthy").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        val seen = mutableListOf<String>()
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("jobs", maxConcurrency = 1, maxFailures = 1, retryDelay = Duration.ZERO) { payload ->
+                    seen.add(payload)
+                    if (payload == "flaky") error("boom")
+                },
+            ),
+        )
+
+        // scan 1: item r1 claimed, fails, re-queued -> the failure aborts the scan
+        shouldThrow<IllegalStateException> { poller.pollOnce() }
+        seen shouldBe listOf("flaky")
+
+        // scan 2: r2 (enqueued before r1's failure) drains first, then r1's retry fails
+        // again and exceeds maxFailures=1 -> terminal DEAD; the failure aborts the scan
+        shouldThrow<IllegalStateException> { poller.pollOnce() }
+        seen shouldBe listOf("flaky", "healthy", "flaky")
+
+        // scan 3: r1 is DEAD (never claimed again), r2 is COMPLETED — nothing claimable
+        poller.pollOnce() shouldBe emptyList()
+        seen shouldBe listOf("flaky", "healthy", "flaky")
+        journal.listQueueItems("jobs", QueueItemStatus.DEAD).map { it.itemId } shouldBe listOf(r1.itemId)
+        journal.listQueueItems("jobs", QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r2.itemId)
+    }
+
+    test("a retried item resumes the same journaled workflow, skipping completed steps") {
+        val journal = FakeQueueJournal()
+        val r1 = Suspendo.enqueue(journal, "jobs", "order-7").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        var stepARuns = 0
+        var stepBRuns = 0
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("jobs", maxConcurrency = 1, maxFailures = 3, retryDelay = Duration.ZERO) { payload ->
+                    step("a") {
+                        stepARuns++
+                        payload.uppercase()
+                    }
+                    step("b") {
+                        stepBRuns++
+                        if (stepBRuns == 1) error("boom on first execution")
+                        "b-done"
+                    }
+                },
+            ),
+        )
+
+        // execution 1: step a completes (journaled), step b fails -> item retried
+        shouldThrow<IllegalStateException> { poller.pollOnce() }
+        stepARuns shouldBe 1
+        stepBRuns shouldBe 1
+
+        // execution 2: SAME workflow id -> step a is skipped from the journal, step b re-runs
+        poller.pollOnce().map { it.itemId } shouldBe listOf(r1.itemId)
+        val completed = journal.listQueueItems("jobs", QueueItemStatus.COMPLETED).single()
+        completed.itemId shouldBe r1.itemId
+        completed.workflowId shouldBe r1.workflowId
+        completed.attempts shouldBe 1
+        stepARuns shouldBe 1
+        stepBRuns shouldBe 2
+        journal.lookup(StepRef(r1.workflowId, "a")) shouldBe StepOutcome.Completed("ORDER-7")
+    }
 })
 
 private class FakeQueueJournal : Journal, QueueJournal {
@@ -120,6 +227,27 @@ private class FakeQueueJournal : Journal, QueueJournal {
 
     override suspend fun failItem(itemId: QueueItemId) {
         items[itemId]?.let { items[itemId] = it.copy(status = QueueItemStatus.FAILED, leasedBy = null, leaseUntil = null) }
+    }
+
+    // Mirrors the real backends: the retried item re-enters PENDING at the BACK of the
+    // claim order (updated_at semantics) so it never jumps ahead of older pending items.
+    override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) {
+        val existing = items[itemId] ?: return
+        if (existing.status != QueueItemStatus.RUNNING) return
+        items.remove(itemId)
+        items[itemId] = existing.copy(
+            status = QueueItemStatus.PENDING,
+            leasedBy = null,
+            leaseUntil = null,
+            attempts = existing.attempts + 1,
+        )
+    }
+
+    override suspend fun deadLetterItem(itemId: QueueItemId) {
+        items[itemId]?.let { existing ->
+            if (existing.status != QueueItemStatus.PENDING && existing.status != QueueItemStatus.RUNNING) return
+            items[itemId] = existing.copy(status = QueueItemStatus.DEAD, leasedBy = null, leaseUntil = null)
+        }
     }
 
     override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> =

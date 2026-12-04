@@ -110,6 +110,8 @@ internal open class PollerCapableFakeJournal(
         completedItems.add(itemId)
     }
     override suspend fun failItem(itemId: QueueItemId) = Unit
+    override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = Unit
+    override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
     override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
     override suspend fun queueDepth(queueName: String): Long = pendingItems.count { it.queueName == queueName }.toLong()
 }

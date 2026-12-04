@@ -54,6 +54,9 @@ public const val SIGNALS_DDL_RESOURCE: String = "db/V4__create_signals.sql"
 /** Classpath location of the V5 DDL creating the durable queues table (D18); apply after V1. */
 public const val QUEUES_DDL_RESOURCE: String = "db/V5__create_queue_items.sql"
 
+/** Classpath location of the V6 DDL adding the queue failure-policy columns (D18, issue #106); apply after V5. */
+public const val QUEUE_FAILURE_POLICY_DDL_RESOURCE: String = "db/V6__queue_item_failure_policy.sql"
+
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
@@ -721,6 +724,19 @@ public class PostgresJournal(
     override suspend fun failItem(itemId: QueueItemId) {
         transaction(dataSource) { connection ->
             PostgresQueueStore.finishItem(connection, itemId, QueueItemStatus.FAILED)
+        }
+    }
+
+    override suspend fun retryItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        transaction(dataSource) { connection ->
+            PostgresQueueStore.retryItem(connection, itemId, retryDelay)
+        }
+    }
+
+    override suspend fun deadLetterItem(itemId: QueueItemId) {
+        transaction(dataSource) { connection ->
+            PostgresQueueStore.deadLetterItem(connection, itemId)
         }
     }
 

@@ -83,7 +83,9 @@ internal class InMemoryQueueStore(private val clock: Clock) {
                 (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
         }
         return expired ?: items.values.firstOrNull { item ->
-            item.queueName == queueName && item.status == QueueItemStatus.PENDING
+            item.queueName == queueName &&
+                item.status == QueueItemStatus.PENDING &&
+                (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
         }
     }
 
@@ -91,6 +93,36 @@ internal class InMemoryQueueStore(private val clock: Clock) {
         synchronized(lock) {
             val existing = items[itemId] ?: return
             items[itemId] = existing.copy(status = status, leasedBy = null, leaseUntil = null)
+        }
+    }
+
+    /**
+     * Returns a RUNNING item to PENDING with attempts+1 (issue #106). The item is
+     * re-inserted at the back of the store (mirroring the SQL backends' `updated_at`
+     * claim order: a retried item never jumps ahead of items enqueued before its
+     * failure) and gated on `lease_until = now + retryDelay` so re-claims wait out
+     * the backoff on the injected clock.
+     */
+    fun retryItem(itemId: QueueItemId, retryDelay: Duration) {
+        synchronized(lock) {
+            val existing = items[itemId] ?: return
+            if (existing.status != QueueItemStatus.RUNNING) return
+            items.remove(itemId)
+            items[itemId] = existing.copy(
+                status = QueueItemStatus.PENDING,
+                leasedBy = null,
+                leaseUntil = clock.now().plus(retryDelay),
+                attempts = existing.attempts + 1,
+            )
+        }
+    }
+
+    /** Transitions a PENDING or RUNNING item to terminal DEAD (issue #106). */
+    fun deadLetterItem(itemId: QueueItemId) {
+        synchronized(lock) {
+            val existing = items[itemId] ?: return
+            if (existing.status != QueueItemStatus.PENDING && existing.status != QueueItemStatus.RUNNING) return
+            items[itemId] = existing.copy(status = QueueItemStatus.DEAD, leasedBy = null, leaseUntil = null)
         }
     }
 

@@ -53,7 +53,10 @@ private val SELECT_NEXT_PENDING = """
     SELECT item_id
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
-    ORDER BY item_id ASC
+      AND (lease_until IS NULL OR lease_until <= now())
+    ORDER BY updated_at ASC,
+             CASE WHEN attempts > 0 THEN 1 ELSE 0 END ASC,
+             item_id ASC
     FOR UPDATE SKIP LOCKED
     LIMIT 1
 """.trimIndent()
@@ -65,7 +68,7 @@ private val LEASE_QUEUE_ITEM = """
         lease_until = now() + (? * interval '1 millisecond'),
         updated_at = now()
     WHERE item_id = ?
-    RETURNING item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    RETURNING item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
 """.trimIndent()
 
 private val FINISH_QUEUE_ITEM = """
@@ -74,15 +77,31 @@ private val FINISH_QUEUE_ITEM = """
     WHERE item_id = ?
 """.trimIndent()
 
+private val RETRY_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.PENDING.name}',
+        attempts = attempts + 1,
+        leased_by = NULL,
+        lease_until = now() + (? * interval '1 millisecond'),
+        updated_at = now()
+    WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
+""".trimIndent()
+
+private val DEAD_LETTER_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.DEAD.name}', leased_by = NULL, lease_until = NULL, updated_at = now()
+    WHERE item_id = ? AND status IN ('PENDING', 'RUNNING')
+""".trimIndent()
+
 private val LIST_QUEUE_ITEMS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
@@ -95,6 +114,9 @@ private val COUNT_PENDING_DEPTH = """
 """.trimIndent()
 
 /** Transactional SQL operations backing [PostgresJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
+// TooManyFunctions: the store mirrors the QueueJournal surface plus the issue-#106
+// failure-policy operations — one helper per SQL statement, by convention.
+@Suppress("TooManyFunctions")
 internal object PostgresQueueStore {
 
     // LongParameterList: internal store helper matching QueueJournal.enqueue.
@@ -180,6 +202,23 @@ internal object PostgresQueueStore {
         }
     }
 
+    /** Returns a RUNNING item to PENDING with attempts+1 and a DB-clock re-claim gate (issue #106). */
+    fun retryItem(connection: Connection, itemId: QueueItemId, retryDelay: Duration) {
+        connection.prepareStatement(RETRY_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, retryDelay.toMillis())
+            stmt.setLong(2, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /** Transitions a PENDING or RUNNING item to terminal DEAD (issue #106). */
+    fun deadLetterItem(connection: Connection, itemId: QueueItemId) {
+        connection.prepareStatement(DEAD_LETTER_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
     fun listQueueItems(
         connection: Connection,
         queueName: String,
@@ -219,5 +258,6 @@ internal object PostgresQueueStore {
         leasedBy = getString("leased_by"),
         leaseUntil = getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),
         enqueuedAt = getObject("enqueued_at", OffsetDateTime::class.java)?.toInstant(),
+        attempts = getInt("attempts"),
     )
 }
