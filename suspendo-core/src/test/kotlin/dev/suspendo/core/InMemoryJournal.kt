@@ -21,6 +21,10 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
+// LargeClass: the test backend mirrors the full journal protocol (Journal + timers +
+// every optional capability incl. D19 UpdateJournal) in one in-memory state machine —
+// splitting it would scatter the contract it must keep coherent.
+@Suppress("LargeClass")
 public class InMemoryJournal(
     private val clock: Clock = Clock.system,
 ) : Journal,
@@ -29,7 +33,8 @@ public class InMemoryJournal(
     SideEffectJournal,
     SideEffectResolutionOps,
     ScheduleJournal,
-    SignalJournal {
+    SignalJournal,
+    UpdateJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -46,6 +51,12 @@ public class InMemoryJournal(
     private val signals = mutableListOf<SignalRecord>()
     private val signalIdempotency = HashMap<Triple<WorkflowId, String, String>, Long>()
     private val signalWaits = HashMap<SignalWaitRef, SignalWaitRecord>()
+
+    /** D19 update expiry per signal row: once the clock passes it the row is terminal (never consumed). */
+    private val signalExpirations = HashMap<Long, Instant>()
+
+    /** D19 durable reply per wait row: `(replyPayload, repliedAt)` — first reply wins. */
+    private val updateReplies = HashMap<SignalWaitRef, Pair<String?, Instant>>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -301,7 +312,10 @@ public class InMemoryJournal(
         val wait = signalWaits.getOrPut(ref) { SignalWaitRecord(ref, signalName, deadline, SignalWaitStatus.WAITING) }
         if (wait.status != SignalWaitStatus.WAITING) return wait
         val idx = signals.indexOfFirst {
-            it.workflowId == ref.workflowId && it.signalName == wait.signalName && it.status == SignalStatus.PENDING
+            it.workflowId == ref.workflowId &&
+                it.signalName == wait.signalName &&
+                it.status == SignalStatus.PENDING &&
+                isConsumable(it.signalId, now)
         }
         if (idx >= 0) {
             val pending = signals[idx]
@@ -325,7 +339,8 @@ public class InMemoryJournal(
                     signals.any {
                         it.workflowId == wait.ref.workflowId &&
                             it.signalName == wait.signalName &&
-                            it.status == SignalStatus.PENDING
+                            it.status == SignalStatus.PENDING &&
+                            isConsumable(it.signalId, now)
                     } ||
                         (wait.deadline != null && !now.isBefore(wait.deadline))
                     )
@@ -337,6 +352,85 @@ public class InMemoryJournal(
         synchronized(signalLock) {
             signals.filter { it.workflowId == workflowId && (signalName == null || it.signalName == signalName) }
         }
+
+    @Suppress("LongParameterList") // mirrors UpdateJournal.sendUpdate
+    override suspend fun sendUpdate(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateResult = when (val sent = synchronizedUpdate(workflowId, updateName, payload, idempotencyKey, expiresAt)) {
+        is SendSignalResult.Accepted -> SendUpdateResult.Accepted(sent.signalId, UpdateHandle(sent.signalId, this))
+        is SendSignalResult.Duplicate -> SendUpdateResult.Duplicate(sent.signalId, UpdateHandle(sent.signalId, this))
+        is SendSignalResult.WorkflowAlreadyTerminal -> SendUpdateResult.WorkflowAlreadyTerminal(sent.workflowId)
+    }
+
+    /** D19: records the reply onto the resolved wait row — first reply wins, replays see ALREADY_REPLIED. */
+    override suspend fun recordUpdateReply(
+        workflowId: WorkflowId,
+        waitName: String,
+        replyPayload: String?,
+    ): UpdateReplyStatus = synchronized(signalLock) {
+        val wait = signalWaits[SignalWaitRef(workflowId, waitName)]
+        if (wait == null || wait.status != SignalWaitStatus.RESOLVED) {
+            return UpdateReplyStatus.NO_WAIT
+        }
+        val ref = SignalWaitRef(workflowId, waitName)
+        if (updateReplies.containsKey(ref)) {
+            return UpdateReplyStatus.ALREADY_REPLIED
+        }
+        updateReplies[ref] = replyPayload to clock.now()
+        UpdateReplyStatus.RECORDED
+    }
+
+    /** D19: resolves [updateId] through its consumption record to the replying wait row. */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = synchronized(signalLock) {
+        val update = signals.firstOrNull { it.signalId == updateId } ?: return null
+        val waitName = update.consumedByWait ?: return null
+        val reply = updateReplies[SignalWaitRef(update.workflowId, waitName)]
+        UpdateReplyRecord(
+            updateId = updateId,
+            workflowId = update.workflowId,
+            waitName = waitName,
+            replyPayload = reply?.first,
+            repliedAt = reply?.second,
+        )
+    }
+
+    /** Consumable while the journal clock is strictly before `expires_at`; signals (null) always are (D19). */
+    private fun isConsumable(signalId: Long, now: Instant): Boolean {
+        val expiresAt = signalExpirations[signalId] ?: return true
+        return now.isBefore(expiresAt)
+    }
+
+    @Suppress("LongParameterList")
+    private fun synchronizedUpdate(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendSignalResult = synchronized(signalLock) {
+        val header = synchronized(scheduleLock) { workflowHeaders[workflowId] }
+        if (header == StepStatus.COMPLETED || header == StepStatus.FAILED) {
+            return SendSignalResult.WorkflowAlreadyTerminal(workflowId)
+        }
+        if (idempotencyKey != null) {
+            val key = Triple(workflowId, updateName, idempotencyKey)
+            val existing = signalIdempotency[key]
+            if (existing != null) return SendSignalResult.Duplicate(existing)
+            val id = nextSignalId++
+            signals.add(SignalRecord(id, workflowId, updateName, idempotencyKey, payload, SignalStatus.PENDING))
+            signalIdempotency[key] = id
+            if (expiresAt != null) signalExpirations[id] = expiresAt
+            return SendSignalResult.Accepted(id)
+        }
+        val id = nextSignalId++
+        signals.add(SignalRecord(id, workflowId, updateName, null, payload, SignalStatus.PENDING))
+        if (expiresAt != null) signalExpirations[id] = expiresAt
+        SendSignalResult.Accepted(id)
+    }
 }
 
 @Suppress("LongParameterList")

@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
@@ -17,6 +18,10 @@ import kotlin.time.Duration as KotlinDuration
  * Concurrent `step` calls within one workflow are a later-milestone concern
  * (deferred to a later milestone — see the design notes, "Deferred (deliberately)").
  */
+// TooManyFunctions: awaitUpdate / awaitUpdateOrNull / replyUpdate (D19) extend the
+// durable-wait surface on the same receiver as the D17 signal waits — splitting the
+// updates off would fragment the API the yield model (D1/D2) requires to be one receiver.
+@Suppress("TooManyFunctions")
 public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
     private val journal: Journal,
@@ -305,6 +310,123 @@ public class WorkflowContext internal constructor(
     ): T? = resolveSignalWait(
         SignalCall(name, signalName, deadline, allowTimeout = true, serializer<T>(), codec),
     )
+
+    /**
+     * Durable update wait (design notes, D19): the update twin of [awaitSignal] — consumes
+     * the earliest `PENDING` update for `([workflowId], [updateName])` (FIFO) or registers a
+     * `WAITING` row and ends the invocation with [WorkflowYieldedException]
+     * ([YieldReason.Signal] — the D17 yield machinery byte-for-byte unchanged). Replays
+     * return the recorded payload deterministically (D2) via [codec] (D7).
+     *
+     * There is no busy rejection (D19 hard part 2): an update sent while this run is
+     * mid-step buffers as `PENDING` and is consumed at this, the run's next await point —
+     * an answer arrives when the run awaits, never mid-step. Updates sent for a run whose
+     * header is already terminal were rejected at the producer ([SendUpdateResult.WorkflowAlreadyTerminal]).
+     *
+     * Wait names are unique per workflow invocation ([DuplicateSignalWaitException]); they
+     * are shared with the [awaitSignal] registry because both wait kinds key the same
+     * D17 wait table.
+     */
+    @Suppress("UNCHECKED_CAST")
+    public suspend inline fun <reified T> awaitUpdate(
+        name: String,
+        updateName: String = name,
+        codec: StepCodec = JsonStepCodec(),
+    ): T = resolveUpdateWait(
+        SignalCall(name, updateName, deadline = null, allowTimeout = false, serializer<T>(), codec),
+    ) as T
+
+    /**
+     * Bounded durable update wait (design notes, D19 + D17): like [awaitUpdate], but pins a
+     * deadline of `clock.now() + timeout` on first registration (never shifted on replay —
+     * the workflow-side half of the D19 deadline pair). When the deadline elapses without an
+     * update, journals [SignalWaitStatus.TIMED_OUT] and returns `null` (including on all
+     * future replays).
+     */
+    // LongParameterList: optional updateName and codec defaults keep `awaitUpdateOrNull(name, timeout)` concise.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> awaitUpdateOrNull(
+        name: String,
+        timeout: KotlinDuration,
+        updateName: String = name,
+        codec: StepCodec = JsonStepCodec(),
+    ): T? = resolveUpdateWait(
+        SignalCall(
+            name,
+            updateName,
+            deadline = computeSignalDeadline(clock, timeout),
+            allowTimeout = true,
+            serializer = serializer<T>(),
+            codec = codec,
+        ),
+    )
+
+    /**
+     * Journals the reply for the update consumed at wait [name] onto that wait row
+     * (design notes, D19) — the durable answer [UpdateHandle.reply] polls for. The
+     * wait row exists and is resolved exactly when an earlier [awaitUpdate] returned
+     * at this [name], so on every replay this call finds the reply already recorded
+     * ([UpdateReplyStatus.ALREADY_REPLIED], first reply wins) and every replay
+     * observes the same reply per D2.
+     *
+     * Fails fast with [UnsupportedOperationException] if the backing [Journal] does not
+     * implement [UpdateJournal], and with [IllegalStateException] if no resolved wait
+     * exists at [name] (replying without a consumed update is a workflow-authoring drift).
+     */
+    public suspend inline fun <reified T> replyUpdate(
+        name: String,
+        reply: T?,
+        codec: StepCodec = JsonStepCodec(),
+    ) {
+        replyUpdate(name, reply, serializer<T>(), codec)
+    }
+
+    /**
+     * Explicit-serializer overload of [replyUpdate] (design notes, D7) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus codec default (same rationale as sendSignal).
+    @Suppress("LongParameterList")
+    public suspend fun <T> replyUpdate(
+        name: String,
+        reply: T?,
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+    ) {
+        require(name.isNotBlank()) { "update reply wait name must not be blank" }
+        val updateJournal = journal as? UpdateJournal
+            ?: throw UnsupportedOperationException(
+                "Journal backend ${journal::class.qualifiedName} does not implement UpdateJournal; " +
+                    "cannot reply to update wait '$name'",
+            )
+        val encoded = codec.encode(reply, serializer)
+        when (updateJournal.recordUpdateReply(workflowId, name, encoded)) {
+            UpdateReplyStatus.RECORDED, UpdateReplyStatus.ALREADY_REPLIED -> Unit
+            UpdateReplyStatus.NO_WAIT -> throw IllegalStateException(
+                "update reply for wait '$name' in workflow '$workflowId' has no resolved wait — " +
+                    "replyUpdate must follow a consumed awaitUpdate at the same wait name",
+            )
+        }
+    }
+
+    /**
+     * Update twin of [resolveSignalWait]: enforces the [UpdateJournal] capability
+     * (fail-fast posture, D19), then reuses the D17 wait state machine unchanged —
+     * an update wait **is** a signal wait keyed by `signal_name = updateName`.
+     */
+    @PublishedApi
+    internal suspend fun <T> resolveUpdateWait(call: SignalCall<T>): T? {
+        if (journal !is UpdateJournal) {
+            throw UnsupportedOperationException(
+                "Journal backend ${journal::class.qualifiedName} does not implement UpdateJournal; " +
+                    "cannot await update '${call.signalName}' at wait '${call.waitName}'",
+            )
+        }
+        if (!declaredSignalWaitNames.add(call.waitName)) {
+            throw DuplicateSignalWaitException(workflowId, call.waitName)
+        }
+        return call.execute(workflowId, journal, clock)
+    }
 
     @PublishedApi
     internal suspend fun <T> resolveSignalWait(call: SignalCall<T>): T? {

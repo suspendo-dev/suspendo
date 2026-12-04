@@ -6,6 +6,8 @@ import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitRecord
 import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.SignalWaitStatus
+import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import java.time.Instant
 
@@ -17,14 +19,22 @@ internal class InMemorySignalStore(
     private var nextSignalId: Long = 1L
     private val signals = mutableListOf<SignalRecord>()
     private val idempotencyIndex = HashMap<Triple<WorkflowId, String, String>, Long>()
+
+    /** D19 update expiry per signal row: once [now] passes it the row is terminal (never consumed). */
+    private val expirations = HashMap<Long, Instant>()
+
     private val waits = HashMap<SignalWaitRef, SignalWaitRecord>()
 
-    @Suppress("LongParameterList") // mirrors SignalJournal.sendSignal
+    /** D19 durable reply per wait row: `(replyPayload, repliedAt)` — first reply wins. */
+    private val replies = HashMap<SignalWaitRef, Pair<String?, Instant>>()
+
+    @Suppress("LongParameterList") // mirrors SignalJournal.sendSignal + the D19 expires_at knob
     fun send(
         workflowId: WorkflowId,
         signalName: String,
         payload: String?,
         idempotencyKey: String?,
+        expiresAt: Instant? = null,
     ): SendSignalResult = synchronized(lock) {
         if (isWorkflowTerminal(workflowId)) {
             return SendSignalResult.WorkflowAlreadyTerminal(workflowId)
@@ -37,11 +47,13 @@ internal class InMemorySignalStore(
             }
             val id = nextSignalId++
             signals.add(SignalRecord(id, workflowId, signalName, idempotencyKey, payload, SignalStatus.PENDING))
+            if (expiresAt != null) expirations[id] = expiresAt
             idempotencyIndex[dedupKey] = id
             return SendSignalResult.Accepted(id)
         }
         val id = nextSignalId++
         signals.add(SignalRecord(id, workflowId, signalName, null, payload, SignalStatus.PENDING))
+        if (expiresAt != null) expirations[id] = expiresAt
         SendSignalResult.Accepted(id)
     }
 
@@ -59,7 +71,10 @@ internal class InMemorySignalStore(
             return wait
         }
         val pendingIdx = signals.indexOfFirst {
-            it.workflowId == ref.workflowId && it.signalName == wait.signalName && it.status == SignalStatus.PENDING
+            it.workflowId == ref.workflowId &&
+                it.signalName == wait.signalName &&
+                it.status == SignalStatus.PENDING &&
+                isConsumable(it.signalId, now)
         }
         if (pendingIdx >= 0) {
             val pending = signals[pendingIdx]
@@ -83,7 +98,8 @@ internal class InMemorySignalStore(
                     signals.any {
                         it.workflowId == wait.ref.workflowId &&
                             it.signalName == wait.signalName &&
-                            it.status == SignalStatus.PENDING
+                            it.status == SignalStatus.PENDING &&
+                            isConsumable(it.signalId, now)
                     } ||
                         (wait.deadline != null && !now.isBefore(wait.deadline))
                     )
@@ -93,5 +109,39 @@ internal class InMemorySignalStore(
 
     fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> = synchronized(lock) {
         signals.filter { it.workflowId == workflowId && (signalName == null || it.signalName == signalName) }
+    }
+
+    /** D19: records the reply onto the resolved wait row — first reply wins, replays see ALREADY_REPLIED. */
+    fun recordReply(ref: SignalWaitRef, replyPayload: String?, now: Instant): UpdateReplyStatus =
+        synchronized(lock) {
+            val wait = waits[ref]
+            if (wait == null || wait.status != SignalWaitStatus.RESOLVED) {
+                return UpdateReplyStatus.NO_WAIT
+            }
+            if (replies.containsKey(ref)) {
+                return UpdateReplyStatus.ALREADY_REPLIED
+            }
+            replies[ref] = replyPayload to now
+            UpdateReplyStatus.RECORDED
+        }
+
+    /** D19: resolves [updateId] through its consumption record to the replying wait row. */
+    fun lookupReply(updateId: Long): UpdateReplyRecord? = synchronized(lock) {
+        val update = signals.firstOrNull { it.signalId == updateId } ?: return null
+        val waitName = update.consumedByWait ?: return null
+        val reply = replies[SignalWaitRef(update.workflowId, waitName)]
+        UpdateReplyRecord(
+            updateId = updateId,
+            workflowId = update.workflowId,
+            waitName = waitName,
+            replyPayload = reply?.first,
+            repliedAt = reply?.second,
+        )
+    }
+
+    /** D19: consumable while the backend clock is strictly before `expires_at`; signals (null) always are. */
+    private fun isConsumable(signalId: Long, now: Instant): Boolean {
+        val expiresAt = expirations[signalId] ?: return true
+        return now.isBefore(expiresAt)
     }
 }

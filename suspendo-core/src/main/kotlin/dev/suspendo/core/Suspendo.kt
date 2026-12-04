@@ -202,6 +202,84 @@ public object Suspendo {
     }
 
     /**
+     * Sends an update-with-result to [workflowId] under [updateName] carrying [payload]
+     * serialized via [codec] (design notes, D7 + D19) — the question channel the
+     * fire-and-forget [sendSignal] lacks. The returned [SendUpdateResult] carries an
+     * [UpdateHandle] whose `reply(timeout)` polls the durable reply the workflow writes
+     * via [WorkflowContext.replyUpdate] (the DBOS `get_event` pattern — a plain poll,
+     * never a caller-side yield).
+     *
+     * - Early updates (arriving before the run reaches its `awaitUpdate`) persist as
+     *   `PENDING`, bounded by [expiresAt]: once the backend clock passes it the update is
+     *   terminal — never consumed by a later wait, never dropped silently; a `null`
+     *   [expiresAt] leaves it open-ended like a D17 signal (D19 hard part 1).
+     * - There is no busy rejection (D19 hard part 2): an update sent while the run is
+     *   mid-step buffers until the run's next await point — the honest price is latency,
+     *   an answer arrives only when the run next awaits. Rejection happens only against
+     *   terminal run headers ([SendUpdateResult.WorkflowAlreadyTerminal], the D17 check).
+     * - Supplying [idempotencyKey] deduplicates retries for the same
+     *   `(workflowId, updateName, idempotencyKey)` across `PENDING` and consumed updates
+     *   ([SendUpdateResult.Duplicate] carries the original id; both callers read the same
+     *   journaled reply, D19 hard part 3).
+     * - Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     *   [UpdateJournal].
+     *
+     * Structural exclusions (documented on [UpdateHandle]): never call
+     * [UpdateHandle.reply] inside a workflow body (replay-nondeterministic, D1/D2);
+     * workflow-to-workflow request/response composes from two signals instead.
+     */
+    // LongParameterList: idempotencyKey, codec, and expiresAt are optional D19/D7 producer
+    // knobs with sensible defaults; callers use named arguments (same rationale as sendSignal).
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> sendUpdate(
+        journal: Journal,
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: T?,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        expiresAt: Instant? = null,
+    ): SendUpdateResult = sendUpdate(
+        journal = journal,
+        workflowId = workflowId,
+        updateName = updateName,
+        payload = payload,
+        serializer = serializer(),
+        idempotencyKey = idempotencyKey,
+        codec = codec,
+        expiresAt = expiresAt,
+    )
+
+    /**
+     * Explicit-serializer overload of [sendUpdate] (design notes, D7 + D19) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus the optional idempotencyKey, codec, and
+    // expiresAt producer knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <T> sendUpdate(
+        journal: Journal,
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: T?,
+        serializer: KSerializer<T>,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        expiresAt: Instant? = null,
+    ): SendUpdateResult {
+        require(updateName.isNotBlank()) { "updateName must not be blank" }
+        require(idempotencyKey == null || idempotencyKey.isNotBlank()) {
+            "idempotencyKey must not be blank when provided"
+        }
+        val updateJournal = journal as? UpdateJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement UpdateJournal",
+            )
+        val encoded = codec.encode(payload, serializer)
+        return updateJournal.sendUpdate(workflowId, updateName, encoded, idempotencyKey, expiresAt)
+    }
+
+    /**
      * Enqueues a durable work item onto [queueName] carrying [payload] serialized via [codec]
      * (design notes, D7 + D18).
      *

@@ -41,16 +41,20 @@ private val INSERT_WAIT_IF_ABSENT = """
     ON CONFLICT (workflow_id, wait_name) DO NOTHING
 """.trimIndent()
 
-private val SELECT_WAIT = """
+/** Wait-row read shared by the D17 machinery and the D19 reply recording (UpdateRow.kt). */
+internal val SELECT_WAIT = """
     SELECT workflow_id, wait_name, signal_name, deadline, status, resolved_payload
     FROM $SIGNAL_WAITS_TABLE_NAME
     WHERE workflow_id = ? AND wait_name = ?
 """.trimIndent()
 
+// D19: a PENDING row whose expires_at has passed (journal clock) is terminal —
+// the claim skips it, so an expired update is never consumed late. Signals keep it NULL.
 private val SELECT_EARLIEST_PENDING_SIGNAL = """
     SELECT signal_id, payload
     FROM $SIGNALS_TABLE_NAME
     WHERE workflow_id = ? AND signal_name = ? AND status = '${SignalStatus.PENDING.name}'
+      AND (expires_at IS NULL OR expires_at > ?)
     ORDER BY signal_id ASC
     LIMIT 1
 """.trimIndent()
@@ -73,6 +77,8 @@ private val TIMEOUT_WAIT = """
     WHERE workflow_id = ? AND wait_name = ? AND status = '${SignalWaitStatus.WAITING.name}'
 """.trimIndent()
 
+// D19: the wakeup arm ignores PENDING rows past their expires_at (journal clock) —
+// an expired update must not wake a wait that can never consume it.
 private val POLL_DUE_SIGNAL_WAITS = """
     SELECT w.workflow_id, w.wait_name, w.signal_name, w.deadline, w.status, w.resolved_payload
     FROM $SIGNAL_WAITS_TABLE_NAME w
@@ -83,6 +89,7 @@ private val POLL_DUE_SIGNAL_WAITS = """
               WHERE s.workflow_id = w.workflow_id
                 AND s.signal_name = w.signal_name
                 AND s.status = '${SignalStatus.PENDING.name}'
+                AND (s.expires_at IS NULL OR s.expires_at > ?)
           )
           OR (w.deadline IS NOT NULL AND w.deadline <= ?)
       )
@@ -202,6 +209,7 @@ internal object SqliteSignalStore {
     internal fun pollDueWaits(connection: Connection, now: Instant): List<SignalWaitRecord> =
         connection.prepareStatement(POLL_DUE_SIGNAL_WAITS).use { statement ->
             statement.setLong(1, now.toEpochMilli())
+            statement.setLong(2, now.toEpochMilli())
             statement.executeQuery().use { rows ->
                 buildList { while (rows.next()) add(rows.toSignalWaitRecord()) }
             }
@@ -230,6 +238,7 @@ internal object SqliteSignalStore {
         val pending = connection.prepareStatement(SELECT_EARLIEST_PENDING_SIGNAL).use { statement ->
             statement.setString(1, wait.ref.workflowId.value)
             statement.setString(2, wait.signalName)
+            statement.setLong(3, nowMs)
             statement.executeQuery().use { rows ->
                 if (rows.next()) rows.getLong("signal_id") to rows.getString("payload") else null
             }

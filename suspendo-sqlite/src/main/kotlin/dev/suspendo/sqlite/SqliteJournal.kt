@@ -15,6 +15,7 @@ import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SendSignalResult
+import dev.suspendo.core.SendUpdateResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -31,6 +32,9 @@ import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
+import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -220,6 +224,7 @@ public class SqliteJournal(
     SideEffectResolutionOps,
     ScheduleJournal,
     SignalJournal,
+    UpdateJournal,
     QueueJournal,
     AutoCloseable {
 
@@ -597,6 +602,38 @@ public class SqliteJournal(
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
         read { database -> SqliteSignalStore.listSignals(database, workflowId, signalName) }
 
+    /** Persists a `PENDING` update with terminal-run rejection, dedup, and `expires_at` bound (D19). */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdate
+    override suspend fun sendUpdate(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateResult = write { database ->
+        SqliteUpdateStore.send(
+            database,
+            this,
+            SqliteSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt, clock.now().toEpochMilli()),
+        )
+    }
+
+    /** Records the reply onto the resolved wait row, first reply wins (D19). */
+    override suspend fun recordUpdateReply(
+        workflowId: WorkflowId,
+        waitName: String,
+        replyPayload: String?,
+    ): UpdateReplyStatus = write { database ->
+        SqliteUpdateStore.recordReply(
+            database,
+            SqliteUpdateReplyWrite(workflowId, waitName, replyPayload, clock.now().toEpochMilli()),
+        )
+    }
+
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? =
+        read { database -> SqliteUpdateStore.lookupReply(database, updateId) }
+
     /** Persists a `PENDING` queue item inside `BEGIN IMMEDIATE`, deduplicating on [deduplicationKey] (D18). */
     override suspend fun enqueue(
         queueName: String,
@@ -737,6 +774,7 @@ private fun openSqliteConnection(jdbcUrl: String): Connection {
 
 private fun ensureSqliteSchema(connection: Connection) {
     migrateQueueItemsToFailurePolicy(connection)
+    migrateSignalTablesToUpdateReplies(connection)
     val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
         ?.use { stream -> stream.readBytes().decodeToString() }
         ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
@@ -744,6 +782,47 @@ private fun ensureSqliteSchema(connection: Connection) {
         connection.createStatement().use { statement -> statement.execute(sql) }
     }
 }
+
+/**
+ * In-place upgrade of the D17 signal tables for updates-with-result (D19, issue #112):
+ * pre-V7 databases lack `reply_payload` / `replied_at` on `suspendo_signal_waits` and
+ * `expires_at` on `suspendo_signals`. All three columns are nullable, so SQLite's
+ * `ALTER TABLE ADD COLUMN` upgrades them in place — no rebuild needed. Fresh databases
+ * are created at the final shape by the resource DDL and skip the migration.
+ */
+private fun migrateSignalTablesToUpdateReplies(connection: Connection) {
+    val upgrades = listOf(
+        SqliteColumnUpgrade(
+            SIGNAL_WAITS_TABLE_NAME,
+            UPDATE_REPLY_PAYLOAD_COLUMN,
+            "ALTER TABLE $SIGNAL_WAITS_TABLE_NAME ADD COLUMN reply_payload TEXT NULL",
+        ),
+        SqliteColumnUpgrade(
+            SIGNAL_WAITS_TABLE_NAME,
+            UPDATE_REPLIED_AT_COLUMN,
+            "ALTER TABLE $SIGNAL_WAITS_TABLE_NAME ADD COLUMN replied_at INTEGER NULL",
+        ),
+        SqliteColumnUpgrade(
+            SIGNALS_TABLE_NAME,
+            SIGNAL_EXPIRES_AT_COLUMN,
+            "ALTER TABLE $SIGNALS_TABLE_NAME ADD COLUMN expires_at INTEGER NULL",
+        ),
+    )
+    for (upgrade in upgrades) {
+        val columns = connection.createStatement().use { statement ->
+            statement.executeQuery("PRAGMA table_info(${upgrade.table})").use { rows ->
+                buildList {
+                    while (rows.next()) add(rows.getString("name"))
+                }
+            }
+        }
+        if (columns.isEmpty() || upgrade.column in columns) continue
+        connection.createStatement().use { statement -> statement.execute(upgrade.ddl) }
+    }
+}
+
+/** One nullable column the D19 upgrade adds to a pre-V7 table. */
+private data class SqliteColumnUpgrade(val table: String, val column: String, val ddl: String)
 
 /**
  * In-place rebuild of `suspendo_queue_items` for journals provisioned before the queue
