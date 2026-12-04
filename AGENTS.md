@@ -211,7 +211,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-03 — M5 closed, 0.3.0 current release, queues implementation unsliced)
+## Current state (2026-12-04 — M6 closed, 0.4.0 released, MIT, next milestone to slice)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -244,6 +244,19 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   docs guides (scheduled-workflows, signals) + comparison page, approval-gate
   example (kill mid-await → restart → still WAITING → approve). Designs D16
   and D17 precede the engines; M4 milestone closed, all issues #75–#83 done.
+- **M5 — durable queues & resolution ops: DONE** (released in **0.4.0**,
+  2026-12-04). D18 queues design (GO), side-effect resolution ops (#95 —
+  `SideEffectResolutionOps`, admin unknown-outcome routes,
+  `suspendo.sideeffects.unknown` gauge, `maxKeyAge` guardrail), schedule
+  backfill + admin trigger-on-demand (#96), announcement draft refreshed
+  to 0.3.0 (still draft-only). M5 milestone closed, #91–#94 done.
+- **M6 — durable queues: DONE** (released in **0.4.0**, 2026-12-04). Queues
+  engine (#99 — `QueueJournal`, V5 migration, `Suspendo.enqueue` with dedup,
+  `QueueSpec` consumers on `QueuePoller`, per-queue `maxConcurrency` lease
+  gates, FIFO SKIP LOCKED), Ktor `queues { }` + Spring autoconfiguration
+  (#102), docs queues guide, queue-worker example (#14 — kill mid-job →
+  restart → exactly-once + FIFO drain, live-verified). M6 milestone closed,
+  #97/#100/#101 done.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -253,13 +266,22 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: milestone **M6 — durable queues**. The D18
-  design is decided; the engine implementation is in flight (#97 —
-  `QueueJournal` + V5 migration + `Suspendo.enqueue`/`QueueSpec` consumer
-  workflows via `QueuePoller`, deterministic `queue:<queueName>:<itemId>`
-  ids, per-queue maxConcurrency lease gates). Follow-ups after it lands:
-  Ktor `queues { }`/Spring wiring + docs pages, an enqueue/consume example.
-  Release state: 0.3.0 current; 0.4.0 holds the M5 ops work in
-  `Unreleased` (resolution ops, backfill, trigger) — release timing is the
-  owner's call (ship-ops-now vs hold-for-queues).
+  0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
+  ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
+  Password/Id secrets — the key id secret is the 8-hex form C1D39519),
+  branch protection: PR + green `build` check +
+  CODEOWNERS owner review for EXTERNAL PRs (never bypassed); internal PRs
+  merge via --admin on green CI per the merge policy, PR template with
+  mandatory verification section, worktree protocol for ALL repos
+  (library + docs + examples), plain-text `Closes #N` in PR bodies.
+- Entry point for a new session: **M5 and M6 are CLOSED** (M5 ops released in
+  0.4.0; M6 durable queues released in 0.4.0). The next milestone is not
+  sliced. Candidate headlines: durable-queues polish deferred by D18
+  (priority queues, rate limits, dead-letter, `enqueueAndAwait`),
+  synchronous updates-with-result (deferred by D17), web console,
+  announcement publish (owner's call — the 0.3.0-era draft in
+  docs/announcement.md needs a 0.4.0 refresh first).
+- **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
+  versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
+  LICENSE files exist in all three repositories.
 - If this section is stale — it is your first task to fix it.
