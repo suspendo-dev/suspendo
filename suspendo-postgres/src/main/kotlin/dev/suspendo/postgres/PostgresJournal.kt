@@ -5,11 +5,13 @@ import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
+import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleJournal
@@ -64,6 +66,9 @@ public const val QUEUE_FAILURE_POLICY_DDL_RESOURCE: String = "db/V6__queue_item_
 
 /** Classpath location of the V7 DDL adding the update reply/expiry columns (D19, issue #112); apply after V4. */
 public const val UPDATE_REPLIES_DDL_RESOURCE: String = "db/V7__update_replies.sql"
+
+/** Classpath location of the V8 DDL adding the retention indexes (D20, issue #119); apply after V1 and V4. */
+public const val RETENTION_DDL_RESOURCE: String = "db/V8__retention_indexes.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -319,7 +324,7 @@ private val RUN_LISTING = """
  */
 // TooManyFunctions / LargeClass: the class implements Journal (steps + timers) plus optional
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
-// ScheduleJournal, SignalJournal, and QueueJournal.
+// ScheduleJournal, SignalJournal, QueueJournal, UpdateJournal, and RetentionOps.
 @Suppress("TooManyFunctions", "LargeClass")
 public class PostgresJournal(
     internal val dataSource: DataSource,
@@ -327,6 +332,7 @@ public class PostgresJournal(
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
 ) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
     UpdateJournal,
+    RetentionOps,
     ScheduleJournal by PostgresScheduleJournal(dataSource),
     SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
 
@@ -814,6 +820,76 @@ public class PostgresJournal(
         }
     }
 
+    /**
+     * The cheap retention dry run (design notes, D20): the prunable-run count
+     * computed entirely inside Postgres — `now() - retention` against the
+     * run-header's last verdict write — never an application-supplied instant.
+     */
+    override suspend fun countPrunable(retention: java.time.Duration): Int {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        return withContext(Dispatchers.IO) {
+            dataSource.connection.use { connection ->
+                PostgresRetentionStore.countPrunable(connection, retention)
+            }
+        }
+    }
+
+    /**
+     * Deletes at most [batchSize] prunable terminal runs, oldest header write
+     * first (design notes, D20). Each run is deleted in **its own
+     * transaction** — children first (taking their row locks), then the
+     * header re-read under `FOR UPDATE` and deleted only if it is still
+     * terminal and still past the cutoff — so a concurrent
+     * [dev.suspendo.core.AdminWriteOps.retry] that flips the header to
+     * RUNNING makes this prune roll that run's transaction back (children
+     * restored, zero counts), and both paths' child-locks-before-header-lock
+     * order keeps them deadlock-free. A crash mid-prune rolls the current
+     * run's transaction back too: the header never goes before its children,
+     * so the next prune simply re-selects the run. Requires the V8 retention
+     * indexes ([RETENTION_DDL_RESOURCE]) — the module never auto-migrates.
+     */
+    override suspend fun prune(retention: java.time.Duration, batchSize: Int): PruneResult {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        require(batchSize > 0) { "batchSize must be positive, got $batchSize" }
+        return withContext(Dispatchers.IO) {
+            val candidates = dataSource.connection.use { connection ->
+                PostgresRetentionStore.selectPrunableCandidates(connection, retention, batchSize)
+            }
+            var prunedRuns = 0
+            var stepsDeleted = 0
+            var timersDeleted = 0
+            var signalsDeleted = 0
+            var signalWaitsDeleted = 0
+            var sideEffectsDeleted = 0
+            var queueItemsDeleted = 0
+            for (workflowId in candidates) {
+                // One transaction per run (D20): a null verdict aborts and rolls the
+                // whole run's deletes back — children reappear, nothing is counted,
+                // so a rolled-back run (retry-vs-prune loser, or a crash mid-prune)
+                // never poisons the honest counts.
+                val counts = abortableTransaction(dataSource) { connection ->
+                    PostgresRetentionStore.pruneRun(connection, workflowId, retention)
+                } ?: continue
+                prunedRuns++
+                stepsDeleted += counts.stepsDeleted
+                timersDeleted += counts.timersDeleted
+                signalsDeleted += counts.signalsDeleted
+                signalWaitsDeleted += counts.signalWaitsDeleted
+                sideEffectsDeleted += counts.sideEffectsDeleted
+                queueItemsDeleted += counts.queueItemsDeleted
+            }
+            PruneResult(
+                prunedRuns = prunedRuns,
+                stepsDeleted = stepsDeleted,
+                timersDeleted = timersDeleted,
+                signalsDeleted = signalsDeleted,
+                signalWaitsDeleted = signalWaitsDeleted,
+                sideEffectsDeleted = sideEffectsDeleted,
+                queueItemsDeleted = queueItemsDeleted,
+            )
+        }
+    }
+
     private suspend fun runAdminWrite(
         workflowId: WorkflowId,
         updateSql: String,
@@ -879,7 +955,7 @@ internal suspend fun <T> transaction(dataSource: DataSource, block: (Connection)
     }
 
 /** Rolls back, rethrows the original failure with any rollback failure attached. */
-private fun rollbackAndRethrow(connection: Connection, failure: SQLException): Nothing {
+internal fun rollbackAndRethrow(connection: Connection, failure: SQLException): Nothing {
     try {
         connection.rollback()
     } catch (rollbackFailure: SQLException) {

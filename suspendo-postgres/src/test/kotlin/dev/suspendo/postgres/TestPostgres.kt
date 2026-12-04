@@ -56,7 +56,7 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 DDL resources shipped in main sources
+            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 + V8 DDL resources shipped in main sources
             withInitScripts(
                 JOURNAL_DDL_RESOURCE,
                 SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
@@ -65,6 +65,7 @@ internal object TestPostgres {
                 QUEUES_DDL_RESOURCE,
                 QUEUE_FAILURE_POLICY_DDL_RESOURCE,
                 UPDATE_REPLIES_DDL_RESOURCE,
+                RETENTION_DDL_RESOURCE,
             )
             start()
         }
@@ -91,6 +92,19 @@ internal object TestPostgres {
         connection.createStatement().use {
             it.execute("TRUNCATE TABLE $TABLE_NAME")
             it.execute("TRUNCATE TABLE $WORKFLOW_TABLE_NAME")
+        }
+    }
+
+    /**
+     * Clears every row from every journal table — the retention specs assert
+     * global counts ([dev.suspendo.core.RetentionOps.countPrunable] has no
+     * workflow filter), so no leftover run from another spec may count.
+     */
+    internal fun truncateAll(): Unit = withConnection { connection ->
+        connection.createStatement().use {
+            it.execute("TRUNCATE TABLE $TABLE_NAME, $WORKFLOW_TABLE_NAME, $TIMER_TABLE_NAME")
+            it.execute("TRUNCATE TABLE $SIDE_EFFECT_TABLE_NAME, $SIGNALS_TABLE_NAME, $SIGNAL_WAITS_TABLE_NAME")
+            it.execute("TRUNCATE TABLE $QUEUE_ITEMS_TABLE_NAME, $SCHEDULE_TABLE_NAME")
         }
     }
 
@@ -144,6 +158,74 @@ internal object TestPostgres {
                     status = rows.getString("status"),
                     updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
                 )
+            }
+        }
+    }
+
+    /** The run-header row for [workflowId], or `null` when the run has been pruned (D20). */
+    internal fun findWorkflow(workflowId: WorkflowId): StoredWorkflow? = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT status, updated_at FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
+        ).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.executeQuery().use { rows ->
+                if (rows.next()) {
+                    StoredWorkflow(
+                        status = rows.getString("status"),
+                        updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
+                    )
+                } else {
+                    null
+                }
+            }
+        }
+    }
+
+    /**
+     * Ages [workflowIds]' header writes to `now() - [olderThan] - 1s` **inside
+     * Postgres** — the retention contract's aging seam: the cutoff is judged by
+     * the database clock only, so aging must happen in database time too.
+     */
+    internal fun ageWorkflowHeaders(workflowIds: Collection<WorkflowId>, olderThan: java.time.Duration) {
+        if (workflowIds.isEmpty()) return
+        withConnection { connection ->
+            connection.prepareStatement(
+                "UPDATE $WORKFLOW_TABLE_NAME " +
+                    "SET updated_at = now() - (? * interval '1 millisecond') - interval '1 second' " +
+                    "WHERE workflow_id = ANY (?)",
+            ).use { statement ->
+                statement.setLong(1, olderThan.toMillis())
+                statement.setArray(
+                    2,
+                    connection.createArrayOf("text", workflowIds.map { it.value }.toTypedArray()),
+                )
+                statement.executeUpdate()
+            }
+        }
+    }
+
+    /** Moves [workflowId]'s header `updated_at` to `now() + [offsetSeconds]` inside Postgres (negative ages it). */
+    internal fun shiftWorkflowUpdatedAt(workflowId: WorkflowId, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $WORKFLOW_TABLE_NAME SET updated_at = now() + (? * interval '1 second') WHERE workflow_id = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setString(2, workflowId.value)
+            check(statement.executeUpdate() == 1) { "expected one run-header row for $workflowId when shifting updated_at" }
+        }
+    }
+
+    /** The retention index names the V8 DDL must have created (D20 — exactly two). */
+    internal fun retentionIndexNames(): Set<String> = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT indexname FROM pg_indexes WHERE indexname IN (?, ?)",
+        ).use { statement ->
+            statement.setString(1, "suspendo_workflows_prunable")
+            statement.setString(2, "suspendo_signals_workflow")
+            statement.executeQuery().use { rows ->
+                buildSet {
+                    while (rows.next()) add(rows.getString("indexname"))
+                }
             }
         }
     }
