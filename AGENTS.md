@@ -193,6 +193,26 @@ Release mechanics (incidents 2026-12-01 tag v0.2.0, 2026-12-04 tag v0.5.0):
   merges. Every task becomes an issue with acceptance criteria **before** an
   agent starts.
 - A task starts only when its dependencies are merged into `main`.
+- **Verify an issue before launching it.** Every command, task name, file
+  path and signature in a new issue must be checked against the repository
+  (`./gradlew tasks`, the CI workflow, the real sources), and every "as X
+  already does" claim must be read out of X. An issue that names a gate
+  which does not exist costs every agent that picks it up (2026-12-05:
+  `koverVerify` in #119–#125; "as the other binders do" in #123).
+
+### Review rules (orchestrator, learned the hard way)
+
+- **Bound at the query.** A listing or scan that is exposed over HTTP or
+  polled by a gauge applies its limit in the backend query (`LIMIT`), never
+  with `take()` on an unbounded result (#136 — the queue items route).
+- **A feature that deletes data is reviewed against every path that can
+  bring the deleted thing back**, not only the documented operator path
+  (#140 — `AdminWriteOps.retry` was guarded; a directly re-invoked terminal
+  id was not).
+- **An agent's "done" is a claim.** Read the diff of anything that is hard
+  to undo (deletes, leases, publishing config) before merging; the race test
+  in #137 caught a real bug in its own first draft only because the issue
+  demanded a failing test per invariant.
 
 ## Worktree mechanics (agent sessions)
 
@@ -225,7 +245,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-05 — 0.5.0 released, M9 open, first wave in flight)
+## Current state (2026-12-05 — PAUSED by owner: 0.5.0 released, M9 at 7 of 13, nothing in flight)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -297,18 +317,19 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (`update-roundtrip` → released 0.5.0), docs sweep (0.5.0 coordinates;
   M7/M8 headers; fixed a wrong "License: Apache-2.0" line on the docs
   landing page and 0.2.0-era banners on index/metrics).
-- **M9 — retention, queue ops & reach: IN PROGRESS** (milestone #9,
-  issues #118–#126). Retention: D20 design (#118, docs) → engine slice
-  (#119 — `RetentionOps`, bounded prune, safety invariants; alone on the
-  journal files) → host wiring (#120 — Ktor/Spring scheduled prune, admin
-  routes, Micrometer counter) → guide (#121). Queue operator story:
-  `requeueItem` + `countQueueItems` (#122) → queue gauges (#123) and
-  admin routes (#124). Reach: publish `suspendo-test` as the 9th artifact
-  (#125), announcement draft refresh (#126). Waves: #118/#122/#125/#126
-  are independent and run first; #119/#123/#124 follow their blockers;
-  #120/#121 come last. Docs-side branches that touch `comparison.md`,
-  `index.md`, or `roadmap.md` must branch from a docs `main` that already
-  contains the 0.5.0 sweep commit.
+- **M9 — retention, queue ops & reach: PAUSED at 7 of 13** (milestone #9).
+  Done: D20 design (#118), retention engine (#119 — `RetentionOps` with a
+  dry-run count and a bounded prune, guarded header re-check, V8,
+  `QueueItemPrunedException`; PR #137), `requeueItem` + `countQueueItems`
+  (#122, PR #130), queue gauges (#123, PR #134), queue admin routes (#124,
+  PR #135), `suspendo-test` in `publishedModules` (#125, PR #132 — reaches
+  Maven Central with 0.6.0), announcement draft refresh (#126). Open: #120
+  (host wiring), #121 (guide), #136 (bounded `listQueueItems(limit)`), #138
+  (SQLite `RetentionOps` + the contract on a third backend), #139
+  (update-side `UpdateReplyPrunedException`), #140 (run start vs prune
+  window — reproduce first). **0.6.0 is blocked on #136, #138, #139 and
+  #140** (or an explicitly accepted, documented limitation); #120's
+  scheduled prune should not ship before #140 is resolved.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -318,19 +339,24 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M8 are CLOSED**; **0.5.0** is the
-  current Maven Central release (8 artifacts, MIT); `main` is at
-  `0.6.0-SNAPSHOT`. **M9 is open** (see above): check which of #118–#126
-  are still open, launch the ones whose blockers are merged, and keep
-  2–3 ready-to-start issues queued. After M9's functional scope closes:
-  roadmap flips, milestone close, then the 0.6.0 release train (same
-  playbook as 0.5.0 — merge the examples pin flip BEFORE the next-cycle
-  PR, because examples CI publishes library `main` to Maven Local).
+- Entry point for a new session: **the owner paused the pipeline on
+  2026-12-05** ("pause after all finish") — everything in flight was merged
+  and no agent is running. **Do not launch anything until the owner says to
+  continue.** State: M1–M8 closed; **0.5.0** is the current Maven Central
+  release (8 artifacts, MIT); `main` is at `0.6.0-SNAPSHOT`; M9 is at 7 of
+  13 (see above). On resume, in this order: #138 + #139 + #136 (independent,
+  disjoint zones), then #140 (reproduce first — release blocker), then
+  #120 + #121; after that the roadmap flips, the milestone close, and the
+  0.6.0 release train (same playbook as 0.5.0 — merge the examples pin flip
+  BEFORE the next-cycle PR, because examples CI publishes library `main`
+  to Maven Local; expect 9 artifacts this time, `suspendo-test` included).
   Candidates after M9: read-only query API and update-with-start
   (deferred by D19), outbound workflow events (DBOS `set_event` shape),
   queue priority / rate limits / bounded-depth rejection (deferred by
   D18), versioning tooling (D10), web console, announcement publish
-  (owner's call — the 0.5.0-era draft in docs/announcement.md).
+  (owner's call — the 0.5.0-era draft in docs/announcement.md), and the
+  API-consistency backlog #131 (duration types, typed step results, the
+  binders' fail-fast exception — needs a design note before slicing).
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
