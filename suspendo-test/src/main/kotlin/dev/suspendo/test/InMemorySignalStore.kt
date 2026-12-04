@@ -6,6 +6,7 @@ import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitRecord
 import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.SignalWaitStatus
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyRecord
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
@@ -125,17 +126,24 @@ internal class InMemorySignalStore(
             UpdateReplyStatus.RECORDED
         }
 
-    /** D19: resolves [updateId] through its consumption record to the replying wait row. */
-    fun lookupReply(updateId: Long): UpdateReplyRecord? = synchronized(lock) {
-        val update = signals.firstOrNull { it.signalId == updateId } ?: return null
-        val waitName = update.consumedByWait ?: return null
-        val reply = replies[SignalWaitRef(update.workflowId, waitName)]
-        UpdateReplyRecord(
-            updateId = updateId,
-            workflowId = update.workflowId,
-            waitName = waitName,
-            replyPayload = reply?.first,
-            repliedAt = reply?.second,
+    /**
+     * D19/D20: resolves [updateId] through its consumption record to the replying
+     * wait row — [UpdateReplyLookup.Replied] once the reply is durable,
+     * [UpdateReplyLookup.Awaiting] while the row exists but carries none,
+     * [UpdateReplyLookup.Missing] when no row exists (retention prune, D20).
+     */
+    fun lookupReply(updateId: Long): UpdateReplyLookup = synchronized(lock) {
+        val update = signals.firstOrNull { it.signalId == updateId } ?: return UpdateReplyLookup.Missing
+        val waitName = update.consumedByWait ?: return UpdateReplyLookup.Awaiting
+        val reply = replies[SignalWaitRef(update.workflowId, waitName)] ?: return UpdateReplyLookup.Awaiting
+        UpdateReplyLookup.Replied(
+            UpdateReplyRecord(
+                updateId = updateId,
+                workflowId = update.workflowId,
+                waitName = waitName,
+                replyPayload = reply.first,
+                repliedAt = reply.second,
+            ),
         )
     }
 

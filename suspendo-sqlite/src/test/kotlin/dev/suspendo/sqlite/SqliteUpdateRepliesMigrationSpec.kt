@@ -1,6 +1,7 @@
 package dev.suspendo.sqlite
 
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitRef
@@ -83,7 +84,7 @@ class SqliteUpdateRepliesMigrationSpec : FunSpec({
         journal.resolveOrRegisterWait(approvalWait, "manager-approval", deadline = null, now = clock.now())
             .status shouldBe SignalWaitStatus.RESOLVED
         journal.recordUpdateReply(wf, "manager-approval", "\"noted\"")
-        val reply = journal.lookupUpdateReply(sent.updateId).shouldNotBeNull()
+        val reply = journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>().record
         reply.replyPayload shouldBe "\"noted\""
         reply.repliedAt.shouldNotBeNull()
         journal.listSignals(wf, "payment").single().status shouldBe SignalStatus.CONSUMED

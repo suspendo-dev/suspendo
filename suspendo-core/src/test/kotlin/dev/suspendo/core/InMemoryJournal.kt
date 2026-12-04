@@ -384,17 +384,19 @@ public class InMemoryJournal(
         UpdateReplyStatus.RECORDED
     }
 
-    /** D19: resolves [updateId] through its consumption record to the replying wait row. */
-    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = synchronized(signalLock) {
-        val update = signals.firstOrNull { it.signalId == updateId } ?: return null
-        val waitName = update.consumedByWait ?: return null
-        val reply = updateReplies[SignalWaitRef(update.workflowId, waitName)]
-        UpdateReplyRecord(
-            updateId = updateId,
-            workflowId = update.workflowId,
-            waitName = waitName,
-            replyPayload = reply?.first,
-            repliedAt = reply?.second,
+    /** D19/D20: resolves [updateId] through its consumption record to the replying wait row. */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup = synchronized(signalLock) {
+        val update = signals.firstOrNull { it.signalId == updateId } ?: return UpdateReplyLookup.Missing
+        val waitName = update.consumedByWait ?: return UpdateReplyLookup.Awaiting
+        val reply = updateReplies[SignalWaitRef(update.workflowId, waitName)] ?: return UpdateReplyLookup.Awaiting
+        UpdateReplyLookup.Replied(
+            UpdateReplyRecord(
+                updateId = updateId,
+                workflowId = update.workflowId,
+                waitName = waitName,
+                replyPayload = reply.first,
+                repliedAt = reply.second,
+            ),
         )
     }
 

@@ -5,6 +5,7 @@ import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitStatus
 import dev.suspendo.core.UpdateHandle
 import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyRecord
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
@@ -45,7 +46,7 @@ private val LOOKUP_UPDATE_REPLY = """
     FROM $SIGNALS_TABLE_NAME s
     LEFT JOIN $SIGNAL_WAITS_TABLE_NAME w
         ON w.workflow_id = s.workflow_id AND w.wait_name = s.consumed_by_wait
-    WHERE s.signal_id = ? AND s.consumed_by_wait IS NOT NULL
+    WHERE s.signal_id = ?
 """.trimIndent()
 
 private val TERMINAL_WORKFLOW_STATUSES = setOf("COMPLETED", "FAILED")
@@ -116,11 +117,19 @@ internal object PostgresUpdateStore {
         return if (written == 1) UpdateReplyStatus.RECORDED else UpdateReplyStatus.ALREADY_REPLIED
     }
 
-    /** Joins the consumed update through `consumed_by_wait` to the replying wait row (D19). */
-    internal fun lookupReply(connection: Connection, updateId: Long): UpdateReplyRecord? =
+    /**
+     * Joins the update through `consumed_by_wait` to the replying wait row and answers
+     * the widened D20 poller contract: [UpdateReplyLookup.Replied] once the reply is
+     * durable, [UpdateReplyLookup.Awaiting] while the row exists but carries none
+     * (unconsumed, or consumed-but-unanswered), [UpdateReplyLookup.Missing] when no
+     * row exists — the retention-pruned "vanished after seen" case (D20).
+     */
+    internal fun lookupReply(connection: Connection, updateId: Long): UpdateReplyLookup =
         connection.prepareStatement(LOOKUP_UPDATE_REPLY).use { statement ->
             statement.setLong(1, updateId)
-            statement.executeQuery().use { rows -> if (rows.next()) rows.toUpdateReplyRecord() else null }
+            statement.executeQuery().use { rows ->
+                if (rows.next()) rows.toUpdateReplyLookup() else UpdateReplyLookup.Missing
+            }
         }
 
     private fun toSendUpdateResult(updateId: Long, inserted: Boolean, journal: UpdateJournal): SendUpdateResult =
@@ -152,10 +161,17 @@ private fun Connection.findUpdateIdByKey(workflowId: WorkflowId, updateName: Str
         }
     }
 
-private fun ResultSet.toUpdateReplyRecord(): UpdateReplyRecord = UpdateReplyRecord(
-    updateId = getLong("signal_id"),
-    workflowId = WorkflowId(getString("workflow_id")),
-    waitName = getString("consumed_by_wait"),
-    replyPayload = getString("reply_payload"),
-    repliedAt = getObject("replied_at", OffsetDateTime::class.java)?.toInstant(),
-)
+private fun ResultSet.toUpdateReplyLookup(): UpdateReplyLookup {
+    val waitName = getString("consumed_by_wait")
+    val repliedAt = getObject("replied_at", OffsetDateTime::class.java)?.toInstant()
+    if (waitName == null || repliedAt == null) return UpdateReplyLookup.Awaiting
+    return UpdateReplyLookup.Replied(
+        UpdateReplyRecord(
+            updateId = getLong("signal_id"),
+            workflowId = WorkflowId(getString("workflow_id")),
+            waitName = waitName,
+            replyPayload = getString("reply_payload"),
+            repliedAt = repliedAt,
+        ),
+    )
+}

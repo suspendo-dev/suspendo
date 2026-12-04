@@ -78,7 +78,8 @@ class UpdateEngineSpec : FunSpec({
 
         runOrder() shouldBe "shipped:yes"
         stepCalls shouldBe 1
-        journal.lookupUpdateReply(sent.updateId).shouldNotBeNull().replyPayload shouldBe "\"noted:yes\""
+        journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+            .record.replyPayload shouldBe "\"noted:yes\""
     }
 
     test("idempotencyKey dedups producer retries: Duplicate carries the original id and both handles share the reply") {
@@ -217,7 +218,7 @@ class UpdateEngineSpec : FunSpec({
         runOrder() shouldBe "done:yes"
         runOrder() shouldBe "done:yes"
         replies.get() shouldBe 2
-        val record = journal.lookupUpdateReply(sent.updateId).shouldNotBeNull()
+        val record = journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>().record
         record.replyPayload shouldBe "\"acked\""
         record.repliedAt.shouldNotBeNull()
     }

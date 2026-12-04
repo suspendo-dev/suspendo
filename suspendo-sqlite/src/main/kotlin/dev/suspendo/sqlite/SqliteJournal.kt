@@ -34,7 +34,7 @@ import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.UpdateJournal
-import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
@@ -631,8 +631,8 @@ public class SqliteJournal(
         )
     }
 
-    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
-    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? =
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19/D20). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup =
         read { database -> SqliteUpdateStore.lookupReply(database, updateId) }
 
     /** Persists a `PENDING` queue item inside `BEGIN IMMEDIATE`, deduplicating on [deduplicationKey] (D18). */
