@@ -245,7 +245,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-05 — PAUSED by owner: 0.5.0 released, M9 at 7 of 13, nothing in flight)
+## Current state (2026-12-05 — RESUMED by owner: 0.5.0 released, M9 at 7 of 13, wave 3 in flight)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -317,7 +317,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (`update-roundtrip` → released 0.5.0), docs sweep (0.5.0 coordinates;
   M7/M8 headers; fixed a wrong "License: Apache-2.0" line on the docs
   landing page and 0.2.0-era banners on index/metrics).
-- **M9 — retention, queue ops & reach: PAUSED at 7 of 13** (milestone #9).
+- **M9 — retention, queue ops & reach: IN PROGRESS, 7 of 13 closed** (milestone #9).
   Done: D20 design (#118), retention engine (#119 — `RetentionOps` with a
   dry-run count and a bounded prune, guarded header re-check, V8,
   `QueueItemPrunedException`; PR #137), `requeueItem` + `countQueueItems`
@@ -339,17 +339,20 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **the owner paused the pipeline on
-  2026-12-05** ("pause after all finish") — everything in flight was merged
-  and no agent is running. **Do not launch anything until the owner says to
-  continue.** State: M1–M8 closed; **0.5.0** is the current Maven Central
-  release (8 artifacts, MIT); `main` is at `0.6.0-SNAPSHOT`; M9 is at 7 of
-  13 (see above). On resume, in this order: #138 + #139 + #136 (independent,
-  disjoint zones), then #140 (reproduce first — release blocker), then
-  #120 + #121; after that the roadmap flips, the milestone close, and the
-  0.6.0 release train (same playbook as 0.5.0 — merge the examples pin flip
-  BEFORE the next-cycle PR, because examples CI publishes library `main`
-  to Maven Local; expect 9 artifacts this time, `suspendo-test` included).
+- Entry point for a new session: **the owner resumed the pipeline on
+  2026-12-05** ("lets continue") after a pause in which everything in
+  flight was merged. **Wave 3 is in flight**: #138 (SQLite `RetentionOps`),
+  #139 (update-side poller contract) and #136 (bounded listings) in parallel
+  in disjoint zones, plus the **#140 reproduction** (test-only — it must
+  show or rule out the run-start-vs-prune window before any fix is chosen).
+  State: M1–M8 closed; **0.5.0** is the current Maven Central release (8
+  artifacts, MIT); `main` is at `0.6.0-SNAPSHOT`; M9 is at 7 of 13 (see
+  above). After wave 3 lands: decide the #140 mechanism from the
+  reproduction write-up (design note first), then #120 + #121; after that
+  the roadmap flips, the milestone close, and the 0.6.0 release train (same
+  playbook as 0.5.0 — merge the examples pin flip BEFORE the next-cycle
+  PR, because examples CI publishes library `main` to Maven Local; expect
+  9 artifacts this time, `suspendo-test` included).
   Candidates after M9: read-only query API and update-with-start
   (deferred by D19), outbound workflow events (DBOS `set_event` shape),
   queue priority / rate limits / bounded-depth rejection (deferred by
