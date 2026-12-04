@@ -19,13 +19,13 @@ One-line pitch: *suspend a step, survive a crash.*
 
 | Artifact | Location |
 |---|---|
-| Code (this repo) | Gradle multi-module: `suspendo-core`, `suspendo-postgres`, `suspendo-ktor`, `suspendo-test` |
+| Code (this repo) | Gradle multi-module — published: `suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-ktor`, `suspendo-spring`, `suspendo-spring-boot-starter`, `suspendo-micrometer`, `suspendo-detekt`; internal: `suspendo-test` (testkit), `suspendo-bench` (JMH) |
 | Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, milestone **M1 — minimal durable core**, umbrella [#10](https://github.com/suspendo-dev/suspendo/issues/10) |
+| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M8` closed so far); the current wave is in the *Current state* section at the end of this file |
 
-Design decisions are numbered (D1–D6) in the docs-site *Design notes*. When a
+Design decisions are numbered (D1–D19) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
 stale design docs are treated as a bug.
 
@@ -65,7 +65,7 @@ generate `./gradlew` if it is missing.
 
 ## Documentation sync (mandatory)
 
-- Any change to public API, behavior, or a design decision (D1–D6) must update
+- Any change to public API, behavior, or a design decision (D1–D19) must update
   the docs site **in the same change**: clone
   [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs),
   edit the page, push — its Pages deploy is automatic. Reference the docs PR
@@ -85,7 +85,8 @@ generate `./gradlew` if it is missing.
 ## Contribution protocol
 
 - **One problem per PR.** A PR resolves exactly one issue: branch
-  `m1/<issue-number>-<short-slug>`, PR body starts with `Closes #N`.
+  `m<milestone>/<issue-number>-<short-slug>` (e.g. `m8/112-updates`; release
+  PRs use `release/<version>`), PR body starts with `Closes #N`.
 - **PR title**: Conventional Commits — `feat(core): ...`, `feat(postgres): ...`,
   `fix(ktor): ...`, `test(test): ...`, `docs: ...`.
 - **PR body**: use the template. The *How it was verified* section is
@@ -105,11 +106,11 @@ generate `./gradlew` if it is missing.
 - `.github/` workflows and templates, `config/detekt/detekt.yml`
 - `AGENTS.md`, this section, milestone/label administration
 
-### Release secrets (owner to fill)
+### Release secrets
 
 The release workflow (`.github/workflows/release.yml`, trigger: tags `v*`)
 reads these repository secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
-properties (vanniktech publishing convention). The owner creates them in
+properties (vanniktech publishing convention). They live in
 **Settings → Secrets and variables → Actions** — never commit the values:
 
 | Repository secret | Purpose |
@@ -118,11 +119,10 @@ properties (vanniktech publishing convention). The owner creates them in
 | `ORG_GRADLE_PROJECT_mavenCentralPassword` | Central Portal user token (password part) |
 | `ORG_GRADLE_PROJECT_signingInMemoryKey` | ASCII-armored private GPG key (`gpg --export-secret-keys --armor <key id>`) |
 | `ORG_GRADLE_PROJECT_signingInMemoryKeyPassword` | The GPG key's passphrase (only if the key has one) |
+| `ORG_GRADLE_PROJECT_signingInMemoryKeyId` | Signing key id in the **8-hex short form** — required, see *Release mechanics* below |
 
-Optional: `ORG_GRADLE_PROJECT_signingInMemoryKeyId` — only when the secret key
-contains more than one subkey and the wrong one is picked. The namespace
-`io.github.suspendo-dev` must be verified once on the Central Portal before
-the first release.
+All five are set. The namespace `io.github.suspendo-dev` is verified on the
+Central Portal.
 
 ### Merge policy
 
@@ -188,14 +188,14 @@ a build directory:
 ```bash
 cd C:/Users/User/zcode-hub/repos/suspendo
 git fetch origin
-git worktree add C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue> -b m1/<issue>-<slug> origin/main
-cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
+git worktree add C:/Users/User/zcode-hub/worktrees/suspendo-<issue> -b m<N>/<issue>-<slug> origin/main
+cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 ./gradlew build          # gradlew is committed; iterate here
 ```
 
 - Before pushing: `git fetch origin && git rebase origin/main` (main moves —
-  other tasks land in parallel). On conflicts with another M1 branch, prefer
-  rebasing; if the conflict is a shared-file collision, coordinate through the
+  other tasks land in parallel). On conflicts with another in-flight branch,
+  prefer rebasing; if the conflict is a shared-file collision, coordinate through the
   orchestrator.
 - **gradlew exec bit**: adding a new Gradle project from Windows loses the
   execute bit — CI fails with `./gradlew: Permission denied` (exit 126).
@@ -211,7 +211,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-04 — M6 closed, 0.4.0 released, MIT, next milestone to slice)
+## Current state (2026-12-04 — M7+M8 closed, 0.4.0 released, 0.5.0 assembled on main)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -257,6 +257,23 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   (#102), docs queues guide, queue-worker example (#14 — kill mid-job →
   restart → exactly-once + FIFO drain, live-verified). M6 milestone closed,
   #97/#100/#101 done.
+- **M7 — updates & queue polish: DONE** (unreleased on `main`, ships in
+  **0.5.0**). D19 updates design (GO), queue failure policy (#110 —
+  `QueueSpec.maxFailures` / `retryDelay`, attempt counter on the item row,
+  terminal `QueueItemStatus.DEAD`, V6 migration, FIFO claim order
+  `(updated_at, item_id)`), `enqueueAndAwait` (#111 — caller-side polling of
+  the item row, typed `QueueItemFailedException`, `QueueJournal.getQueueItem`),
+  announcement draft refreshed to 0.4.0 (still draft-only). M7 milestone
+  closed, #105–#108 done.
+- **M8 — updates-with-result: DONE** (unreleased on `main`, ships in
+  **0.5.0**). Updates engine (#113 — `UpdateJournal` extending
+  `SignalJournal`, V7 migration on the D17 tables, `awaitUpdate` /
+  `replyUpdate` workflow-side, `sendUpdate` + `UpdateHandle.reply`
+  producer-side, five D19 hard parts tested on real Postgres), docs updates
+  page (#114 — no new poller wiring, `SignalPoller` already wakes update
+  waits), update-roundtrip example (examples PR #16 — kill mid-await →
+  restart → still waiting, live-verified). M8 milestone closed,
+  #112/#114/#115 done.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -266,21 +283,18 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-m1-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-  0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
-  ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
-  Password/Id secrets — the key id secret is the 8-hex form C1D39519),
-  branch protection: PR + green `build` check +
-  CODEOWNERS owner review for EXTERNAL PRs (never bypassed); internal PRs
-  merge via --admin on green CI per the merge policy, PR template with
-  mandatory verification section, worktree protocol for ALL repos
-  (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M5 and M6 are CLOSED** (M5 ops released in
-  0.4.0; M6 durable queues released in 0.4.0). The next milestone is not
-  sliced. Candidate headlines: durable-queues polish deferred by D18
-  (priority queues, rate limits, dead-letter, `enqueueAndAwait`),
-  synchronous updates-with-result (deferred by D17), web console,
-  announcement publish (owner's call — the 0.3.0-era draft in
-  docs/announcement.md needs a 0.4.0 refresh first).
+- Entry point for a new session: **M1–M8 are CLOSED**; **0.4.0** is the
+  current Maven Central release; `main` is at `0.5.0-SNAPSHOT` carrying the
+  M7 + M8 features (queue failure policy, `enqueueAndAwait`,
+  updates-with-result). Next step is the 0.5.0 release train (release PR →
+  tag `v0.5.0` → repo1 → GitHub Release → next-cycle PR → examples/docs
+  sweep); the next milestone is not sliced. Candidate headlines: journal
+  retention/pruning of terminal runs, queue operator ops (requeue a `DEAD`
+  item, admin routes), read-only query API and update-with-start (deferred
+  by D19), queue priority / rate limits / bounded-depth rejection (deferred
+  by D18), versioning tooling (D10), web console, announcement publish
+  (owner's call — the 0.4.0-era draft in docs/announcement.md needs a 0.5.0
+  refresh first).
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
