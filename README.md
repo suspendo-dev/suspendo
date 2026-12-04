@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.4.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.5.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -36,7 +36,7 @@ suspendo.workflow("order-fulfillment") {
 // execution resumes at the failed one
 ```
 
-*(API sketch — not final, see the [design notes](https://suspendo-dev.github.io/suspendo-docs/design-notes/))*
+*(Illustrative sketch — the runnable walk-through is the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/); the [design notes](https://suspendo-dev.github.io/suspendo-docs/design-notes/) explain how it works.)*
 
 ## Quickstart
 
@@ -48,13 +48,13 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.suspendo-dev:suspendo-core:0.4.0")
-    implementation("io.github.suspendo-dev:suspendo-postgres:0.4.0") // pulls in suspendo-core + the Postgres JDBC driver
-    implementation("io.github.suspendo-dev:suspendo-ktor:0.4.0")    // pulls in suspendo-core + ktor-server-core
+    implementation("io.github.suspendo-dev:suspendo-core:0.5.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.5.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.5.0")    // pulls in suspendo-core + ktor-server-core
 }
 ```
 
-Point a `PostgresJournal` at a pooled `DataSource` (its DDL ships in the jar and is applied once — never auto-migrated) and run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
+Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V7`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
 
 ### Bleeding edge: build against library main
 
@@ -83,20 +83,23 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, side effects, queues | 0.4.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.4.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.4.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues | 0.4.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects | 0.4.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.4.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues) | 0.4.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.4.0 (internal) |
-| `suspendo-bench` | JMH journal-throughput benchmarks | 0.4.0 (internal) |
+| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, side effects, queues | 0.5.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.5.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.5.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues | 0.5.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects | 0.5.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.5.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues) | 0.5.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.5.0 (internal) |
+| `suspendo-bench` | JMH journal-throughput benchmarks | 0.5.0 (internal) |
 
 Runnable examples live in the separate
-[suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo —
+[suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo:
 `ktor-postgres` and `spring-postgres` (the order workflow on a real Postgres
-via docker-compose) and `sqlite-quickstart` (no server, no Docker).
+via docker-compose), `sqlite-quickstart` (no server, no Docker),
+`approval-gate` (human-in-the-loop via signals), `queue-worker` (enqueue
+from one service, consume durably in another) and `update-roundtrip`
+(`sendUpdate` from HTTP, `awaitUpdate` in the workflow).
 
 ## Benchmarks
 
@@ -123,10 +126,10 @@ local Docker daemon.
 ## Roadmap
 
 See the [roadmap](https://suspendo-dev.github.io/suspendo-docs/roadmap/).
-M1 (minimal durable core) and M2 (operability) shipped in 0.1.0; 0.2.0 adds
-per-step timeouts, the deleted-step re-claim fix, Spring health indicators
-and the Micrometer artifact. Next milestone: **M3 — robustness & reach**
-(close-out in progress — see the roadmap page).
+Shipped so far: the durable core and operability (0.1.0), robustness and
+reach (0.2.0), scheduled workflows, signals and exactly-once side effects
+(0.3.0), durable queues with resolution ops (0.4.0), and the queue failure
+policy, `enqueueAndAwait` and updates-with-result (0.5.0).
 
 ## License
 
