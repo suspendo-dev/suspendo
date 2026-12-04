@@ -71,6 +71,16 @@ CREATE TABLE IF NOT EXISTS suspendo_workflows (
     updated_at  INTEGER NOT NULL
 );
 
+-- Retention index (design notes D20, the SQLite analogue of the Postgres
+-- db/V8__retention_indexes.sql pair): the prunable-candidate scan orders
+-- terminal headers by updated_at ASC (the header's last verdict write is the
+-- retention age), and terminal rows are the long-term minority so the partial
+-- index keeps RUNNING rows out entirely. IF NOT EXISTS provisions it in place
+-- on journal files created before D20.
+CREATE INDEX IF NOT EXISTS suspendo_workflows_prunable
+    ON suspendo_workflows (updated_at ASC)
+    WHERE status IN ('COMPLETED', 'FAILED');
+
 CREATE TABLE IF NOT EXISTS suspendo_schedules (
     schedule_id        TEXT    NOT NULL PRIMARY KEY,
     trigger_type       TEXT    NOT NULL CHECK (trigger_type IN ('CRON', 'ONE_SHOT')),
@@ -114,6 +124,12 @@ CREATE UNIQUE INDEX IF NOT EXISTS suspendo_signals_idempotency
 CREATE INDEX IF NOT EXISTS suspendo_signals_pending
     ON suspendo_signals (workflow_id, signal_name, signal_id ASC)
     WHERE status = 'PENDING';
+
+-- Retention index (design notes D20): per-workflow delete of signal rows in
+-- both statuses for a prunable run — the table's PK is signal_id and the
+-- other indexes are partial, so nothing else serves this delete.
+CREATE INDEX IF NOT EXISTS suspendo_signals_workflow
+    ON suspendo_signals (workflow_id);
 
 CREATE TABLE IF NOT EXISTS suspendo_signal_waits (
     workflow_id      TEXT    NOT NULL,
