@@ -1,5 +1,6 @@
 package dev.suspendo.spring.boot
 
+import dev.suspendo.core.DEFAULT_PRUNE_BATCH_SIZE
 import org.springframework.boot.context.properties.ConfigurationProperties
 
 /**
@@ -44,6 +45,9 @@ public class SuspendoProperties {
     /** Queue poller settings (`suspendo.queues.*`). */
     public val queues: Queues = Queues()
 
+    /** Retention prune-loop settings (`suspendo.retention.*`, D20). */
+    public val retention: Retention = Retention()
+
     /** Nested properties for Micrometer metrics auto-binding (`suspendo.metrics.*`). */
     public class Metrics {
 
@@ -71,5 +75,49 @@ public class SuspendoProperties {
 
         /** Lease duration per claimed item in milliseconds; 30000 by default (matching `QueuePoller`). */
         public var leaseDurationMillis: Long = 30000
+    }
+
+    /**
+     * Retention prune-loop settings (`suspendo.retention.*`, design notes D20,
+     * issue #120) for [dev.suspendo.spring.SuspendoRetentionPruner]. Disabled by
+     * default — the library never deletes journal history unless the operator
+     * asks (D20).
+     */
+    public class Retention {
+
+        /**
+         * Enables the scheduled retention prune loop ([dev.suspendo.spring.SuspendoRetentionPruner],
+         * hosted in [dev.suspendo.spring.SuspendoLifecycle] like the pollers — started
+         * with the context, cancelled before the worker drain); the
+         * `suspendo.retention.enabled` property, `false` by default. With the property
+         * absent or `false`, nothing is scheduled.
+         */
+        public var enabled: Boolean = false
+
+        /**
+         * Retention cutoff for terminal-run history in milliseconds — a run is
+         * prunable when its header has been terminal for longer than this duration,
+         * judged by the backend clock (D20); the `suspendo.retention.retention-millis`
+         * property. **Required when [enabled] is true** — there is **no default
+         * retention** by design (D20: keep-everything holds until asked); starting
+         * with the loop enabled and this absent or non-positive fails fast.
+         */
+        public var retentionMillis: Long? = null
+
+        /**
+         * Upper bound on runs deleted per one prune call; the
+         * `suspendo.retention.batch-size` property, [DEFAULT_PRUNE_BATCH_SIZE] (100)
+         * by default; must be positive.
+         */
+        public var batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE
+
+        /**
+         * How often the loop scans for prunable runs, in milliseconds; the
+         * `suspendo.retention.prune-interval-millis` property, 300000 (five minutes)
+         * by default — matching the Ktor `retention { ... }` block's documented
+         * default (retention pruning is background garbage collection; the interval
+         * only bounds how long a run lingers past its cutoff). Must be positive.
+         */
+        public var pruneIntervalMillis: Long = 300000
     }
 }

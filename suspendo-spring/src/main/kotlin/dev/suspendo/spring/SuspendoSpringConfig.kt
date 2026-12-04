@@ -31,16 +31,26 @@ import org.springframework.context.annotation.Configuration
 @Configuration(proxyBeanMethods = false)
 public class SuspendoSpringConfig {
 
-    /** Collects optional [SchedulePoller], [SignalPoller], and [QueuePoller] beans for [suspendoLifecycle]. */
+    /**
+     * Collects optional [SchedulePoller], [SignalPoller], [QueuePoller], and
+     * [SuspendoRetentionPruner] beans for [suspendoLifecycle] — a plain-Spring
+     * application opts into the scheduled retention prune (issue #120, D20) by
+     * declaring a [SuspendoRetentionPruner] bean, exactly like the pollers.
+     */
     @Bean
+    // LongParameterList: one ObjectProvider per optional hosted task — this is the
+    // DI surface that collects what the lifecycle starts (pollers + retention pruner).
+    @Suppress("LongParameterList")
     public fun suspendoPollers(
         schedulePoller: ObjectProvider<SchedulePoller>,
         signalPoller: ObjectProvider<SignalPoller>,
         queuePoller: ObjectProvider<QueuePoller>,
+        retentionPruner: ObjectProvider<SuspendoRetentionPruner>,
     ): SuspendoPollers = SuspendoPollers(
         schedulePoller = schedulePoller.ifAvailable,
         signalPoller = signalPoller.ifAvailable,
         queuePoller = queuePoller.ifAvailable,
+        retentionPruner = retentionPruner.ifAvailable,
     )
 
     /**
