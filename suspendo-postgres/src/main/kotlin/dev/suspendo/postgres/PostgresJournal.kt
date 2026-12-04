@@ -32,7 +32,7 @@ import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.UpdateJournal
-import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
@@ -733,8 +733,8 @@ public class PostgresJournal(
         PostgresUpdateStore.recordReply(connection, PostgresUpdateReplyWrite(workflowId, waitName, replyPayload))
     }
 
-    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
-    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = withContext(Dispatchers.IO) {
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19/D20). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection -> PostgresUpdateStore.lookupReply(connection, updateId) }
     }
 

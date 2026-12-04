@@ -6,6 +6,7 @@ import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitRef
 import dev.suspendo.core.SignalWaitStatus
 import dev.suspendo.core.Suspendo
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.WorkflowYieldedException
@@ -84,7 +85,8 @@ class PostgresJournalUpdateContractSpec : AbstractUpdateJournalContract(
                     if (wait.ref.workflowId == wf) runApproval()
                 }
                 poller.pollOnce().map { it.ref } shouldContain SignalWaitRef(wf, "manager-approval")
-                journal.lookupUpdateReply(sent.updateId).shouldNotBeNull().repliedAt.shouldNotBeNull()
+                journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+                    .record.repliedAt.shouldNotBeNull()
 
                 // Replay determinism: the re-invoked run returns the same reply-bearing verdict
                 runApproval() shouldBe "done:approved"

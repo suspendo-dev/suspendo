@@ -22,6 +22,7 @@ import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -79,7 +80,9 @@ public abstract class AbstractRetentionJournalContract(
                 j.lookupTimer(TimerRef(wf, "remind")).shouldBeNull()
                 (journal as SignalJournal).lookupSignalWait(SignalWaitRef(wf, "approval")).shouldBeNull()
                 (journal as SignalJournal).listSignals(wf, null).shouldBeEmpty()
-                (journal as UpdateJournal).lookupUpdateReply(seedUpdateId).shouldBeNull()
+                // vanished after seen (D20): the pruned reply row answers Missing —
+                // the polled update provably existed, so this is a typed prune for callers
+                (journal as UpdateJournal).lookupUpdateReply(seedUpdateId) shouldBe UpdateReplyLookup.Missing
                 (journal as QueueJournal).getQueueItem(checkNotNull(seedQueueItemId)).shouldBeNull()
             }
 
