@@ -5,14 +5,19 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.4.0 (2026-12-04)
+
+Durable queues — the last big comparison-page gap — plus the D12 resolution
+tooling and schedule backfill/trigger. Also the first release under the MIT
+license. Three additive schema migrations (V3 schedules, V4 signals, V5
+queues — plus V2 side effects from the 0.3.0 development window) ship with
+the journals; apply them in order before upgrading.
 
 ### Added
 
 - **Durable queues engine** (`suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-test`) — optional `QueueJournal` capability (`enqueue` with `deduplicationKey` dedup returning `EnqueueResult.Accepted` / `Duplicate`, FIFO `claimNextItem` with per-queue `maxConcurrency` lease gate and expired-lease adoption, `completeItem`, `failItem`, `listQueueItems`, `queueDepth`), additive `suspendo_queue_items` table (`PostgresJournal` V5 migration `QUEUES_DDL_RESOURCE = "db/V5__create_queue_items.sql"`, `SqliteJournal` auto-provisioned schema, testkit `InMemoryJournal`), `Suspendo.enqueue<T>`, `QueueSpec<T>`, `QueuePoller` dispatching each item under deterministic `WorkflowId("queue:<queueName>:<itemId>")`, and shared `AbstractQueueJournalContract` ([#97](https://github.com/suspendo-dev/suspendo/issues/97), D18).
 - **Ktor queues block** (`suspendo-ktor`) — opt-in `queues { ... }` block (`QueuesConfig` with `specs`, `scanInterval` default 200 ms, `leaseDuration` default 30 s) hosting `QueuePoller` on a dedicated supervised scope with failure isolation and drain-aware shutdown (`SuspendoQueuePollerJobKey` cancelled before worker drain, [#100](https://github.com/suspendo-dev/suspendo/issues/100), D18).
 - **Spring & Spring Boot queues wiring** (`suspendo-spring`, `suspendo-spring-boot-starter`) — `SuspendoLifecycle` hosts optional `QueuePoller` beans (`SuspendoPollers`, cancelled before worker drain); Boot autoconfiguration wires `QueuePoller` from a `SuspendoQueueSpecs` bean with `suspendo.queues.scan-interval-millis` (default `200`) and `suspendo.queues.lease-duration-millis` (default `30000`) ([#100](https://github.com/suspendo-dev/suspendo/issues/100), D18).
-
 - **Side-effect resolution ops** (`suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-test`) — optional `SideEffectResolutionOps` capability (`listUnknownSideEffects`, `countUnknownSideEffects`, and lease-guarded `resolveCompleted` / `resolveFailed` / `allowRetry` returning `SideEffectResolutionResult` `RESOLVED` / `NOT_FOUND` / `ALREADY_RESOLVED` / `LIVE_LEASE`) implemented by `PostgresJournal`, `SqliteJournal`, and testkit `InMemoryJournal` and pinned by `AbstractSideEffectJournalContract` ([#92](https://github.com/suspendo-dev/suspendo/issues/92), D12).
 - **Ktor side-effect admin routes** (`suspendo-ktor`) — `GET {basePath}/side-effects/unknown` and `POST {basePath}/side-effects/{workflowId}/{stepName}/resolve-complete`, `resolve-fail`, and `allow-retry` mounted under the existing `admin { ... }` block (`200` / `202` / `400` / `404` / `409` / `501`, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
 - **Micrometer unknown side-effect gauge** (`suspendo-micrometer`) — `SuspendoSideEffectMetrics` (`MeterBinder`) and `SuspendoMetrics.unknownSideEffects` expose `suspendo.sideeffects.unknown` (base unit `side_effects`, fail-fast when the journal lacks `SideEffectResolutionOps`, [#92](https://github.com/suspendo-dev/suspendo/issues/92)).
