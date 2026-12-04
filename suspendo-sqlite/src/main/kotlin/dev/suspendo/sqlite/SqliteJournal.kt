@@ -642,6 +642,21 @@ public class SqliteJournal(
         }
     }
 
+    /** Returns [itemId] to `PENDING` with attempts+1 and a clock-gated re-claim delay (D18, issue #106). */
+    override suspend fun retryItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        write { database ->
+            with(SqliteQueueStore) { database.retryItem(itemId, retryDelay, clock.now().toEpochMilli()) }
+        }
+    }
+
+    /** Transitions [itemId] to terminal `DEAD` (D18, issue #106). */
+    override suspend fun deadLetterItem(itemId: QueueItemId) {
+        write { database ->
+            with(SqliteQueueStore) { database.deadLetterItem(itemId, clock.now().toEpochMilli()) }
+        }
+    }
+
     /** Lists persisted queue items in [queueName], optionally filtered by [status] (D18). */
     override suspend fun listQueueItems(
         queueName: String,
@@ -716,11 +731,45 @@ private fun openSqliteConnection(jdbcUrl: String): Connection {
 }
 
 private fun ensureSqliteSchema(connection: Connection) {
+    migrateQueueItemsToFailurePolicy(connection)
     val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
         ?.use { stream -> stream.readBytes().decodeToString() }
         ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
     ddl.split(';').map(String::trim).filter(String::isNotEmpty).forEach { sql ->
         connection.createStatement().use { statement -> statement.execute(sql) }
+    }
+}
+
+/**
+ * In-place rebuild of `suspendo_queue_items` for journals provisioned before the queue
+ * failure policy (D18, issue #106): pre-0.5 tables lack the `attempts` column and the DEAD
+ * arm of the status CHECK, and SQLite cannot ALTER either in place. The old table is
+ * renamed, rebuilt at the final shape, copied row by row (`attempts = 0`), and dropped;
+ * the resource DDL applied right afterwards recreates its indexes and reconciles fresh
+ * databases, which are created at the final shape directly and skip the rebuild.
+ */
+private fun migrateQueueItemsToFailurePolicy(connection: Connection) {
+    val columns = connection.createStatement().use { statement ->
+        statement.executeQuery("PRAGMA table_info($QUEUE_ITEMS_TABLE_NAME)").use { rows ->
+            buildList {
+                while (rows.next()) add(rows.getString("name"))
+            }
+        }
+    }
+    if (columns.isEmpty() || QUEUE_ATTEMPTS_COLUMN in columns) return
+    val legacyTable = "${QUEUE_ITEMS_TABLE_NAME}_pre_failure_policy"
+    connection.createStatement().use { statement ->
+        statement.execute("ALTER TABLE $QUEUE_ITEMS_TABLE_NAME RENAME TO $legacyTable")
+        statement.execute(QUEUE_ITEMS_FAILURE_POLICY_DDL)
+        statement.executeUpdate(
+            "INSERT INTO $QUEUE_ITEMS_TABLE_NAME " +
+                "(item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
+                "leased_by, lease_until, enqueued_at, updated_at, attempts) " +
+                "SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
+                "leased_by, lease_until, enqueued_at, updated_at, 0 " +
+                "FROM $legacyTable",
+        )
+        statement.execute("DROP TABLE $legacyTable")
     }
 }
 

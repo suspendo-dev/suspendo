@@ -135,19 +135,25 @@ CREATE TABLE IF NOT EXISTS suspendo_queue_items (
     deduplication_key TEXT    NULL,
     workflow_id       TEXT    NOT NULL UNIQUE,
     payload           TEXT    NULL,
-    status            TEXT    NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED')),
+    status            TEXT    NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'DEAD')),
     leased_by         TEXT    NULL,
     lease_until       INTEGER NULL,
     enqueued_at       INTEGER NOT NULL,
-    updated_at        INTEGER NOT NULL
+    updated_at        INTEGER NOT NULL,
+    attempts          INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS suspendo_queue_items_dedup
     ON suspendo_queue_items (queue_name, deduplication_key)
     WHERE deduplication_key IS NOT NULL;
 
+-- Retried items re-enter PENDING with a fresh updated_at (retry time), so the
+-- FIFO claim order is (updated_at, retried-last, item_id): fresh items keep
+-- enqueue order, a retried item never jumps ahead of items enqueued before
+-- its failure, and the attempts>0 arm of the claim order breaks
+-- same-millisecond ties in favor of fresh items (issue #106).
 CREATE INDEX IF NOT EXISTS suspendo_queue_items_pending
-    ON suspendo_queue_items (queue_name, item_id ASC)
+    ON suspendo_queue_items (queue_name, updated_at ASC, item_id ASC)
     WHERE status = 'PENDING';
 
 CREATE INDEX IF NOT EXISTS suspendo_queue_items_running

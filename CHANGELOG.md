@@ -9,7 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Queue failure policy** (`suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-test`) — opt-in per-queue retry cap with dead-lettering ([#106](https://github.com/suspendo-dev/suspendo/issues/106), D18): `QueueSpec.maxFailures` (default `0` = unchanged 0.4 behavior, item `FAILED` immediately) and `QueueSpec.retryDelay` (default `1 s`, backend-clock gated). Under a positive cap a failed consumer execution returns the item to `PENDING` for re-claim after the retry delay — the attempt counter lives on the item row (`QueueItemRecord.attempts`), the deterministic workflow id `queue:<queueName>:<itemId>` never changes, so a retried item resumes the same journaled workflow instead of starting fresh; once attempts exceed the cap the item transitions to the new terminal `QueueItemStatus.DEAD`, surfaced via `listQueueItems` and excluded from `queueDepth`. New `QueueJournal.retryItem` / `QueueJournal.deadLetterItem` operations (also usable for explicit operator dead-lettering of a stuck item), pinned by `AbstractQueueJournalContract` on all backends. Postgres applies the additive `V6__queue_item_failure_policy.sql` migration (`QUEUE_FAILURE_POLICY_DDL_RESOURCE`); SQLite auto-migrates existing tables in place on open.
+
 ### Changed
+
+- Queue FIFO claim order is now `(updated_at, item_id)` instead of `item_id` (V6 partial-index swap on Postgres, same index shape on SQLite): fresh items keep enqueue order (`updated_at == enqueued_at`), and a retried item re-enters the queue behind items enqueued before its failure instead of jumping ahead of them.
 
 ### Fixed
 

@@ -13,6 +13,31 @@ import java.time.Instant
 
 internal const val QUEUE_ITEMS_TABLE_NAME: String = "suspendo_queue_items"
 
+/** The `attempts` column added by the failure policy (issue #106); its absence marks a pre-0.5 table. */
+internal const val QUEUE_ATTEMPTS_COLUMN: String = "attempts"
+
+/**
+ * The final-shape queue-items table DDL, used by the in-place rebuild that upgrades
+ * pre-failure-policy databases (issue #106): SQLite cannot ALTER a table to add a
+ * `NOT NULL` column and a widened status CHECK in one step, so the old table is renamed,
+ * rebuilt at the final shape, copied (attempts = 0), and dropped.
+ */
+internal val QUEUE_ITEMS_FAILURE_POLICY_DDL = """
+    CREATE TABLE $QUEUE_ITEMS_TABLE_NAME (
+        item_id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        queue_name        TEXT    NOT NULL,
+        deduplication_key TEXT    NULL,
+        workflow_id       TEXT    NOT NULL UNIQUE,
+        payload           TEXT    NULL,
+        status            TEXT    NOT NULL CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'DEAD')),
+        leased_by         TEXT    NULL,
+        lease_until       INTEGER NULL,
+        enqueued_at       INTEGER NOT NULL,
+        updated_at        INTEGER NOT NULL,
+        $QUEUE_ATTEMPTS_COLUMN          INTEGER NOT NULL DEFAULT 0
+    )
+""".trimIndent()
+
 private val SELECT_QUEUE_ITEM_BY_DEDUP = """
     SELECT item_id, workflow_id
     FROM $QUEUE_ITEMS_TABLE_NAME
@@ -49,7 +74,10 @@ private val SELECT_NEXT_PENDING = """
     SELECT item_id
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
-    ORDER BY item_id ASC
+      AND (lease_until IS NULL OR lease_until <= ?)
+    ORDER BY updated_at ASC,
+             CASE WHEN attempts > 0 THEN 1 ELSE 0 END ASC,
+             item_id ASC
     LIMIT 1
 """.trimIndent()
 
@@ -60,7 +88,7 @@ private val LEASE_QUEUE_ITEM = """
 """.trimIndent()
 
 private val SELECT_QUEUE_ITEM_BY_ID = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE item_id = ?
 """.trimIndent()
@@ -71,15 +99,31 @@ private val FINISH_QUEUE_ITEM = """
     WHERE item_id = ?
 """.trimIndent()
 
+private val RETRY_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.PENDING.name}',
+        attempts = attempts + 1,
+        leased_by = NULL,
+        lease_until = ?,
+        updated_at = ?
+    WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
+""".trimIndent()
+
+private val DEAD_LETTER_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.DEAD.name}', leased_by = NULL, lease_until = NULL, updated_at = ?
+    WHERE item_id = ? AND status IN ('PENDING', 'RUNNING')
+""".trimIndent()
+
 private val LIST_QUEUE_ITEMS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
@@ -92,6 +136,9 @@ private val COUNT_PENDING_DEPTH = """
 """.trimIndent()
 
 /** Transactional SQLite operations backing [SqliteJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
+// TooManyFunctions: the store mirrors the QueueJournal surface plus the issue-#106
+// failure-policy operations — one helper per SQL statement, by convention.
+@Suppress("TooManyFunctions")
 internal object SqliteQueueStore {
 
     // LongParameterList: internal store helper matching QueueJournal.enqueue + clock nowMs.
@@ -143,7 +190,7 @@ internal object SqliteQueueStore {
         if (countActiveRunning(connection, queueName, nowMs) >= maxConcurrency) return null
 
         val candidateId = findExpiredRunning(connection, queueName, nowMs)
-            ?: findNextPending(connection, queueName)
+            ?: findNextPending(connection, queueName, nowMs)
             ?: return null
 
         return connection.leaseCandidate(candidateId, workerId, nowMs, nowMs + leaseDuration.toMillis())
@@ -154,6 +201,25 @@ internal object SqliteQueueStore {
             stmt.setString(1, status.name)
             stmt.setLong(2, nowMs)
             stmt.setLong(3, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /** Returns a RUNNING item to PENDING with attempts+1 and a clock re-claim gate (issue #106). */
+    fun Connection.retryItem(itemId: QueueItemId, retryDelay: Duration, nowMs: Long) {
+        prepareStatement(RETRY_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, nowMs + retryDelay.toMillis())
+            stmt.setLong(2, nowMs)
+            stmt.setLong(3, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /** Transitions a PENDING or RUNNING item to terminal DEAD (issue #106). */
+    fun Connection.deadLetterItem(itemId: QueueItemId, nowMs: Long) {
+        prepareStatement(DEAD_LETTER_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, nowMs)
+            stmt.setLong(2, itemId.value)
             stmt.executeUpdate()
         }
     }
@@ -236,9 +302,10 @@ internal object SqliteQueueStore {
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong("item_id") else null }
         }
 
-    private fun findNextPending(connection: Connection, queueName: String): Long? =
+    private fun findNextPending(connection: Connection, queueName: String, nowMs: Long): Long? =
         connection.prepareStatement(SELECT_NEXT_PENDING).use { stmt ->
             stmt.setString(1, queueName)
+            stmt.setLong(2, nowMs)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong("item_id") else null }
         }
 }
@@ -256,5 +323,6 @@ private fun ResultSet.toQueueItemRecord(): QueueItemRecord {
         leasedBy = getString("leased_by"),
         leaseUntil = leaseUntil,
         enqueuedAt = Instant.ofEpochMilli(getLong("enqueued_at")),
+        attempts = getInt("attempts"),
     )
 }

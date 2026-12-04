@@ -255,6 +255,8 @@ class SuspendoLifecycleSpec : FunSpec({
             ): QueueItemRecord? = null
             override suspend fun completeItem(itemId: QueueItemId) = Unit
             override suspend fun failItem(itemId: QueueItemId) = Unit
+            override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = Unit
+            override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
             override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
             override suspend fun queueDepth(queueName: String): Long = 0L
         }

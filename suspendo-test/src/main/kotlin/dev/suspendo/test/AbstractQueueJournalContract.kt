@@ -121,6 +121,86 @@ public abstract class AbstractQueueJournalContract(
                 adopted.leasedBy shouldBe "w2"
                 journal.listQueueItems(q) shouldHaveSize 2
             }
+
+            test("retryItem returns the item to PENDING with attempts+1 behind the retryDelay claim gate") {
+                val journal = checkNotNull(newJournal())
+                val q = "retry-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"r":1}""")
+
+                val c1 = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                c1.shouldNotBeNull()
+                c1.attempts shouldBe 0
+
+                journal.retryItem(c1.itemId, retryDelay = Duration.ofMillis(80))
+
+                val retried = journal.listQueueItems(q, QueueItemStatus.PENDING).single()
+                retried.itemId shouldBe r1.itemId
+                retried.attempts shouldBe 1
+                retried.workflowId shouldBe r1.workflowId
+
+                // gated: not claimable before retryDelay elapses on the backend's clock
+                journal.claimNextItem(q, maxConcurrency = 2, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+
+                advanceTime(Duration.ofMillis(120))
+
+                val reclaimed = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                reclaimed.shouldNotBeNull()
+                reclaimed.itemId shouldBe r1.itemId
+                reclaimed.attempts shouldBe 1
+            }
+
+            test("a retried item does not jump ahead of items enqueued before its failure") {
+                val journal = checkNotNull(newJournal())
+                val q = "fifo-retry-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"f":1}""")
+                val r2 = journal.enqueue(q, """{"f":2}""")
+
+                val c1 = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                c1.shouldNotBeNull()
+                c1.itemId shouldBe r1.itemId
+                journal.retryItem(c1.itemId, retryDelay = Duration.ZERO)
+
+                // retryDelay elapsed (ZERO) but the item re-enters PENDING behind r2
+                val next = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                next.shouldNotBeNull()
+                next.itemId shouldBe r2.itemId
+            }
+
+            test("deadLetterItem transitions a RUNNING item to DEAD, releasing the slot and the depth") {
+                val journal = checkNotNull(newJournal())
+                val q = "dead-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"d":1}""")
+                val r2 = journal.enqueue(q, """{"d":2}""")
+
+                val c1 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                c1.shouldNotBeNull()
+                journal.deadLetterItem(c1.itemId)
+
+                journal.listQueueItems(q, QueueItemStatus.DEAD).map { it.itemId } shouldBe listOf(r1.itemId)
+                // the DEAD item left the pending depth; r2 is the only item still waiting
+                journal.queueDepth(q) shouldBe 1L
+
+                // slot released by the DEAD transition, and DEAD items are never claimed again
+                val c2 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                c2.shouldNotBeNull()
+                c2.itemId shouldBe r2.itemId
+                journal.claimNextItem(q, maxConcurrency = 1, workerId = "w3", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+            }
+
+            test("deadLetterItem on a PENDING item moves it to DEAD without claiming") {
+                val journal = checkNotNull(newJournal())
+                val q = "dead-pending-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"d":1}""")
+
+                journal.deadLetterItem(r1.itemId)
+
+                journal.listQueueItems(q, QueueItemStatus.DEAD).map { it.itemId } shouldBe listOf(r1.itemId)
+                journal.queueDepth(q) shouldBe 0L
+                journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+            }
         }
     }
 }
