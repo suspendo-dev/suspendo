@@ -56,7 +56,7 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 + V3 + V4 + V5 + V6 DDL resources shipped in main sources
+            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 DDL resources shipped in main sources
             withInitScripts(
                 JOURNAL_DDL_RESOURCE,
                 SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
@@ -64,6 +64,7 @@ internal object TestPostgres {
                 SIGNALS_DDL_RESOURCE,
                 QUEUES_DDL_RESOURCE,
                 QUEUE_FAILURE_POLICY_DDL_RESOURCE,
+                UPDATE_REPLIES_DDL_RESOURCE,
             )
             start()
         }
@@ -263,6 +264,17 @@ internal object TestPostgres {
             statement.setString(2, ref.workflowId.value)
             statement.setString(3, ref.waitName)
             check(statement.executeUpdate() == 1) { "expected one row for $ref when shifting deadline" }
+        }
+    }
+
+    /** Moves an update row's `expires_at` to `now() + offsetSeconds` inside Postgres to test the DB-clock gate (D19). */
+    internal fun shiftUpdateExpiry(updateId: Long, offsetSeconds: Long): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $SIGNALS_TABLE_NAME SET expires_at = now() + (? * interval '1 second') WHERE signal_id = ?",
+        ).use { statement ->
+            statement.setLong(1, offsetSeconds)
+            statement.setLong(2, updateId)
+            check(statement.executeUpdate() == 1) { "expected one row for update $updateId when shifting expires_at" }
         }
     }
 

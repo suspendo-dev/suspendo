@@ -100,7 +100,11 @@ CREATE TABLE IF NOT EXISTS suspendo_signals (
     status           TEXT    NOT NULL CHECK (status IN ('PENDING', 'CONSUMED')),
     received_at      INTEGER NOT NULL,
     consumed_at      INTEGER NULL,
-    consumed_by_wait TEXT    NULL
+    consumed_by_wait TEXT    NULL,
+    -- D19 updates-with-result — an update is a signal row bounded by
+    -- expires_at (epoch millis from the journal clock). Once past it the
+    -- row is terminal and the claim/wakeup scans skip it. Signals keep it NULL.
+    expires_at       INTEGER NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS suspendo_signals_idempotency
@@ -118,6 +122,11 @@ CREATE TABLE IF NOT EXISTS suspendo_signal_waits (
     deadline         INTEGER NULL,
     status           TEXT    NOT NULL CHECK (status IN ('WAITING', 'RESOLVED', 'TIMED_OUT')),
     resolved_payload TEXT    NULL,
+    -- D19 updates-with-result — the durable reply WorkflowContext.replyUpdate
+    -- journals onto the resolved wait row (first reply wins, epoch millis)
+    -- and UpdateHandle.reply polls.
+    reply_payload    TEXT    NULL,
+    replied_at       INTEGER NULL,
     PRIMARY KEY (workflow_id, wait_name)
 );
 

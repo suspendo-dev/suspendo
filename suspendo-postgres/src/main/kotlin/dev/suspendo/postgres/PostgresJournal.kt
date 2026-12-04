@@ -13,6 +13,7 @@ import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SendSignalResult
+import dev.suspendo.core.SendUpdateResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -27,6 +28,9 @@ import dev.suspendo.core.StepStatusCounts
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
+import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -56,6 +60,9 @@ public const val QUEUES_DDL_RESOURCE: String = "db/V5__create_queue_items.sql"
 
 /** Classpath location of the V6 DDL adding the queue failure-policy columns (D18, issue #106); apply after V5. */
 public const val QUEUE_FAILURE_POLICY_DDL_RESOURCE: String = "db/V6__queue_item_failure_policy.sql"
+
+/** Classpath location of the V7 DDL adding the update reply/expiry columns (D19, issue #112); apply after V4. */
+public const val UPDATE_REPLIES_DDL_RESOURCE: String = "db/V7__update_replies.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -318,6 +325,7 @@ public class PostgresJournal(
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
 ) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
+    UpdateJournal,
     ScheduleJournal by PostgresScheduleJournal(dataSource),
     SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
 
@@ -692,6 +700,36 @@ public class PostgresJournal(
         withContext(Dispatchers.IO) {
             dataSource.connection.use { connection -> PostgresSignalStore.listSignals(connection, workflowId, signalName) }
         }
+
+    /** Persists a `PENDING` update with terminal-header rejection, dedup, and `expires_at` bound (D19). */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdate
+    override suspend fun sendUpdate(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateResult = transaction(dataSource) { connection ->
+        PostgresUpdateStore.send(
+            connection,
+            this,
+            PostgresSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt),
+        )
+    }
+
+    /** Records the reply onto the resolved wait row, first reply wins (D19). */
+    override suspend fun recordUpdateReply(
+        workflowId: WorkflowId,
+        waitName: String,
+        replyPayload: String?,
+    ): UpdateReplyStatus = transaction(dataSource) { connection ->
+        PostgresUpdateStore.recordReply(connection, PostgresUpdateReplyWrite(workflowId, waitName, replyPayload))
+    }
+
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection -> PostgresUpdateStore.lookupReply(connection, updateId) }
+    }
 
     override suspend fun enqueue(
         queueName: String,

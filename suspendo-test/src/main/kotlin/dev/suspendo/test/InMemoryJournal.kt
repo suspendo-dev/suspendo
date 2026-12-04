@@ -22,6 +22,7 @@ import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.SendSignalResult
+import dev.suspendo.core.SendUpdateResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -39,6 +40,10 @@ import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
+import dev.suspendo.core.UpdateHandle
+import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.UpdateReplyRecord
+import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.scheduleWorkflowId
 import java.time.Instant
@@ -73,6 +78,7 @@ public class InMemoryJournal(
     SideEffectResolutionOps,
     ScheduleJournal,
     SignalJournal,
+    UpdateJournal,
     QueueJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
@@ -341,6 +347,30 @@ public class InMemoryJournal(
 
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> =
         signalStore.listSignals(workflowId, signalName)
+
+    /** Persists a `PENDING` update (a signal row with an `expires_at` bound) and hands out its handle (D19). */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdate
+    override suspend fun sendUpdate(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateResult = when (val sent = signalStore.send(workflowId, updateName, payload, idempotencyKey, expiresAt)) {
+        is SendSignalResult.Accepted -> SendUpdateResult.Accepted(sent.signalId, UpdateHandle(sent.signalId, this))
+        is SendSignalResult.Duplicate -> SendUpdateResult.Duplicate(sent.signalId, UpdateHandle(sent.signalId, this))
+        is SendSignalResult.WorkflowAlreadyTerminal -> SendUpdateResult.WorkflowAlreadyTerminal(sent.workflowId)
+    }
+
+    /** Records the reply onto the resolved wait row, first reply wins (D19). */
+    override suspend fun recordUpdateReply(
+        workflowId: WorkflowId,
+        waitName: String,
+        replyPayload: String?,
+    ): UpdateReplyStatus = signalStore.recordReply(SignalWaitRef(workflowId, waitName), replyPayload, clock.now())
+
+    /** Resolves [updateId] through its consumption record to the replying wait row (D19). */
+    override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyRecord? = signalStore.lookupReply(updateId)
 
     override suspend fun enqueue(
         queueName: String,

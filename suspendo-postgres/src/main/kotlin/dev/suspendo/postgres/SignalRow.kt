@@ -44,7 +44,8 @@ private val INSERT_WAIT_IF_ABSENT = """
     ON CONFLICT (workflow_id, wait_name) DO NOTHING
 """.trimIndent()
 
-private val SELECT_WAIT = """
+/** Wait-row read shared by the D17 machinery and the D19 reply recording (UpdateRow.kt). */
+internal val SELECT_WAIT = """
     SELECT workflow_id, wait_name, signal_name, deadline, status, resolved_payload
     FROM $SIGNAL_WAITS_TABLE_NAME
     WHERE workflow_id = ? AND wait_name = ?
@@ -52,10 +53,13 @@ private val SELECT_WAIT = """
 
 private val LOCK_WAIT = "$SELECT_WAIT FOR UPDATE"
 
+// D19: a PENDING row whose expires_at has passed (DB clock) is terminal — the claim
+// skips it, so an expired update is never consumed late. Signals keep expires_at NULL.
 private val CLAIM_EARLIEST_PENDING_SIGNAL = """
     SELECT signal_id, payload
     FROM $SIGNALS_TABLE_NAME
     WHERE workflow_id = ? AND signal_name = ? AND status = '${SignalStatus.PENDING.name}'
+      AND (expires_at IS NULL OR expires_at > now())
     ORDER BY signal_id ASC
     FOR UPDATE SKIP LOCKED
     LIMIT 1
@@ -83,6 +87,8 @@ private val TIMEOUT_WAIT_IF_DUE = """
       AND deadline <= now()
 """.trimIndent()
 
+// D19: the wakeup arm ignores PENDING rows past their expires_at (DB clock) — an
+// expired update must not wake a wait that can never consume it.
 private val POLL_DUE_SIGNAL_WAITS = """
     SELECT w.workflow_id, w.wait_name, w.signal_name, w.deadline, w.status, w.resolved_payload
     FROM $SIGNAL_WAITS_TABLE_NAME w
@@ -93,6 +99,7 @@ private val POLL_DUE_SIGNAL_WAITS = """
               WHERE s.workflow_id = w.workflow_id
                 AND s.signal_name = w.signal_name
                 AND s.status = '${SignalStatus.PENDING.name}'
+                AND (s.expires_at IS NULL OR s.expires_at > now())
           )
           OR (w.deadline IS NOT NULL AND w.deadline <= ? AND w.deadline <= now())
       )
