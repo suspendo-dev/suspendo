@@ -173,8 +173,12 @@ public class SuspendoConfig {
 
     /**
      * Enables Micrometer journal status gauges (`suspendo.journal.steps`,
-     * tagged by `status`). Requires `io.github.suspendo-dev:suspendo-micrometer`
-     * on the classpath and a journal implementing `StepStatusCounts`; repeat
+     * tagged by `status`) and — when the `queues { ... }` block declares queue
+     * specs — the per-queue gauges (`suspendo.queue.depth` /
+     * `suspendo.queue.dead`, tagged by `queue`, issue #123; the tag domain is
+     * the registered specs). Requires `io.github.suspendo-dev:suspendo-micrometer`
+     * on the classpath and a journal implementing `StepStatusCounts` (plus
+     * `QueueJournal` when queue specs are declared); repeat
      * calls reconfigure the same [MetricsConfig].
      */
     public fun metrics(block: MetricsConfig.() -> Unit) {
@@ -330,7 +334,7 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
         }
     }
 
-    config.metrics?.let { installMetrics(journal, it) }
+    config.metrics?.let { installMetrics(journal, it, config.queues?.specs.orEmpty()) }
 
     val host: WorkerHost = PollingWorkerHost(
         workerCount = config.workers,

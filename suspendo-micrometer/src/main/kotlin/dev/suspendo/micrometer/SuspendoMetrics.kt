@@ -1,6 +1,9 @@
 package dev.suspendo.micrometer
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
@@ -39,6 +42,22 @@ public object SuspendoMetrics {
     public const val SIDE_EFFECTS_UNKNOWN_GAUGE: String = "suspendo.sideeffects.unknown"
 
     /**
+     * Name of the queue-depth gauge: [QueueItemStatus.PENDING] items per durable
+     * queue (issue #123) — the value `QueueJournal.queueDepth` returns.
+     */
+    public const val QUEUE_DEPTH_GAUGE: String = "suspendo.queue.depth"
+
+    /**
+     * Name of the dead-letter gauge: terminal [QueueItemStatus.DEAD] items per
+     * durable queue (issue #123) — the dead-letter backlog an operator must
+     * inspect or requeue.
+     */
+    public const val QUEUE_DEAD_GAUGE: String = "suspendo.queue.dead"
+
+    /** Tag key carrying the queue name on [QUEUE_DEPTH_GAUGE] and [QUEUE_DEAD_GAUGE]. */
+    public const val QUEUE_TAG: String = "queue"
+
+    /**
      * Binds gauges for the journal's stored step rows, by status
      * (`RUNNING` / `COMPLETED` / `FAILED`) — the operational view of how much
      * durable work the journal holds (issue #20). Statuses without rows
@@ -75,6 +94,29 @@ public object SuspendoMetrics {
         tags: Iterable<Tag> = emptyList(),
     ) {
         SuspendoSideEffectMetrics(journal, tags).bindTo(registry)
+    }
+
+    /**
+     * Binds the per-queue gauges ([QUEUE_DEPTH_GAUGE] and [QUEUE_DEAD_GAUGE])
+     * for [queues] (issue #123): one depth and one dead-letter gauge per
+     * registered [QueueSpec], tagged by [QUEUE_TAG]. The tag domain is the
+     * host-declared specs — never the journal's stored queue names — so meter
+     * cardinality stays bounded by what the application registered.
+     *
+     * @throws UnsupportedOperationException if [journal] does not implement
+     * [QueueJournal].
+     */
+    @JvmOverloads
+    // LongParameterList: the queue factory adds the registered QueueSpec list to the
+    // standard (journal, registry, tags) triple the other factories take (issue #123).
+    @Suppress("LongParameterList")
+    public fun queueGauges(
+        journal: Journal,
+        queues: List<QueueSpec<*>>,
+        registry: MeterRegistry,
+        tags: Iterable<Tag> = emptyList(),
+    ) {
+        SuspendoQueueMetrics(journal, queues, tags).bindTo(registry)
     }
 }
 
@@ -148,5 +190,69 @@ public class SuspendoSideEffectMetrics @JvmOverloads constructor(
     private companion object {
         private const val DESCRIPTION = "Number of side-effect rows in INTENT_RECORDED state with unknown outcome"
         private const val BASE_UNIT = "side_effects"
+    }
+}
+
+/**
+ * Standard Micrometer [MeterBinder] exposing the per-queue gauges (issue #123):
+ * [SuspendoMetrics.QUEUE_DEPTH_GAUGE] (`suspendo.queue.depth`, [QueueItemStatus.PENDING]
+ * items — the value `QueueJournal.queueDepth` returns) and
+ * [SuspendoMetrics.QUEUE_DEAD_GAUGE] (`suspendo.queue.dead`, terminal
+ * [QueueItemStatus.DEAD] items — the dead-letter backlog), both base unit `items`
+ * and tagged by [SuspendoMetrics.QUEUE_TAG] (`queue`), with optional extra [tags].
+ *
+ * One pair of gauges is registered per entry of [queues] — the host-declared
+ * [QueueSpec]s. The tag domain is deliberately the registered specs and never a
+ * `SELECT DISTINCT queue_name` over the journal, which would grow meter
+ * cardinality without bound. Queues without items report `0.0`, so every gauge
+ * exists as soon as the binding is made.
+ *
+ * Like every Suspendo capability, a journal without [QueueJournal] fails fast
+ * at construction instead of registering gauges that would silently report
+ * zeros.
+ *
+ * @throws UnsupportedOperationException if [journal] does not implement [QueueJournal].
+ */
+public class SuspendoQueueMetrics @JvmOverloads constructor(
+    journal: Journal,
+    queues: List<QueueSpec<*>>,
+    private val tags: Iterable<Tag> = emptyList(),
+) : MeterBinder {
+
+    private val queueJournal: QueueJournal = journal as? QueueJournal
+        ?: throw UnsupportedOperationException(
+            "this journal backend (${journal::class.qualifiedName}) does not implement " +
+                "QueueJournal — queue gauges cannot be bound",
+        )
+
+    private val queueNames: List<String> = queues.map { it.name }
+
+    override fun bindTo(registry: MeterRegistry) {
+        queueNames.forEach { queueName ->
+            bindQueueGauge(registry, queueName, QueueItemStatus.PENDING)
+            bindQueueGauge(registry, queueName, QueueItemStatus.DEAD)
+        }
+    }
+
+    private fun bindQueueGauge(registry: MeterRegistry, queueName: String, status: QueueItemStatus) {
+        val gaugeName =
+            if (status == QueueItemStatus.PENDING) SuspendoMetrics.QUEUE_DEPTH_GAUGE else SuspendoMetrics.QUEUE_DEAD_GAUGE
+        val description =
+            if (status == QueueItemStatus.PENDING) DEPTH_DESCRIPTION else DEAD_DESCRIPTION
+        Gauge
+            .builder(gaugeName, queueJournal) { source ->
+                runBlocking { source.countQueueItems(queueName, status) }.toDouble()
+            }
+            .description(description)
+            .baseUnit(BASE_UNIT)
+            .tags(tags)
+            .tag(SuspendoMetrics.QUEUE_TAG, queueName)
+            .register(registry)
+    }
+
+    private companion object {
+        private const val DEPTH_DESCRIPTION = "Number of PENDING queue items waiting in a Suspendo durable queue"
+        private const val DEAD_DESCRIPTION = "Number of DEAD (dead-lettered) queue items in a Suspendo durable queue"
+        private const val BASE_UNIT = "items"
     }
 }

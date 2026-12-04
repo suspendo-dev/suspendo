@@ -43,6 +43,9 @@ dependencies {
     testImplementation("org.springframework.boot:spring-boot-test:3.5.16")
     testImplementation("org.springframework.boot:spring-boot-actuator:3.5.16")
     testImplementation(project(":suspendo-micrometer"))
+    // Queue gauge tests run against the testkit InMemoryJournal, which opts in
+    // to the QueueJournal capability (same dogfooding as suspendo-micrometer).
+    testImplementation(project(":suspendo-test"))
     // spring-boot-test marks assertj optional, but AssertableApplicationContext
     // (the runner's context type) extends AssertProvider — it must be present
     // for Kotlin to resolve the type at all.
