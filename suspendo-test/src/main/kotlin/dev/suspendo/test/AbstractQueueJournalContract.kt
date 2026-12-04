@@ -4,6 +4,7 @@ import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.queueWorkflowId
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
@@ -227,6 +228,114 @@ public abstract class AbstractQueueJournalContract(
                     .status shouldBe QueueItemStatus.COMPLETED
 
                 journal.getQueueItem(QueueItemId(999_999_999L)).shouldBeNull()
+            }
+
+            test("requeueItem returns a FAILED item to PENDING at the FIFO tail with a fresh failure budget") {
+                val journal = checkNotNull(newJournal())
+                val q = "requeue-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"q":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q, """{"q":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                val c1 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                c1.shouldNotBeNull()
+                c1.itemId shouldBe r1.itemId
+                journal.failItem(c1.itemId)
+
+                // clock-ordered backends must see the requeue strictly after r2's updated_at
+                advanceTime(Duration.ofMillis(5))
+                val r3 = journal.enqueue(q, """{"q":3}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                advanceTime(Duration.ofMillis(5))
+
+                journal.requeueItem(r1.itemId) shouldBe RequeueResult.REQUEUED
+
+                // the row is PENDING again with attempts reset to 0 and no lease held
+                val requeued = journal.listQueueItems(q, QueueItemStatus.PENDING).single { it.itemId == r1.itemId }
+                requeued.attempts shouldBe 0
+                requeued.leasedBy.shouldBeNull()
+                requeued.leaseUntil.shouldBeNull()
+                requeued.workflowId shouldBe r1.workflowId
+                journal.countQueueItems(q, QueueItemStatus.PENDING) shouldBe 3L
+
+                // r1 re-enters at the TAIL: items enqueued while it was dead drain first
+                val first = journal.claimNextItem(q, maxConcurrency = 3, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                first.shouldNotBeNull()
+                first.itemId shouldBe r2.itemId
+                val second = journal.claimNextItem(q, maxConcurrency = 3, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                second.shouldNotBeNull()
+                second.itemId shouldBe r3.itemId
+                val third = journal.claimNextItem(q, maxConcurrency = 3, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                third.shouldNotBeNull()
+                third.itemId shouldBe r1.itemId
+                journal.claimNextItem(q, maxConcurrency = 3, workerId = "w2", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+            }
+
+            test("requeueItem works from DEAD and keeps payload and deduplicationKey unchanged") {
+                val journal = checkNotNull(newJournal())
+                val q = "requeue-dead-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"d":1}""", deduplicationKey = "dedup-d")
+                    .shouldBeInstanceOf<EnqueueResult.Accepted>()
+                journal.deadLetterItem(r1.itemId)
+
+                journal.requeueItem(r1.itemId) shouldBe RequeueResult.REQUEUED
+
+                val requeued = journal.getQueueItem(r1.itemId).shouldNotBeNull()
+                requeued.status shouldBe QueueItemStatus.PENDING
+                requeued.deduplicationKey shouldBe "dedup-d"
+                requeued.payload.shouldNotBeNull()
+                requeued.workflowId shouldBe queueWorkflowId(q, r1.itemId)
+
+                // a duplicate enqueue still resolves to the live-again item
+                val dup = journal.enqueue(q, """{"d":2}""", deduplicationKey = "dedup-d")
+                    .shouldBeInstanceOf<EnqueueResult.Duplicate>()
+                dup.itemId shouldBe r1.itemId
+                dup.workflowId shouldBe r1.workflowId
+
+                val claimed = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                claimed.shouldNotBeNull()
+                claimed.itemId shouldBe r1.itemId
+                claimed.attempts shouldBe 0
+            }
+
+            test("requeueItem refuses non-terminal items with NOT_TERMINAL and leaves the row unchanged") {
+                val journal = checkNotNull(newJournal())
+                val q = "requeue-live-${UUID.randomUUID()}"
+                val pending = journal.enqueue(q, """{"p":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                journal.requeueItem(pending.itemId) shouldBe RequeueResult.NOT_TERMINAL
+
+                val running = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                running.shouldNotBeNull()
+                journal.requeueItem(running.itemId) shouldBe RequeueResult.NOT_TERMINAL
+                journal.listQueueItems(q, QueueItemStatus.RUNNING).map { it.itemId } shouldBe listOf(pending.itemId)
+
+                journal.completeItem(pending.itemId)
+                journal.requeueItem(pending.itemId) shouldBe RequeueResult.NOT_TERMINAL
+                journal.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(pending.itemId)
+            }
+
+            test("requeueItem returns NOT_FOUND for unknown ids") {
+                val journal = checkNotNull(newJournal())
+                journal.requeueItem(QueueItemId(999_999_999L)) shouldBe RequeueResult.NOT_FOUND
+            }
+
+            test("countQueueItems counts items per queue and status without listing rows") {
+                val journal = checkNotNull(newJournal())
+                val q1 = "count-a-${UUID.randomUUID()}"
+                val q2 = "count-b-${UUID.randomUUID()}"
+
+                val r1 = journal.enqueue(q1, """{"c":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q1, """{"c":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                journal.enqueue(q2, """{"c":3}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                journal.countQueueItems(q1, QueueItemStatus.PENDING) shouldBe 2L
+                journal.countQueueItems(q2, QueueItemStatus.PENDING) shouldBe 1L
+                journal.countQueueItems(q1, QueueItemStatus.COMPLETED) shouldBe 0L
+
+                journal.completeItem(r1.itemId)
+                journal.failItem(r2.itemId)
+                journal.countQueueItems(q1, QueueItemStatus.COMPLETED) shouldBe 1L
+                journal.countQueueItems(q1, QueueItemStatus.FAILED) shouldBe 1L
+                journal.countQueueItems(q1, QueueItemStatus.PENDING) shouldBe 0L
             }
         }
     }

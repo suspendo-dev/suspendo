@@ -5,6 +5,7 @@ import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.queueWorkflowId
 import java.time.Duration
 
@@ -125,6 +126,36 @@ internal class InMemoryQueueStore(private val clock: Clock) {
             items[itemId] = existing.copy(status = QueueItemStatus.DEAD, leasedBy = null, leaseUntil = null)
         }
     }
+
+    /**
+     * Returns a terminal FAILED/DEAD item to PENDING with attempts reset to 0 and its
+     * lease cleared (issue #122). The item is re-inserted at the back of the store,
+     * mirroring the SQL backends' `updated_at` tail-of-FIFO claim order: a requeued
+     * item never jumps ahead of items enqueued while it was dead.
+     */
+    fun requeueItem(itemId: QueueItemId): RequeueResult =
+        synchronized(lock) {
+            val existing = items[itemId] ?: return RequeueResult.NOT_FOUND
+            if (existing.status != QueueItemStatus.FAILED && existing.status != QueueItemStatus.DEAD) {
+                return RequeueResult.NOT_TERMINAL
+            }
+            items.remove(itemId)
+            items[itemId] = existing.copy(
+                status = QueueItemStatus.PENDING,
+                leasedBy = null,
+                leaseUntil = null,
+                attempts = 0,
+            )
+            RequeueResult.REQUEUED
+        }
+
+    /** Bounded per-status count for gauges and admin listings (issue #122). */
+    fun countQueueItems(queueName: String, status: QueueItemStatus): Long =
+        synchronized(lock) {
+            items.values.count { item ->
+                item.queueName == queueName && item.status == status
+            }.toLong()
+        }
 
     fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> =
         synchronized(lock) {
