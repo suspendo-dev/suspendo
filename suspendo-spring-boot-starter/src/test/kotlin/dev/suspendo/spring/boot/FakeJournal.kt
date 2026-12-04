@@ -7,6 +7,7 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
@@ -112,6 +113,8 @@ internal open class PollerCapableFakeJournal(
     override suspend fun failItem(itemId: QueueItemId) = Unit
     override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = Unit
     override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
+    override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = RequeueResult.NOT_FOUND
+    override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = 0L
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = null
     override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
     override suspend fun queueDepth(queueName: String): Long = pendingItems.count { it.queueName == queueName }.toLong()

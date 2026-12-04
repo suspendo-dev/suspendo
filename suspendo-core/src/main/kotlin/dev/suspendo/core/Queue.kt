@@ -88,6 +88,25 @@ public sealed interface EnqueueResult {
 }
 
 /**
+ * Typed outcome of [QueueJournal.requeueItem] (issue #122) — the enum-constant style of
+ * [SideEffectResolutionResult].
+ */
+public enum class RequeueResult {
+    /** The terminal item was returned to [QueueItemStatus.PENDING] with a fresh failure budget. */
+    REQUEUED,
+
+    /** No queue item exists for the given [QueueItemId]. */
+    NOT_FOUND,
+
+    /**
+     * The item is not in a requeueable terminal state: requeueing applies only to
+     * `FAILED` and `DEAD` items — a `PENDING`, `RUNNING`, or `COMPLETED` item is
+     * refused and its row is left unchanged.
+     */
+    NOT_TERMINAL,
+}
+
+/**
  * Code-declared consumer specification for a named durable queue (design notes, D18).
  *
  * Registered on [QueuePoller] so the host owns the Kotlin [handler] lambda (D1/D16/D18).
@@ -151,8 +170,9 @@ public inline fun <reified T> QueueSpec(
  * interface fails fast with [UnsupportedOperationException].
  */
 // TooManyFunctions: the six D18 operations, the two issue-#106 failure-policy
-// operations, and the issue-#108 per-item read are the queue capability's actual
-// surface — splitting the interface would force capability checks on every backend.
+// operations, the issue-#108 per-item read, and the two issue-#122 operator ops
+// are the queue capability's actual surface — splitting the interface would force
+// capability checks on every backend.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
 
@@ -212,6 +232,48 @@ public interface QueueJournal {
      * [QueueItemStatus.COMPLETED], [QueueItemStatus.FAILED], or [QueueItemStatus.DEAD].
      */
     public suspend fun deadLetterItem(itemId: QueueItemId)
+
+    /**
+     * Returns a terminal [QueueItemStatus.FAILED] or [QueueItemStatus.DEAD] item to
+     * [QueueItemStatus.PENDING] so a consumer worker claims it again and the item
+     * **resumes its journaled workflow** (issue #122) — the operator lever for a dead
+     * item that [QueuePoller]'s automatic failure policy never provides.
+     *
+     * Semantics:
+     * - Allowed only from the terminal states `FAILED` and `DEAD`: a `PENDING`,
+     *   `RUNNING`, or `COMPLETED` item is refused with [RequeueResult.NOT_TERMINAL]
+     *   and its row is left unchanged.
+     * - The attempt counter resets to `0` — a fresh [QueueSpec.maxFailures] failure
+     *   budget for the next consumer execution.
+     * - The lease columns are cleared and `updated_at` is set by the backend's clock
+     *   (the database clock on Postgres), so the item re-enters at the tail of the
+     *   FIFO claim order `(updated_at, item_id)` — it never jumps ahead of items
+     *   enqueued while it was dead.
+     * - The payload and `deduplicationKey` are unchanged, so a duplicate
+     *   [Suspendo.enqueue] with the same key still returns [EnqueueResult.Duplicate]
+     *   while the item is live again.
+     * - The deterministic workflow id `queue:<queueName>:<itemId>` is unchanged, so
+     *   the next claim re-runs the same journaled workflow: completed steps are
+     *   skipped (D2) and the failed step is re-executed. This holds even when the
+     *   previous run-header is `FAILED` (e.g. the run was killed after
+     *   dead-lettering): the queue claim path never consults the run-header, and
+     *   the resumed run's first re-executed step re-opens both the step row and
+     *   the header (`Journal.markRunning` — Postgres-only protocol). A header no
+     *   requeue writes and no resume re-execution heals stays as-is; that is safe,
+     *   because queue dispatch never reads it.
+     *
+     * Returns [RequeueResult.REQUEUED] once applied, [RequeueResult.NOT_FOUND] when no
+     * item with [itemId] exists, or [RequeueResult.NOT_TERMINAL] when the item is not
+     * in a requeueable terminal state.
+     */
+    public suspend fun requeueItem(itemId: QueueItemId): RequeueResult
+
+    /**
+     * Returns the number of items currently in [status] in [queueName] (issue #122) —
+     * the bounded count for gauges and admin listings where [listQueueItems] would
+     * materialize unbounded rows only to count them.
+     */
+    public suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long
 
     /**
      * Returns the current [QueueItemRecord] for [itemId], or `null` when no item with

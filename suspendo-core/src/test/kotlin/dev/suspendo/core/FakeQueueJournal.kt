@@ -80,6 +80,27 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         }
     }
 
+    // Mirrors the real backends: terminal FAILED/DEAD only, attempts reset to 0, lease
+    // cleared, and the item re-enters PENDING at the BACK of the claim order (updated_at
+    // tail-of-FIFO semantics).
+    override suspend fun requeueItem(itemId: QueueItemId): RequeueResult {
+        val existing = items[itemId] ?: return RequeueResult.NOT_FOUND
+        if (existing.status != QueueItemStatus.FAILED && existing.status != QueueItemStatus.DEAD) {
+            return RequeueResult.NOT_TERMINAL
+        }
+        items.remove(itemId)
+        items[itemId] = existing.copy(
+            status = QueueItemStatus.PENDING,
+            leasedBy = null,
+            leaseUntil = null,
+            attempts = 0,
+        )
+        return RequeueResult.REQUEUED
+    }
+
+    override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long =
+        items.values.count { it.queueName == queueName && it.status == status }.toLong()
+
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = items[itemId]
 
     override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> =
