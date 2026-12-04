@@ -32,8 +32,8 @@ stale design docs are treated as a bug.
 ## Build & verify
 
 ```bash
-./gradlew build                     # compile + Kotest tests + detekt (strict)
-./gradlew build koverVerify koverXmlReport   # what CI runs (coverage gate)
+./gradlew build                     # compile + Kotest tests + detekt (strict) + per-module coverage gate
+./gradlew build jacocoTestReport     # what CI runs (adds the XML coverage reports)
 ./gradlew :suspendo-core:test       # one module's tests only
 ```
 
@@ -41,8 +41,13 @@ The build must stay **green** before every push:
 
 - detekt: `maxIssues: 0`, `warningsAsErrors: true` — any finding fails the
   build. Config (`config/detekt/detekt.yml`) changes require an issue first.
-- Coverage: Kover verify gate (overall line coverage floor in the root
-  `build.gradle.kts`). CI fails below it. XML report → `build/reports/kover/report.xml`.
+- Coverage: a **JaCoCo gate per module** — `jacocoTestCoverageVerification`
+  (line floor 0.80) is finalized into every module's `check`, so a plain
+  `./gradlew build` enforces it and CI fails below it. XML reports →
+  `<module>/build/reports/jacoco/test/jacocoTestReport.xml`. There is **no
+  Kover task** in this repository (Kover was evaluated and rejected — see the
+  note in `suspendo-core/build.gradle.kts`); never ask an agent to run
+  `koverVerify`, it does not exist.
 
 Note for fresh clones: run `gradle wrapper` once with any local Gradle to
 generate `./gradlew` if it is missing.
