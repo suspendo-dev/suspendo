@@ -9,8 +9,10 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
+import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RequeueResult
+import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
@@ -210,8 +212,8 @@ private val MARK_TIMER_FIRED = """
  */
 // TooManyFunctions: the class implements the full journal protocol (Journal,
 // which includes TimerJournal) plus the optional StepStatusCounts capability
-// (issue #20) and the claim/renew lease surface — thirteen public operations
-// are the combined surface, not bloat.
+// (issue #20), the claim/renew lease surface, and the RetentionOps prune
+// surface (D20) — the combined optional-capability surface, not bloat.
 @Suppress("TooManyFunctions", "LargeClass")
 public class SqliteJournal(
     /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
@@ -227,6 +229,7 @@ public class SqliteJournal(
     SignalJournal,
     UpdateJournal,
     QueueJournal,
+    RetentionOps,
     AutoCloseable {
 
     private val mutex = Mutex()
@@ -724,6 +727,75 @@ public class SqliteJournal(
         SqliteQueueStore.queueDepth(database, queueName)
     }
 
+    /**
+     * The cheap retention dry run (design notes, D20). SQLite has no database
+     * clock — the documented embedded-backend divergence the
+     * [RetentionOps] contract calls out: the cutoff is `now() - retention`
+     * on this journal's injected [Clock], never a wall-clock read and never
+     * an application-supplied instant.
+     */
+    override suspend fun countPrunable(retention: java.time.Duration): Int {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        return read { database ->
+            SqliteRetentionStore.countPrunable(database, prunableCutoff(retention))
+        }
+    }
+
+    /**
+     * Deletes at most [batchSize] prunable terminal runs, oldest header write
+     * first (design notes, D20). Each run is deleted in **its own
+     * transaction** — children first, then the header re-checked and deleted
+     * only if it is still terminal and still past the cutoff — so a header
+     * that stopped being prunable mid-prune rolls that run's transaction back
+     * (children restored, zero counts), and a crash mid-prune rolls the
+     * current run's transaction back too: the header never goes before its
+     * children, so the next prune simply re-selects the run. The cutoff is
+     * judged once per call by the journal's injected [Clock] (see
+     * [countPrunable]) and the counts are the honest row counts of the
+     * executed deletes. Never pruned, at any age: non-terminal headers,
+     * `INTENT_RECORDED` side-effect intents, and `suspendo_schedules`.
+     */
+    override suspend fun prune(retention: java.time.Duration, batchSize: Int): PruneResult {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        require(batchSize > 0) { "batchSize must be positive, got $batchSize" }
+        val cutoff = prunableCutoff(retention)
+        val candidates = read { database ->
+            SqliteRetentionStore.selectPrunableCandidates(database, cutoff, batchSize)
+        }
+        var prunedRuns = 0
+        var stepsDeleted = 0
+        var timersDeleted = 0
+        var signalsDeleted = 0
+        var signalWaitsDeleted = 0
+        var sideEffectsDeleted = 0
+        var queueItemsDeleted = 0
+        for (workflowId in candidates) {
+            // One transaction per run (D20): a null verdict aborts and rolls the
+            // whole run's deletes back — children reappear, nothing is counted,
+            // so a rolled-back run (a lost header re-check, or a crash
+            // mid-prune) never poisons the honest counts.
+            val counts = abortableWrite { database ->
+                SqliteRetentionStore.pruneRun(database, workflowId, cutoff)
+            } ?: continue
+            prunedRuns++
+            stepsDeleted += counts.stepsDeleted
+            timersDeleted += counts.timersDeleted
+            signalsDeleted += counts.signalsDeleted
+            signalWaitsDeleted += counts.signalWaitsDeleted
+            sideEffectsDeleted += counts.sideEffectsDeleted
+            queueItemsDeleted += counts.queueItemsDeleted
+        }
+        return PruneResult(
+            prunedRuns = prunedRuns,
+            stepsDeleted = stepsDeleted,
+            timersDeleted = timersDeleted,
+            signalsDeleted = signalsDeleted,
+            signalWaitsDeleted = signalWaitsDeleted,
+            sideEffectsDeleted = sideEffectsDeleted,
+            queueItemsDeleted = queueItemsDeleted,
+        )
+    }
+
     /** Closes the journal's single connection; the journal is unusable afterwards. */
     override fun close() {
         connection.close()
@@ -765,6 +837,63 @@ public class SqliteJournal(
             }
         }
     }
+
+    /**
+     * Runs [block] as one `BEGIN IMMEDIATE` transaction whose commit the block
+     * itself decides (design notes, D20) — the SQLite analogue of the Postgres
+     * journal's abortable transaction: a non-null return commits, a `null`
+     * return rolls the transaction back without an exception, restoring the
+     * already-deleted children of a run whose header re-check lost. Used by
+     * [prune], which must keep that rollback-on-failed-re-check behavior even
+     * though SQLite's `BEGIN IMMEDIATE` single-writer rule makes the guard
+     * unloseable today — the same statement order as the SQL backends is what
+     * keeps the D20 contract verifiable and a future concurrency change from
+     * silently dropping it. Deliberately not instantiated with `T = Boolean`:
+     * a `false` verdict must stay distinguishable from the abort signal.
+     */
+    // TooGenericExceptionCaught: deliberate — a cancelled call arrives as
+    // CancellationException (a RuntimeException) and must still roll back.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun <T> abortableWrite(block: (Connection) -> T?): T? = withContext(Dispatchers.IO) {
+        mutex.withLock {
+            connection.autoCommit = false
+            try {
+                val result = block(connection)
+                if (result != null) connection.commit() else connection.rollback()
+                result
+            } catch (failure: SQLException) {
+                rollbackAndRethrow(connection, failure)
+            } catch (failure: RuntimeException) {
+                rollbackAndRethrow(connection, failure)
+            } finally {
+                connection.autoCommit = true
+            }
+        }
+    }
+
+    /**
+     * Test seam for the shared retention contract (design notes, D20): moves
+     * [workflowIds]' stored header write instants back by [olderThan] plus one
+     * second, as of this journal's own [Clock] — the SQLite analogue of the
+     * Postgres spec aging `updated_at` in SQL, through the journal's own
+     * connection and clock.
+     */
+    internal suspend fun ageWorkflowHeaders(workflowIds: Collection<WorkflowId>, olderThan: java.time.Duration) {
+        write { database ->
+            val agedTo = clock.now().minus(olderThan).minusSeconds(1).toEpochMilli()
+            database.prepareStatement(AGE_WORKFLOW_HEADER_SQL).use { statement ->
+                for (workflowId in workflowIds) {
+                    statement.setLong(1, agedTo)
+                    statement.setString(2, workflowId.value)
+                    statement.executeUpdate()
+                }
+            }
+        }
+    }
+
+    /** The prune cutoff on the injected clock — SQLite has no database clock (D20, "Who judges time"). */
+    private fun prunableCutoff(retention: java.time.Duration): Long =
+        clock.now().minus(retention).toEpochMilli()
 
     public companion object {
         /** Default lease lifetime for claimed steps (mirrors PostgresJournal's LeasePolicy default). */
