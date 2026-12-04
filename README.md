@@ -29,7 +29,7 @@ completed steps are skipped, not re-run.
 suspendo.workflow("order-fulfillment") {
     val order  = step("fetch")  { repo.load(orderId) }
     val charge = step("charge", retry = Backoff.exponential()) { stripe.charge(order) }
-    delayUntil("remind", 24.hours)
+    delayUntil("remind", Duration.ofHours(24))
     step("notify") { mailer.send(order.email, "paid: ${charge.amount}") }
 }
 // crash anywhere → restart the process → completed steps are skipped,
