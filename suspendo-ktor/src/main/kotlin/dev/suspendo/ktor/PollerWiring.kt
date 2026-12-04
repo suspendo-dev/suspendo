@@ -187,7 +187,7 @@ internal fun installQueuePoller(application: Application, journal: Journal, queu
     }
 }
 
-private fun createPollerScope(application: Application, name: String, errorMsg: String): CoroutineScope = CoroutineScope(
+internal fun createPollerScope(application: Application, name: String, errorMsg: String): CoroutineScope = CoroutineScope(
     SupervisorJob() +
         CoroutineName(name) +
         CoroutineExceptionHandler { _, throwable ->
@@ -195,7 +195,7 @@ private fun createPollerScope(application: Application, name: String, errorMsg: 
         },
 )
 
-private fun Application.bindPollerLifecycle(
+internal fun Application.bindPollerLifecycle(
     scope: CoroutineScope,
     key: AttributeKey<Job>,
     startJob: () -> Job,

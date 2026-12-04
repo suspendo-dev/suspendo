@@ -5,6 +5,7 @@ import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.TimerPoller
@@ -219,6 +220,23 @@ public class SuspendoConfig {
     public fun queues(block: QueuesConfig.() -> Unit) {
         queues = (queues ?: QueuesConfig()).apply(block)
     }
+
+    /** Opt-in journal retention configuration (D20, issue #120); `null` keeps scheduled pruning disabled. */
+    public var retention: RetentionConfig? = null
+
+    /**
+     * Enables the drain-aware scheduled prune loop (design notes D20, issue
+     * #120): a scan loop over [RetentionConfig.pruneInterval] that deletes
+     * terminal-run history older than [RetentionConfig.retention] in bounded
+     * [RetentionConfig.batchSize] batches, started with the application and
+     * cancelled before worker drain. Repeat calls reconfigure the same
+     * [RetentionConfig]. Enabling without a positive retention, or with a
+     * journal that lacks `RetentionOps`, fails fast at startup (see
+     * [RetentionConfig] for the #140 caveat this opt-in accepts).
+     */
+    public fun retention(block: RetentionConfig.() -> Unit) {
+        retention = (retention ?: RetentionConfig()).apply(block)
+    }
 }
 
 /**
@@ -308,6 +326,7 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
     val onScheduleTriggered = config.schedules?.let { installSchedulePoller(application, journal, it) }
     config.signals?.let { installSignalPoller(application, journal, it) }
     config.queues?.let { installQueuePoller(application, journal, it) }
+    config.retention?.let { installRetentionPruner(application, journal, it) }
 
     if (admin != null) {
         // The admin routes serve JSON via Ktor's standard content negotiation
@@ -336,6 +355,10 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
                 basePath = admin.basePath,
                 queueJournal = journal as? QueueJournal,
                 specs = config.queues?.specs.orEmpty().toList(),
+            )
+            suspendoRetentionAdminRoutes(
+                basePath = admin.basePath,
+                retentionOps = journal as? RetentionOps,
             )
         }
     }
