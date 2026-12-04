@@ -64,6 +64,15 @@ public class InMemoryJournal(
         // nothing durable to record in-memory; RUNNING state is lease-driven
     }
 
+    /**
+     * The guarded replay start's touch (design notes, D20; issue #140): this
+     * test backend carries run headers (issue #60 verdicts) but no retention,
+     * so the touch answers only whether a header row exists — the freshen side
+     * of the operation has nothing to reset here.
+     */
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean =
+        synchronized(scheduleLock) { workflowHeaders.containsKey(workflowId) }
+
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
         entries.compute(ref) { _, existing ->
             when (existing) {

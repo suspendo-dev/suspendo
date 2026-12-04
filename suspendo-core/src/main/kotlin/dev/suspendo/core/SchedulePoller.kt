@@ -104,6 +104,12 @@ public class SchedulePoller(
     /**
      * Runs one already-claimed [tick] inside [Suspendo.workflow] using its registered handler
      * and finalizes the workflow header via [ScheduleJournal.finishScheduledRun].
+     *
+     * Both verdict writes go through [WorkflowContext.finalizeRun] (guarded
+     * replay start, D20; issue #140): a tick whose journal was pruned
+     * mid-invocation aborts with [WorkflowHistoryPrunedException] instead of
+     * resurrecting a header over the emptied history — the abort propagates to
+     * the calling scan like any other run failure.
      */
     public suspend fun executeClaimed(tick: ClaimedSchedule) {
         val handler = checkNotNull(handlers[tick.scheduleId]) {
@@ -111,21 +117,46 @@ public class SchedulePoller(
         }
         val outcome = runCatching {
             Suspendo.workflow(tick.workflowId, journal, clock) {
-                handler(tick.scheduledAt)
+                runTickBody(tick, handler)
             }
         }
         outcome.fold(
-            onSuccess = { scheduleJournal.finishScheduledRun(tick.workflowId, completed = true) },
+            onSuccess = { },
             onFailure = { cause ->
                 when (cause) {
+                    // The durable wait is pending — the wake-up re-invokes the tick later.
                     is WorkflowYieldedException -> Unit
-                    is CancellationException -> throw cause
-                    else -> {
-                        scheduleJournal.finishScheduledRun(tick.workflowId, completed = false)
-                        throw cause
-                    }
+                    else -> throw cause
                 }
             },
         )
+    }
+
+    /**
+     * Runs one tick's handler and journals its terminal verdict behind the
+     * guarded finalization (D20; issue #140): success finalizes COMPLETED; a
+     * yielded tick (asleep), a cancelled tick (unfinished), or a pruned-tick
+     * abort (final — no further writes) rethrows without a verdict; any other
+     * failure finalizes FAILED and rethrows the original cause.
+     */
+    // TooGenericExceptionCaught: the tick's failure policy must classify any run
+    // failure — the specific kinds are separated in the when below.
+    @Suppress("TooGenericExceptionCaught")
+    private suspend fun WorkflowContext.runTickBody(
+        tick: ClaimedSchedule,
+        handler: suspend WorkflowContext.(Instant) -> Unit,
+    ) {
+        try {
+            handler(tick.scheduledAt)
+            finalizeRun { scheduleJournal.finishScheduledRun(tick.workflowId, completed = true) }
+        } catch (cause: Throwable) {
+            when (cause) {
+                is WorkflowHistoryPrunedException, is WorkflowYieldedException, is CancellationException -> throw cause
+                else -> {
+                    finalizeRun { scheduleJournal.finishScheduledRun(tick.workflowId, completed = false) }
+                    throw cause
+                }
+            }
+        }
     }
 }

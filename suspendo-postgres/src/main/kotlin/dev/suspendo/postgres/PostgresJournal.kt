@@ -142,6 +142,19 @@ private val FAIL_STEP = """
 private const val KILLED_ERROR_MESSAGE = "killed by admin"
 
 /**
+ * The guarded replay start's primitive (design notes, D20; issue #140): one
+ * statement freshening the run-header's `updated_at` under the Postgres clock —
+ * no status change, no lock held after the statement. A touch committing after
+ * a prune transaction's start defeats that prune's
+ * `updated_at <= now() - retention` re-check (the run rolls back); a touch
+ * arriving after it commits matches no row, which is the pruned-mid-replay
+ * verdict the engine aborts on.
+ */
+private val TOUCH_WORKFLOW_HEADER = """
+    UPDATE $WORKFLOW_TABLE_NAME SET updated_at = now() WHERE workflow_id = ?
+""".trimIndent()
+
+/**
  * One PK probe against the run-header (issue #60) filters the candidate: a
  * step row whose workflow finished (COMPLETED) or was finalized (FAILED) is
  * never claimed, so an orphaned row a replayed body no longer calls cannot
@@ -463,6 +476,22 @@ public class PostgresJournal(
         transaction(dataSource) { connection ->
             upsertWorkflowHeader(connection, workflowId, status)
         }
+
+    /**
+     * Freshens [workflowId]'s run-header under the Postgres clock (design notes,
+     * D20 — the guarded replay start, issue #140): `true` when a header row
+     * exists (now freshened — the run's retention age has reset), `false` when
+     * no header row exists. No status change; the engine aborts a replay on the
+     * `false`-after-observation verdict instead of writing over pruned history.
+     */
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            connection.prepareStatement(TOUCH_WORKFLOW_HEADER).use { statement ->
+                statement.setString(1, workflowId.value)
+                statement.executeUpdate() == 1
+            }
+        }
+    }
 
     /** Extends an active, unexpired step lease still owned by [claimant]; returns `true` if renewed. */
     public suspend fun renewLease(

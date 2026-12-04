@@ -19,6 +19,7 @@ private class FixedCountsJournal(private val counts: Map<StepStatus, Int>) : Jou
     override suspend fun lookup(ref: StepRef): StepOutcome? = null
 
     override suspend fun markRunning(ref: StepRef) = Unit
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
 
@@ -81,6 +82,8 @@ class SuspendoMetricsSpec : FunSpec({
             override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) { /* not needed here */ }
 
             override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) { /* not needed here */ }
+
+            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
         }
 
         val failure = shouldThrowExactly<IllegalArgumentException> {

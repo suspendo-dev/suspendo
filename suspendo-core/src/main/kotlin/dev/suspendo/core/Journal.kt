@@ -122,4 +122,31 @@ public interface Journal : TimerJournal {
     public suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed)
 
     public suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed)
+
+    /**
+     * Freshens the run-header row of [workflowId] — one statement rewriting the
+     * header's `updated_at` to this backend's own clock (Postgres `now()`, the
+     * embedded journals' injected [Clock]) **without changing its status** — and
+     * returns whether a header row was found (the `executeUpdate() == 1`
+     * semantics: `true` means the header exists and is now fresh, `false` means
+     * no header row exists for the id).
+     *
+     * This is the guarded replay start's primitive (design notes, D20; issue
+     * #140). Between an invocation's first journaled access and its first
+     * [markRunning] — the write that makes the header the prune-excluded
+     * RUNNING — the engine touches the header before every journaled access, so
+     * a retention prune (D20) can never commit under a replay that has already
+     * read the history: any touch committing after a prune transaction's start
+     * defeats that prune's `updated_at <= cutoff` re-check, and a touch arriving
+     * after it commits finds no header row at all (`false`), which is how the
+     * engine detects the amputation and aborts with
+     * [WorkflowHistoryPrunedException] instead of writing over emptied history.
+     * Every touch also resets the retention clock: a run kept alive by repeated
+     * re-invocations stays unprunable while it keeps being re-invoked (accepted
+     * and documented in D20). On `Journal` itself, deliberately not behind a
+     * capability interface — replay safety is not optional, so every backend
+     * implements it (a headerless backend simply answers `false`, the safe
+     * first-run verdict).
+     */
+    public suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean
 }

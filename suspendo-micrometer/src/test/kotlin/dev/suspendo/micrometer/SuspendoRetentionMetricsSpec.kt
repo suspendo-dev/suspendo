@@ -27,6 +27,10 @@ private class RetentionBareJournal : Journal {
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
+
+    // No run headers exist in this fake: the guarded replay start's touch answers
+    // "no header" — the safe first-run verdict (design notes, D20; issue #140).
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
 }
 
 private val RETENTION: Duration = Duration.ofHours(1)

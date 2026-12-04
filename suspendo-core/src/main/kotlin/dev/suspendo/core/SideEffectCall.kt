@@ -23,7 +23,12 @@ internal data class SideEffectCall(
 )
 
 /**
- * Runs the D12 side-effect state machine for [call]:
+ * Runs the D12 side-effect state machine for [call], with every journaled
+ * access admitted through the guarded replay start [guard] (design notes, D20;
+ * issue #140) — the write-ahead intent row of a run pruned mid-invocation is
+ * `INTENT_RECORDED` and survives a prune by the D20 per-row filter, so an
+ * aborted guard leaves it as the evidence awaiting manual resolution (D12)
+ * instead of completing over an amputated journal:
  * - fast-path read via [SideEffectJournal.lookupSideEffect] for replays;
  * - atomic first-writer intent registration via [SideEffectJournal.recordIntent];
  * - `COMPLETED` returns recorded payload without running [block];
@@ -34,13 +39,14 @@ internal data class SideEffectCall(
  */
 internal suspend fun executeSideEffect(
     call: SideEffectCall,
+    guard: ReplayGuard,
     block: suspend (persistedKey: String) -> String?,
 ): String? {
-    val existing = call.journal.lookupSideEffect(call.ref)
+    val existing = guard.access { call.journal.lookupSideEffect(call.ref) }
     val registration = if (existing != null) {
         IntentRegistration(existing, created = false)
     } else {
-        call.journal.recordIntent(call.ref, call.idempotencyKey)
+        guard.access { call.journal.recordIntent(call.ref, call.idempotencyKey) }
     }
     val record = registration.record
     return when (record.status) {
@@ -60,7 +66,7 @@ internal suspend fun executeSideEffect(
             if (mustEscalate) {
                 throw SideEffectOutcomeUnknownException(call.ref.workflowId, call.ref.name, persistedKey)
             }
-            dispatchIntent(call, record, block)
+            dispatchIntent(call, guard, record, block)
         }
     }
 }
@@ -71,8 +77,12 @@ private fun isKeyExpired(record: SideEffectRecord, call: SideEffectCall): Boolea
         createdAt == null || JavaDuration.between(createdAt, call.clock.now()).toKotlinDuration() > limit
     } ?: false
 
+// LongParameterList: private retry driver for executeSideEffect — threads the
+// replay guard plus the call's journal/clock/retry knobs untouched.
+@Suppress("LongParameterList")
 private suspend fun dispatchIntent(
     call: SideEffectCall,
+    guard: ReplayGuard,
     record: SideEffectRecord,
     block: suspend (persistedKey: String) -> String?,
 ): String? {
@@ -90,7 +100,10 @@ private suspend fun dispatchIntent(
         val result = runAttempt(call.timeout) { block(persistedKey) }
         if (result.isSuccess) {
             val payload = result.getOrNull()
-            call.journal.completeSideEffect(call.ref, payload)
+            // Guarded completion (D20): user code ran since the intent was
+            // registered — a prune committing under it aborts this write, and
+            // the surviving INTENT_RECORDED row stays the D12 evidence.
+            guard.access { call.journal.completeSideEffect(call.ref, payload) }
             return payload
         }
         val failure = result.exceptionOrNull() ?: error("failed side effect result without exception")
