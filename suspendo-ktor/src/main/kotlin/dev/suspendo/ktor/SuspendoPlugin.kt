@@ -3,6 +3,7 @@ package dev.suspendo.ktor
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SideEffectResolutionOps
@@ -326,6 +327,11 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
             suspendoSideEffectAdminRoutes(
                 basePath = admin.basePath,
                 resolutionOps = journal as? SideEffectResolutionOps,
+            )
+            suspendoQueueAdminRoutes(
+                basePath = admin.basePath,
+                queueJournal = journal as? QueueJournal,
+                specs = config.queues?.specs.orEmpty().toList(),
             )
         }
     }
