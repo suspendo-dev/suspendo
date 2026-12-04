@@ -11,8 +11,9 @@ plugins {
     id("org.jetbrains.dokka") version "2.3.0"
 }
 
-// Publishable modules. `suspendo-test` (testkit API not stabilized yet)
-// stays internal by design.
+// Publishable modules. `suspendo-test` joins as the 9th artifact (#125):
+// the testkit is consumer-facing (docs/testkit.md) and its API is carried
+// by the contract-spec abstract classes, stable since M1.
 val publishedModules = setOf(
     "suspendo-core",
     "suspendo-postgres",
@@ -22,6 +23,7 @@ val publishedModules = setOf(
     "suspendo-spring",
     "suspendo-spring-boot-starter",
     "suspendo-detekt",
+    "suspendo-test",
 )
 
 // Maven Central namespace: the GitHub-based group verified through the
