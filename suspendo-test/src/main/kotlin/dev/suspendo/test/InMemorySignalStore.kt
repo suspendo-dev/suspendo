@@ -139,6 +139,26 @@ internal class InMemorySignalStore(
         )
     }
 
+    /**
+     * D20 retention: deletes every signal row of [workflowId] (both statuses — a
+     * terminal run consumes nothing more), its idempotency and expiry index
+     * entries (a pruned run releases its signal idempotency keys), and every
+     * wait row including its durable reply. Returns the deleted signal and
+     * wait-row counts as an honest pair.
+     */
+    fun pruneWorkflow(workflowId: WorkflowId): Pair<Int, Int> = synchronized(lock) {
+        val removedSignalIds = signals.filter { it.workflowId == workflowId }.map { it.signalId }.toSet()
+        signals.removeAll { it.workflowId == workflowId }
+        removedSignalIds.forEach { expirations.remove(it) }
+        idempotencyIndex.entries.removeIf { it.key.first == workflowId }
+        val removedWaits = waits.keys.filter { it.workflowId == workflowId }
+        removedWaits.forEach { waitRef ->
+            waits.remove(waitRef)
+            replies.remove(waitRef)
+        }
+        removedSignalIds.size to removedWaits.size
+    }
+
     /** D19: consumable while the backend clock is strictly before `expires_at`; signals (null) always are. */
     private fun isConsumable(signalId: Long, now: Instant): Boolean {
         val expiresAt = expirations[signalId] ?: return true

@@ -527,6 +527,47 @@ public object Suspendo {
     )
 
     /**
+     * Deletes at most [batchSize] prunable terminal-run history from [journal]
+     * (design notes, D20) — the user entry point for the opt-in
+     * [RetentionOps] capability. Every count in the returned [PruneResult] is
+     * rows actually deleted; repeat calls until [PruneResult.prunedRuns] is
+     * below [batchSize] to drain. The cutoff is judged by the backend's own
+     * clock (Postgres `now()` / the embedded journal's `Clock`) — [retention]
+     * is a [Duration], never an application-computed instant.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not
+     * implement [RetentionOps]; with [IllegalArgumentException] on a negative
+     * [retention] or a non-positive [batchSize].
+     */
+    public suspend fun prune(
+        journal: Journal,
+        retention: Duration,
+        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+    ): PruneResult {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        require(batchSize > 0) { "batchSize must be positive, got $batchSize" }
+        return retentionJournal(journal).prune(retention, batchSize)
+    }
+
+    /**
+     * Returns the number of prunable terminal runs in [journal] right now —
+     * the cheap dry run behind [prune] (design notes, D20). Fails fast with
+     * [UnsupportedOperationException] if [journal] does not implement
+     * [RetentionOps].
+     */
+    public suspend fun countPrunable(journal: Journal, retention: Duration): Int {
+        require(!retention.isNegative) { "retention must not be negative, got $retention" }
+        return retentionJournal(journal).countPrunable(retention)
+    }
+
+    /** Fail-fast [UnsupportedOperationException] when the backend lacks the [RetentionOps] capability. */
+    private fun retentionJournal(journal: Journal): RetentionOps =
+        journal as? RetentionOps
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement RetentionOps",
+            )
+
+    /**
      * Shared poll loop behind [enqueueAndAwait] / [enqueueAndAwaitOrNull]: reads the
      * item row every [pollInterval] (paced through [delayFn], which is also the
      * virtual-time seam under test — the deadline itself is measured on [clock]);
@@ -534,6 +575,11 @@ public object Suspendo {
      * on `FAILED` / `DEAD`, returns `null` once [timeout] (when non-null) has elapsed
      * on [clock] without a terminal outcome. Returns `null` only through that timeout
      * path or a result step completed without a payload.
+     *
+     * A missing item row mid-await is "vanished after seen" — the awaited item
+     * provably existed at enqueue/dedup time, so only a retention prune can remove
+     * it — and raises [QueueItemPrunedException] immediately (design notes, D20)
+     * instead of spinning to the timeout.
      */
     // LongParameterList: internal helper threading the full D18/D7 await contract
     // (item handle, result decode, poll pacing, timeout, clock, delay seam) between
@@ -556,10 +602,10 @@ public object Suspendo {
         validateAwaitArgs(queueName, resultStepName, pollInterval, timeout)
         val deadline = timeout?.let { clock.now().plus(it) }
         while (true) {
+            // Vanished after seen (D20): the item existed at enqueue/dedup time, so a
+            // missing row mid-await is always a retention prune — typed failure, no spin.
             val item = queueJournal.getQueueItem(enqueued.itemId)
-            checkNotNull(item) {
-                "queue item ${enqueued.itemId} on '$queueName' disappeared while awaiting its terminal state"
-            }
+                ?: throw QueueItemPrunedException(itemId = enqueued.itemId, queueName = queueName)
             when (item.status) {
                 QueueItemStatus.COMPLETED -> return resolveAwaitedResult(
                     journal, item.workflowId, resultStepName, resultSerializer, codec,

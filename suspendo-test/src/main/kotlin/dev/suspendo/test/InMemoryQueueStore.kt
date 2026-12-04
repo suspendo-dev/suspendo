@@ -6,6 +6,7 @@ import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
+import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.queueWorkflowId
 import java.time.Duration
 
@@ -173,4 +174,22 @@ internal class InMemoryQueueStore(private val clock: Clock) {
                 item.queueName == queueName && item.status == QueueItemStatus.PENDING
             }.toLong()
         }
+
+    /**
+     * D20 retention: deletes every queue item whose consumer run [workflowId] was
+     * pruned — in any status, terminal or not — releasing its `(queueName,
+     * deduplicationKey)` so a later enqueue with the same key is accepted again.
+     * Returns the number of item rows actually removed.
+     */
+    fun pruneWorkflow(workflowId: WorkflowId): Int = synchronized(lock) {
+        val removed = items.values.filter { it.workflowId == workflowId }
+        for (record in removed) {
+            items.remove(record.itemId)
+            val key = record.deduplicationKey
+            if (key != null && dedupIndex[record.queueName to key] == record.itemId) {
+                dedupIndex.remove(record.queueName to key)
+            }
+        }
+        removed.size
+    }
 }

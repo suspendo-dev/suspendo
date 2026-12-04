@@ -7,11 +7,13 @@ import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.OverlapPolicy
+import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
+import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleClaimDecision
@@ -70,6 +72,10 @@ import java.util.concurrent.ConcurrentHashMap
  * nothing durable in-memory, and listed runs carry no timestamps or leases
  * for the same reason.
  */
+// LargeClass: the testkit mirrors every backend capability on one in-memory
+// class (steps, timers, side effects, schedules, signals, updates, queues,
+// retention) — splitting it would break the one-journal test seam.
+@Suppress("LargeClass")
 public class InMemoryJournal(
     private val clock: Clock = Clock.system,
 ) : Journal,
@@ -80,7 +86,8 @@ public class InMemoryJournal(
     ScheduleJournal,
     SignalJournal,
     UpdateJournal,
-    QueueJournal {
+    QueueJournal,
+    RetentionOps {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -90,12 +97,16 @@ public class InMemoryJournal(
 
     private val scheduleLock = Any()
     private val schedules = LinkedHashMap<ScheduleId, ScheduleRecord>()
-    private val workflowHeaders = HashMap<WorkflowId, StepStatus>()
+
+    /**
+     * The run-header rows: verdict plus the instant of the last verdict write —
+     * the age the [RetentionOps] cutoff is judged against (design notes, D20).
+     */
+    private val workflowHeaders = HashMap<WorkflowId, InMemoryRunHeader>()
 
     private val signalStore = InMemorySignalStore { workflowId ->
         synchronized(scheduleLock) {
-            val status = workflowHeaders[workflowId]
-            status == StepStatus.COMPLETED || status == StepStatus.FAILED
+            workflowHeaders[workflowId]?.status?.isTerminalStatus() == true
         }
     }
 
@@ -271,13 +282,14 @@ public class InMemoryJournal(
                     .filter { it.status == ScheduleStatus.ACTIVE && it.nextDueAt?.let { dueAt -> !dueAt.isAfter(now) } == true }
                     .minWithOrNull(compareBy<ScheduleRecord>({ it.nextDueAt }, { it.spec.id.value }))
                     ?: return null
-                val activeRunning = due.activeWorkflowId?.let { workflowHeaders[it] == StepStatus.RUNNING } == true
+                val activeRunning = due.activeWorkflowId?.let { workflowHeaders[it]?.status == StepStatus.RUNNING } == true
                 when (val decision = ScheduleEvaluator.evaluateClaim(due, now, activeRunning)) {
                     is ScheduleClaimDecision.Skip -> {
                         schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                     }
                     is ScheduleClaimDecision.Fire -> {
-                        val alreadyStarted = workflowHeaders.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null
+                        val runningHeader = InMemoryRunHeader(StepStatus.RUNNING, clock.now())
+                        val alreadyStarted = workflowHeaders.putIfAbsent(decision.workflowId, runningHeader) != null
                         if (alreadyStarted) {
                             schedules[due.spec.id] = due.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                         } else {
@@ -298,14 +310,14 @@ public class InMemoryJournal(
     /** Finalizes [workflowId]'s run-header to `COMPLETED` (mirrors `PostgresJournal.markWorkflowCompleted`). */
     public suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
-            workflowHeaders[workflowId] = StepStatus.COMPLETED
+            workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.COMPLETED, clock.now())
         }
     }
 
     /** Finalizes [workflowId]'s run-header to `FAILED` (mirrors `PostgresJournal.markWorkflowFailed`). */
     public suspend fun markWorkflowFailed(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
-            workflowHeaders[workflowId] = StepStatus.FAILED
+            workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.FAILED, clock.now())
         }
     }
 
@@ -320,7 +332,7 @@ public class InMemoryJournal(
         to: Instant,
         bounds: BackfillBounds,
     ): List<ClaimedSchedule> = synchronized(scheduleLock) {
-        backfillInMemory(schedules, workflowHeaders, id, from, to, bounds)
+        backfillInMemory(schedules, workflowHeaders, clock.now(), id, from, to, bounds)
     }
 
     override suspend fun triggerSchedule(id: ScheduleId, now: Instant): TriggerScheduleResult =
@@ -420,12 +432,105 @@ public class InMemoryJournal(
     ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status)
 
     override suspend fun queueDepth(queueName: String): Long = queueStore.queueDepth(queueName)
+
+    /**
+     * The cheap retention dry run (design notes, D20): terminal runs whose
+     * header write is older than the cutoff, judged by the journal's own
+     * [clock] — the embedded-backend divergence from the SQL backends'
+     * database clock.
+     */
+    override suspend fun countPrunable(retention: java.time.Duration): Int = synchronized(scheduleLock) {
+        val cutoff = clock.now().minus(retention)
+        workflowHeaders.values.count { it.status.isTerminalStatus() && !it.updatedAt.isAfter(cutoff) }
+    }
+
+    /**
+     * Deletes at most [batchSize] prunable terminal runs, oldest header write
+     * first (design notes, D20): children first (steps, timers, signals and
+     * waits, resolved side effects — `INTENT_RECORDED` rows excluded — and
+     * queue items), the header removed last. The whole per-run prune runs
+     * under [scheduleLock], the in-memory analogue of the SQL backends'
+     * per-run transaction: nothing interleaves, so a header is never outlived
+     * by its children and the counts are the rows actually removed.
+     */
+    override suspend fun prune(retention: java.time.Duration, batchSize: Int): PruneResult =
+        synchronized(scheduleLock) {
+            require(!retention.isNegative) { "retention must not be negative, got $retention" }
+            require(batchSize > 0) { "batchSize must be positive, got $batchSize" }
+            val cutoff = clock.now().minus(retention)
+            val candidates = workflowHeaders
+                .filterValues { it.isPrunable(cutoff) }
+                .keys
+                .sortedWith(compareBy({ workflowHeaders.getValue(it).updatedAt }, { it.value }))
+                .take(batchSize)
+            var prunedRuns = 0
+            var stepsDeleted = 0
+            var timersDeleted = 0
+            var signalsDeleted = 0
+            var signalWaitsDeleted = 0
+            var sideEffectsDeleted = 0
+            var queueItemsDeleted = 0
+            for (workflowId in candidates) {
+                // Re-check under the same lock (the in-memory analogue of the
+                // D20 header re-check): the header must still be terminal and
+                // past the cutoff when this run's deletes begin.
+                if (workflowHeaders[workflowId]?.isPrunable(cutoff) != true) continue
+                val removedSteps = entries.keys.filter { it.workflowId == workflowId }
+                removedSteps.forEach { entries.remove(it) }
+                stepsDeleted += removedSteps.size
+                val removedTimers = timers.keys.filter { it.workflowId == workflowId }
+                removedTimers.forEach { timers.remove(it) }
+                timersDeleted += removedTimers.size
+                val (runSignalsDeleted, runWaitsDeleted) = signalStore.pruneWorkflow(workflowId)
+                signalsDeleted += runSignalsDeleted
+                signalWaitsDeleted += runWaitsDeleted
+                val removedSideEffects = sideEffects.keys.filter {
+                    it.workflowId == workflowId && sideEffects[it]?.status != SideEffectStatus.INTENT_RECORDED
+                }
+                removedSideEffects.forEach { sideEffects.remove(it) }
+                sideEffectsDeleted += removedSideEffects.size
+                queueItemsDeleted += queueStore.pruneWorkflow(workflowId)
+                workflowHeaders.remove(workflowId)
+                prunedRuns++
+            }
+            PruneResult(
+                prunedRuns = prunedRuns,
+                stepsDeleted = stepsDeleted,
+                timersDeleted = timersDeleted,
+                signalsDeleted = signalsDeleted,
+                signalWaitsDeleted = signalWaitsDeleted,
+                sideEffectsDeleted = sideEffectsDeleted,
+                queueItemsDeleted = queueItemsDeleted,
+            )
+        }
+
+    /**
+     * Test seam for the shared retention contract (design notes, D20): rewrites
+     * [workflowIds]' header write instants to be older than [olderThan] as of the
+     * journal's own clock, so `prune(retention = olderThan)` selects them — the
+     * in-memory analogue of the Postgres spec aging `updated_at` in SQL.
+     */
+    internal suspend fun ageWorkflowHeaders(workflowIds: Collection<WorkflowId>, olderThan: java.time.Duration) {
+        synchronized(scheduleLock) {
+            val agedAt = clock.now().minus(olderThan).minusSeconds(1)
+            for (workflowId in workflowIds) {
+                workflowHeaders[workflowId]?.let { header ->
+                    workflowHeaders[workflowId] = header.copy(updatedAt = agedAt)
+                }
+            }
+        }
+    }
+
+    /** The D20 prunable gate: a terminal verdict whose write is not after the cutoff. */
+    private fun InMemoryRunHeader.isPrunable(cutoff: Instant): Boolean =
+        status.isTerminalStatus() && !updatedAt.isAfter(cutoff)
 }
 
 @Suppress("LongParameterList") // internal in-memory store helper keeping InMemoryJournal concise
 private fun backfillInMemory(
     schedules: Map<ScheduleId, ScheduleRecord>,
-    workflowHeaders: MutableMap<WorkflowId, StepStatus>,
+    workflowHeaders: MutableMap<WorkflowId, InMemoryRunHeader>,
+    now: Instant,
     id: ScheduleId,
     from: Instant,
     to: Instant,
@@ -434,27 +539,32 @@ private fun backfillInMemory(
     val record = requireNotNull(schedules[id]) { "unknown schedule '$id'" }
     return ScheduleOpsEvaluator.ticksInWindow(record.spec, from, to, bounds).mapNotNull { tick ->
         val wfId = scheduleWorkflowId(id, tick)
-        if (workflowHeaders.putIfAbsent(wfId, StepStatus.RUNNING) == null) ClaimedSchedule(id, wfId, tick) else null
+        if (workflowHeaders.putIfAbsent(wfId, InMemoryRunHeader(StepStatus.RUNNING, now)) == null) {
+            ClaimedSchedule(id, wfId, tick)
+        } else {
+            null
+        }
     }
 }
 
 @Suppress("LongParameterList") // internal in-memory store helper keeping InMemoryJournal concise
 private fun triggerInMemory(
     schedules: MutableMap<ScheduleId, ScheduleRecord>,
-    workflowHeaders: MutableMap<WorkflowId, StepStatus>,
+    workflowHeaders: MutableMap<WorkflowId, InMemoryRunHeader>,
     id: ScheduleId,
     now: Instant,
 ): TriggerScheduleResult {
     val record = schedules[id]
     val activeRunning = record?.spec?.overlap == OverlapPolicy.SKIP &&
-        record.activeWorkflowId?.let { workflowHeaders[it] == StepStatus.RUNNING } == true
+        record.activeWorkflowId?.let { workflowHeaders[it]?.status == StepStatus.RUNNING } == true
     return when {
         record == null -> TriggerScheduleResult.NotFound
         record.status != ScheduleStatus.ACTIVE -> TriggerScheduleResult.NotActive(record.status)
         activeRunning -> TriggerScheduleResult.OverlapSkipped(checkNotNull(record.activeWorkflowId))
         else -> {
             val decision = ScheduleOpsEvaluator.evaluateTrigger(record, now)
-            if (workflowHeaders.putIfAbsent(decision.workflowId, StepStatus.RUNNING) != null) {
+            val runningHeader = InMemoryRunHeader(StepStatus.RUNNING, now)
+            if (workflowHeaders.putIfAbsent(decision.workflowId, runningHeader) != null) {
                 schedules[id] = record.copy(status = decision.nextStatus, nextDueAt = decision.nextDueAt)
                 TriggerScheduleResult.AlreadyTriggered(decision.workflowId)
             } else {
@@ -469,3 +579,14 @@ private fun triggerInMemory(
         }
     }
 }
+
+/**
+ * One run-header row as the in-memory journal stores it: the workflow-level
+ * verdict and the instant that verdict was written — the header's age is what
+ * the [dev.suspendo.core.RetentionOps] cutoff is judged against (design notes, D20),
+ * mirroring `suspendo_workflows.updated_at` on the SQL backends.
+ */
+private data class InMemoryRunHeader(val status: StepStatus, val updatedAt: Instant)
+
+/** A header is terminal when its verdict is `COMPLETED` or `FAILED` — the D20 prunable gate. */
+private fun StepStatus.isTerminalStatus(): Boolean = this == StepStatus.COMPLETED || this == StepStatus.FAILED

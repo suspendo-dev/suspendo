@@ -212,11 +212,27 @@ class SuspendoEnqueueAndAwaitSpec : FunSpec({
         result shouldBe "late-answer"
     }
 
-    test("an item that disappears mid-await fails fast instead of polling forever") {
+    test("an item pruned mid-await raises QueueItemPrunedException instead of spinning to the timeout (D20)") {
         val journal = VanishingFakeQueueJournal()
-        shouldThrow<IllegalStateException> {
-            Suspendo.enqueueAndAwait(journal, "jobs", "p-1", serializer<String>(), resultSerializer = serializer<Unit>(), delay = { })
+        val clock = VirtualClock(Instant.parse("2026-12-04T00:00:00Z"))
+
+        var ticks = 0
+        val thrown = shouldThrow<QueueItemPrunedException> {
+            Suspendo.enqueueAndAwaitOrNull(
+                journal, "jobs", "p-1", timeout = Duration.ofHours(1),
+                serializer<String>(),
+                resultSerializer = serializer<Unit>(),
+                pollInterval = Duration.ofMillis(10),
+                clock = clock,
+                delay = { ticks++ },
+            )
         }
+
+        // The enqueued item provably existed, so a missing row mid-await is always
+        // a retention prune — typed, and raised before any timeout can elapse.
+        thrown.itemId shouldBe QueueItemId(1)
+        thrown.queueName shouldBe "jobs"
+        ticks shouldBe 0 // vanished on the very first read: no spin, no timeout wait
     }
 })
 
