@@ -805,12 +805,14 @@ public class PostgresJournal(
         }
     }
 
+    /** Lists queue items ordered by [QueueItemRecord.itemId], with an optional backend-side row cap (issue #136). */
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,
+        limit: Int?,
     ): List<QueueItemRecord> = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
-            PostgresQueueStore.listQueueItems(connection, queueName, status)
+            PostgresQueueStore.listQueueItems(connection, queueName, status, limit)
         }
     }
 

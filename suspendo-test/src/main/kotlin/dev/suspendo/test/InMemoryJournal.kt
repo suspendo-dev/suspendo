@@ -426,10 +426,12 @@ public class InMemoryJournal(
     /** Returns the persisted queue item for [itemId], or `null` when it does not exist (D18, issue #108). */
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = queueStore.getItem(itemId)
 
+    /** Lists queue items in insertion order, with an optional row cap honored during the scan (issue #136). */
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,
-    ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status)
+        limit: Int?,
+    ): List<QueueItemRecord> = queueStore.listQueueItems(queueName, status, limit)
 
     override suspend fun queueDepth(queueName: String): Long = queueStore.queueDepth(queueName)
 

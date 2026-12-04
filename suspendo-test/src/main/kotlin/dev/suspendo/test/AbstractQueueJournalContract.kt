@@ -6,6 +6,7 @@ import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.queueWorkflowId
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
@@ -336,6 +337,45 @@ public abstract class AbstractQueueJournalContract(
                 journal.countQueueItems(q1, QueueItemStatus.COMPLETED) shouldBe 1L
                 journal.countQueueItems(q1, QueueItemStatus.FAILED) shouldBe 1L
                 journal.countQueueItems(q1, QueueItemStatus.PENDING) shouldBe 0L
+            }
+
+            test("listQueueItems(limit) returns at most limit rows in the documented order; null and over-limit return all") {
+                val journal = checkNotNull(newJournal())
+                val q = "limit-${UUID.randomUUID()}"
+                val ids = (1..5).map { n ->
+                    journal.enqueue(q, """{"l":$n}""").shouldBeInstanceOf<EnqueueResult.Accepted>().itemId
+                }
+
+                // bounded: exactly the first `limit` rows of the documented itemId-ascending order
+                val limited = journal.listQueueItems(q, limit = 3)
+                limited shouldHaveSize 3
+                limited.map { it.itemId } shouldBe ids.take(3)
+
+                // null limit: everything, unchanged
+                journal.listQueueItems(q).map { it.itemId } shouldBe ids
+
+                // a limit larger than the row count returns all rows
+                journal.listQueueItems(q, limit = 50).map { it.itemId } shouldBe ids
+
+                // the limit combines with the status filter, bounded in the same order
+                journal.completeItem(ids[0])
+                journal.completeItem(ids[1])
+                val pendingLimited = journal.listQueueItems(q, QueueItemStatus.PENDING, limit = 2)
+                pendingLimited.map { it.itemId } shouldBe listOf(ids[2], ids[3])
+            }
+
+            test("listQueueItems rejects a non-positive limit with IllegalArgumentException naming the parameter") {
+                val journal = checkNotNull(newJournal())
+                val q = "limit-invalid-${UUID.randomUUID()}"
+                journal.enqueue(q, """{"l":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                val zero = shouldThrow<IllegalArgumentException> { journal.listQueueItems(q, limit = 0) }
+                zero.message shouldBe "limit must be positive when given, got 0"
+
+                val negative = shouldThrow<IllegalArgumentException> {
+                    journal.listQueueItems(q, QueueItemStatus.PENDING, limit = -2)
+                }
+                negative.message shouldBe "limit must be positive when given, got -2"
             }
         }
     }

@@ -116,6 +116,10 @@ internal open class PollerCapableFakeJournal(
     override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = RequeueResult.NOT_FOUND
     override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = 0L
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = null
-    override suspend fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> = emptyList()
+    override suspend fun listQueueItems(
+        queueName: String,
+        status: QueueItemStatus?,
+        limit: Int?,
+    ): List<QueueItemRecord> = emptyList()
     override suspend fun queueDepth(queueName: String): Long = pendingItems.count { it.queueName == queueName }.toLong()
 }
