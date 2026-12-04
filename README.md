@@ -90,7 +90,7 @@ operate.
 | `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects | 0.5.0 |
 | `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.5.0 |
 | `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues) | 0.5.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.5.0 (internal) |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.6.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks | 0.5.0 (internal) |
 
 Runnable examples live in the separate
