@@ -158,11 +158,22 @@ internal class InMemoryQueueStore(private val clock: Clock) {
             }.toLong()
         }
 
-    fun listQueueItems(queueName: String, status: QueueItemStatus?): List<QueueItemRecord> =
+    /**
+     * Lists items in insertion ([QueueItemId]) order with an optional row cap (issue #136):
+     * a non-null [limit] stops the scan at the first `limit` matches, so the unbounded
+     * match list is never materialized just to trim it. A non-positive [limit] fails fast.
+     */
+    fun listQueueItems(queueName: String, status: QueueItemStatus?, limit: Int?): List<QueueItemRecord> =
         synchronized(lock) {
-            items.values.filter { item ->
-                item.queueName == queueName && (status == null || item.status == status)
+            require(limit == null || limit > 0) { "limit must be positive when given, got $limit" }
+            val matched = ArrayList<QueueItemRecord>()
+            for (item in items.values) {
+                if (item.queueName == queueName && (status == null || item.status == status)) {
+                    matched.add(item)
+                    if (matched.size == limit) break
+                }
             }
+            matched
         }
 
     /** Returns the persisted record for [itemId], or `null` when it does not exist (issue #108). */

@@ -710,12 +710,13 @@ public class SqliteJournal(
         SqliteQueueStore.getQueueItem(database, itemId)
     }
 
-    /** Lists persisted queue items in [queueName], optionally filtered by [status] (D18). */
+    /** Lists persisted queue items in [queueName], with an optional backend-side row cap (D18, issue #136). */
     override suspend fun listQueueItems(
         queueName: String,
         status: QueueItemStatus?,
+        limit: Int?,
     ): List<QueueItemRecord> = read { database ->
-        SqliteQueueStore.listQueueItems(database, queueName, status)
+        SqliteQueueStore.listQueueItems(database, queueName, status, limit)
     }
 
     /** Returns the number of `PENDING` items in [queueName] (D18). */

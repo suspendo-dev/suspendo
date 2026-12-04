@@ -101,6 +101,14 @@ private val LIST_QUEUE_ITEMS = """
     ORDER BY item_id ASC
 """.trimIndent()
 
+private val LIST_QUEUE_ITEMS_LIMITED = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ?
+    ORDER BY item_id ASC
+    LIMIT ?
+""".trimIndent()
+
 private val SELECT_QUEUE_ITEM_BY_ID = """
     SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
     FROM $QUEUE_ITEMS_TABLE_NAME
@@ -112,6 +120,14 @@ private val LIST_QUEUE_ITEMS_BY_STATUS = """
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
+""".trimIndent()
+
+private val LIST_QUEUE_ITEMS_BY_STATUS_LIMITED = """
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND status = ?
+    ORDER BY item_id ASC
+    LIMIT ?
 """.trimIndent()
 
 private val COUNT_PENDING_DEPTH = """
@@ -278,21 +294,38 @@ internal object PostgresQueueStore {
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
         }
 
+    /**
+     * Lists queue items in `item_id ASC` order with an optional backend-side row cap
+     * (issue #136): when [limit] is non-null the SQL gains `LIMIT ?`, so the database —
+     * not the caller — bounds the result. A non-positive [limit] fails fast.
+     */
+    // LongParameterList: internal store helper matching QueueJournal.listQueueItems + the issue-#136 row cap.
+    @Suppress("LongParameterList")
     fun listQueueItems(
         connection: Connection,
         queueName: String,
         status: QueueItemStatus?,
+        limit: Int?,
     ): List<QueueItemRecord> {
-        val sql = if (status == null) LIST_QUEUE_ITEMS else LIST_QUEUE_ITEMS_BY_STATUS
+        require(limit == null || limit > 0) { "limit must be positive when given, got $limit" }
+        val sql = listQueueItemsSql(status, limit)
         return connection.prepareStatement(sql).use { stmt ->
-            stmt.setString(1, queueName)
-            if (status != null) stmt.setString(2, status.name)
+            var index = 1
+            stmt.setString(index++, queueName)
+            if (status != null) stmt.setString(index++, status.name)
+            if (limit != null) stmt.setInt(index, limit)
             stmt.executeQuery().use { rs ->
                 buildList {
                     while (rs.next()) add(rs.toQueueItemRecord())
                 }
             }
         }
+    }
+
+    /** The listing statement for the `(status, limit)` shape: every variant orders by `item_id ASC`. */
+    private fun listQueueItemsSql(status: QueueItemStatus?, limit: Int?): String = when (limit) {
+        null -> if (status == null) LIST_QUEUE_ITEMS else LIST_QUEUE_ITEMS_BY_STATUS
+        else -> if (status == null) LIST_QUEUE_ITEMS_LIMITED else LIST_QUEUE_ITEMS_BY_STATUS_LIMITED
     }
 
     /** Returns the persisted [QueueItemRecord] for [itemId], or `null` when it does not exist (issue #108). */
