@@ -150,9 +150,9 @@ public inline fun <reified T> QueueSpec(
  * Calling [Suspendo.enqueue] or constructing [QueuePoller] on a backend without this
  * interface fails fast with [UnsupportedOperationException].
  */
-// TooManyFunctions: the six D18 operations plus the two issue-#106 failure-policy
-// operations are the queue capability's actual surface — splitting the interface
-// would force capability checks on every backend.
+// TooManyFunctions: the six D18 operations, the two issue-#106 failure-policy
+// operations, and the issue-#108 per-item read are the queue capability's actual
+// surface — splitting the interface would force capability checks on every backend.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
 
@@ -212,6 +212,14 @@ public interface QueueJournal {
      * [QueueItemStatus.COMPLETED], [QueueItemStatus.FAILED], or [QueueItemStatus.DEAD].
      */
     public suspend fun deadLetterItem(itemId: QueueItemId)
+
+    /**
+     * Returns the current [QueueItemRecord] for [itemId], or `null` when no item with
+     * that id exists. The per-item read primitive the caller-side wait in
+     * [Suspendo.enqueueAndAwait] polls (issue #108); every lifecycle status is returned
+     * as persisted, including terminal `COMPLETED` / `FAILED` / `DEAD`.
+     */
+    public suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord?
 
     /**
      * Lists persisted items in [queueName], optionally filtered by [status], ordered by

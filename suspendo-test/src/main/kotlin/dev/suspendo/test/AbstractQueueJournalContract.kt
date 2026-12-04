@@ -1,6 +1,7 @@
 package dev.suspendo.test
 
 import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.queueWorkflowId
@@ -200,6 +201,32 @@ public abstract class AbstractQueueJournalContract(
                 journal.queueDepth(q) shouldBe 0L
                 journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                     .shouldBeNull()
+            }
+
+            test("getQueueItem returns the persisted record by id and null for unknown ids") {
+                val journal = checkNotNull(newJournal())
+                val q = "read-${UUID.randomUUID()}"
+                val r1 = journal.enqueue(q, """{"g":1}""", deduplicationKey = "dedup-g")
+                    .shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                val record = journal.getQueueItem(r1.itemId)
+                record.shouldNotBeNull()
+                record.itemId shouldBe r1.itemId
+                record.queueName shouldBe q
+                record.deduplicationKey shouldBe "dedup-g"
+                record.workflowId shouldBe queueWorkflowId(q, r1.itemId)
+                // payload present as persisted; exact fidelity is backend-specific (Postgres
+                // JSONB normalizes whitespace), so the contract pins only presence
+                record.payload.shouldNotBeNull()
+                record.status shouldBe QueueItemStatus.PENDING
+                record.attempts shouldBe 0
+
+                // lifecycle statuses are returned as persisted
+                journal.completeItem(r1.itemId)
+                journal.getQueueItem(r1.itemId).shouldNotBeNull()
+                    .status shouldBe QueueItemStatus.COMPLETED
+
+                journal.getQueueItem(QueueItemId(999_999_999L)).shouldBeNull()
             }
         }
     }

@@ -269,6 +269,13 @@ internal object SqliteQueueStore {
         }
     }
 
+    /** Returns the persisted [QueueItemRecord] for [itemId], or `null` when it does not exist (issue #108). */
+    fun getQueueItem(connection: Connection, itemId: QueueItemId): QueueItemRecord? =
+        connection.prepareStatement(SELECT_QUEUE_ITEM_BY_ID).use { stmt ->
+            stmt.setLong(1, itemId.value)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.toQueueItemRecord() else null }
+        }
+
     fun queueDepth(connection: Connection, queueName: String): Long =
         connection.prepareStatement(COUNT_PENDING_DEPTH).use { stmt ->
             stmt.setString(1, queueName)

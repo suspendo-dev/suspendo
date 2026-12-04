@@ -2,8 +2,10 @@ package dev.suspendo.core
 
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
+import java.time.Duration
 import java.time.Instant
-import kotlin.time.Duration
+import kotlin.time.Duration as KotlinDuration
+import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.delay as coroutineDelay
 
 /**
@@ -29,6 +31,10 @@ import kotlinx.coroutines.delay as coroutineDelay
  * invocation boundary (worker loop, test) lets the run go and leaves the
  * wake-up to the [TimerPoller].
  */
+// TooManyFunctions/LargeClass: the object is the library's single entry point (D1) —
+// enqueueAndAwait/enqueueAndAwaitOrNull (issue #108) extend the queue surface,
+// splitting them off would fragment the API the docs point at.
+@Suppress("TooManyFunctions", "LargeClass")
 public object Suspendo {
     public const val VERSION: String = "0.0.1-SNAPSHOT"
 
@@ -53,7 +59,7 @@ public object Suspendo {
         workflowId: WorkflowId,
         journal: Journal,
         clock: Clock = Clock.system,
-        delay: suspend (Duration) -> Unit = { coroutineDelay(it) },
+        delay: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
         block: suspend WorkflowContext.() -> T,
     ): T = WorkflowContext(workflowId, journal, clock, delay).block()
 
@@ -249,4 +255,308 @@ public object Suspendo {
         val encoded = codec.encode(payload, serializer)
         return queueJournal.enqueue(queueName, encoded, deduplicationKey)
     }
+
+    /**
+     * Enqueues a durable work item onto [queueName] (exactly [enqueue]'s dedup semantics)
+     * and suspends **the caller** until that item's consumer workflow reaches a terminal
+     * queue-item state, returning the consumer's journaled result payload (design notes,
+     * D18; issue #108).
+     *
+     * # Mechanism — caller-side polling, not the D17 yield machinery
+     *
+     * The wait polls [QueueJournal.getQueueItem] every [pollInterval] (default
+     * `500 ms`) until the item row leaves `PENDING`/`RUNNING`. This is deliberately
+     * **not** the D17 `awaitSignal` mechanism: `awaitSignal` suspends a *workflow
+     * invocation* — it ends the run with a [WorkflowYieldedException] and the journaled
+     * wait is consumed by a replay after [SignalPoller] wakes the run. The
+     * `enqueueAndAwait` caller is ordinary application code (an HTTP handler, a test, a
+     * parent process) with no journal to replay, so the honest mechanism is a plain
+     * poll on the item row. For the same reason this function must **never be called
+     * inside a workflow body**: a poll is not journaled, so a crash-replayed workflow
+     * would re-poll non-deterministically (D1/D2). Workflow-to-queue waits compose the
+     * other way round — enqueue inside the workflow, observe the outcome via a step
+     * or [WorkflowContext.awaitSignal].
+     *
+     * # Outcomes
+     *
+     * - `COMPLETED` — the result payload is read from the consumer's journaled result
+     *   step and decoded with [codec] (D7). A queue consumer handler returns `Unit`
+     *   today, so handlers that want to expose a result journal it via a durable step —
+     *   `step([resultStepName]) { ... }` — and this function reads that step's
+     *   `Completed` payload; pass `R = Unit` and leave [resultStepName] `null` when the
+     *   consumer exposes no result (the successful return value is then `Unit`). A
+     *   result step that completed without a payload decodes to `null`; a result step
+     *   that is missing or not `Completed` when the item turns `COMPLETED` is a
+     *   consumer/configuration drift and fails fast with [IllegalStateException]
+     *   (the item is already `COMPLETED` at that point, so the step — if the handler
+     *   ran it — is always journalled first).
+     * - `FAILED` / `DEAD` — [QueueItemFailedException] (typed terminal failure: the
+     *   consumer failed with no failure policy, or past its [QueueSpec.maxFailures]
+     *   cap). The failure policy itself lives in [QueuePoller] (issue #106): a retried
+     *   item simply stays `PENDING` and the wait keeps polling until it eventually
+     *   completes or dead-letters.
+     *
+     * Supplying [deduplicationKey] composes: a [EnqueueResult.Duplicate] result awaits
+     * the *existing* item, so concurrent producers asking for the same work all await
+     * — and get — one outcome.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [QueueJournal].
+     */
+    // LongParameterList: resultStepName, deduplicationKey, codec, pollInterval, and clock
+    // are independent D18/D7 producer knobs with production defaults; callers use named
+    // arguments (same rationale as Suspendo.enqueue).
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified P, reified R> enqueueAndAwait(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        resultStepName: String? = null,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
+        clock: Clock = Clock.system,
+    ): R? {
+        require(resultStepName != null || R::class == Unit::class) {
+            "enqueueAndAwait without resultStepName can only declare R = Unit, got ${R::class.qualifiedName}; " +
+                "pass resultStepName to decode the consumer's journaled result step"
+        }
+        return enqueueAndAwait(
+            journal = journal,
+            queueName = queueName,
+            payload = payload,
+            serializer = serializer(),
+            resultStepName = resultStepName,
+            resultSerializer = serializer(),
+            deduplicationKey = deduplicationKey,
+            codec = codec,
+            pollInterval = pollInterval,
+            clock = clock,
+            delay = { coroutineDelay(it.toKotlinDuration()) },
+        )
+    }
+
+    /**
+     * Explicit-serializer overload of [enqueueAndAwait] (design notes, D7 + D18) for
+     * callers holding a [KSerializer] directly, and the seam virtual-time tests use:
+     * the injectable [delay] functor paces the poll loop the same way
+     * [Suspendo.workflow]'s retry delay does (D8) — the production default is
+     * `kotlinx.coroutines.delay`.
+     */
+    // LongParameterList: explicit serializer plus the independent D18/D7 producer knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <P, R> enqueueAndAwait(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        serializer: KSerializer<P>,
+        resultStepName: String? = null,
+        resultSerializer: KSerializer<R>,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
+        clock: Clock = Clock.system,
+        delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
+    ): R? = awaitEnqueuedQueueItem(
+        journal = journal,
+        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, codec),
+        queueName = queueName,
+        resultStepName = resultStepName,
+        resultSerializer = resultSerializer,
+        codec = codec,
+        pollInterval = pollInterval,
+        timeout = null,
+        clock = clock,
+        delayFn = delay,
+    )
+
+    /**
+     * Bounded variant of [enqueueAndAwait] (design notes, D18; the `awaitSignalOrNull`
+     * convention, D17): identical semantics, but returns `null` when the
+     * injected [clock] has passed `clock.now() + [timeout]` without the item reaching
+     * a terminal state — and only then. `FAILED` / `DEAD` items still surface as
+     * [QueueItemFailedException]; `null` is reserved for "no answer in time". The
+     * deadline is measured on the injected [clock] (never wall time), so a testkit
+     * `VirtualClock` drives timeouts without real sleeps.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [QueueJournal].
+     */
+    // LongParameterList: same independent producer knobs as enqueueAndAwait plus timeout.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified P, reified R> enqueueAndAwaitOrNull(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        timeout: Duration,
+        resultStepName: String? = null,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
+        clock: Clock = Clock.system,
+    ): R? {
+        require(resultStepName != null || R::class == Unit::class) {
+            "enqueueAndAwaitOrNull without resultStepName can only declare R = Unit, got ${R::class.qualifiedName}; " +
+                "pass resultStepName to decode the consumer's journaled result step"
+        }
+        return enqueueAndAwaitOrNull(
+            journal = journal,
+            queueName = queueName,
+            payload = payload,
+            timeout = timeout,
+            serializer = serializer(),
+            resultStepName = resultStepName,
+            resultSerializer = serializer(),
+            deduplicationKey = deduplicationKey,
+            codec = codec,
+            pollInterval = pollInterval,
+            clock = clock,
+            delay = { coroutineDelay(it.toKotlinDuration()) },
+        )
+    }
+
+    /**
+     * Explicit-serializer overload of [enqueueAndAwaitOrNull] (design notes, D7 + D18)
+     * for callers holding a [KSerializer] directly, with the injectable [delay] pacing
+     * seam documented there.
+     */
+    // LongParameterList: explicit serializer plus timeout and the independent producer knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <P, R> enqueueAndAwaitOrNull(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        timeout: Duration,
+        serializer: KSerializer<P>,
+        resultStepName: String? = null,
+        resultSerializer: KSerializer<R>,
+        deduplicationKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
+        clock: Clock = Clock.system,
+        delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
+    ): R? = awaitEnqueuedQueueItem(
+        journal = journal,
+        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, codec),
+        queueName = queueName,
+        resultStepName = resultStepName,
+        resultSerializer = resultSerializer,
+        codec = codec,
+        pollInterval = pollInterval,
+        timeout = timeout,
+        clock = clock,
+        delayFn = delay,
+    )
+
+    /**
+     * Shared poll loop behind [enqueueAndAwait] / [enqueueAndAwaitOrNull]: reads the
+     * item row every [pollInterval] (paced through [delayFn], which is also the
+     * virtual-time seam under test — the deadline itself is measured on [clock]);
+     * resolves the decoded result on `COMPLETED`, raises [QueueItemFailedException]
+     * on `FAILED` / `DEAD`, returns `null` once [timeout] (when non-null) has elapsed
+     * on [clock] without a terminal outcome. Returns `null` only through that timeout
+     * path or a result step completed without a payload.
+     */
+    // LongParameterList: internal helper threading the full D18/D7 await contract
+    // (item handle, result decode, poll pacing, timeout, clock, delay seam) between
+    // the two public entry points.
+    @PublishedApi
+    @Suppress("LongParameterList")
+    internal suspend fun <R> awaitEnqueuedQueueItem(
+        journal: Journal,
+        enqueued: EnqueueResult,
+        queueName: String,
+        resultStepName: String?,
+        resultSerializer: KSerializer<R>,
+        codec: StepCodec,
+        pollInterval: Duration,
+        timeout: Duration?,
+        clock: Clock,
+        delayFn: suspend (Duration) -> Unit,
+    ): R? {
+        val queueJournal = validatedQueueJournal(journal)
+        validateAwaitArgs(queueName, resultStepName, pollInterval, timeout)
+        val deadline = timeout?.let { clock.now().plus(it) }
+        while (true) {
+            val item = queueJournal.getQueueItem(enqueued.itemId)
+            checkNotNull(item) {
+                "queue item ${enqueued.itemId} on '$queueName' disappeared while awaiting its terminal state"
+            }
+            when (item.status) {
+                QueueItemStatus.COMPLETED -> return resolveAwaitedResult(
+                    journal, item.workflowId, resultStepName, resultSerializer, codec,
+                )
+                QueueItemStatus.FAILED, QueueItemStatus.DEAD ->
+                    throw QueueItemFailedException(
+                        itemId = item.itemId,
+                        queueName = item.queueName,
+                        workflowId = item.workflowId,
+                        status = item.status,
+                        attempts = item.attempts,
+                    )
+                QueueItemStatus.PENDING, QueueItemStatus.RUNNING -> Unit
+            }
+            if (deadline != null && !clock.now().isBefore(deadline)) return null
+            delayFn(pollInterval)
+        }
+    }
+
+    /** Fail-fast [UnsupportedOperationException] when the backend lacks the [QueueJournal] capability. */
+    private fun validatedQueueJournal(journal: Journal): QueueJournal =
+        journal as? QueueJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement QueueJournal",
+            )
+
+    /** Validates the caller-facing await knobs shared by both public entry points (issue #108). */
+    // LongParameterList: mirrors the public signature's independent knobs one-to-one.
+    @Suppress("LongParameterList")
+    private fun validateAwaitArgs(
+        queueName: String,
+        resultStepName: String?,
+        pollInterval: Duration,
+        timeout: Duration?,
+    ) {
+        require(queueName.isNotBlank()) { "queueName must not be blank" }
+        require(resultStepName == null || resultStepName.isNotBlank()) {
+            "resultStepName must not be blank when provided"
+        }
+        require(!pollInterval.isNegative && !pollInterval.isZero) {
+            "pollInterval must be positive, got $pollInterval"
+        }
+        require(timeout == null || !timeout.isNegative) { "timeout must not be negative, got $timeout" }
+    }
+
+    /**
+     * Reads the consumer's journaled result step for a `COMPLETED` item (issue #108):
+     * [StepOutcome.Completed]'s payload decoded via [codec] into `R` (`null` payload
+     * stays `null`), `Unit` for resultless awaits, fail-fast [IllegalStateException]
+     * when the configured [resultStepName] was never journalled as `Completed`.
+     */
+    // LongParameterList: the helper mirrors the await contract's read side (journal,
+    // workflow handle, configured result step, codec pair) — no param is droppable.
+    @Suppress("LongParameterList")
+    private suspend fun <R> resolveAwaitedResult(
+        journal: Journal,
+        workflowId: WorkflowId,
+        resultStepName: String?,
+        resultSerializer: KSerializer<R>,
+        codec: StepCodec,
+    ): R? {
+        if (resultStepName == null) {
+            @Suppress("UNCHECKED_CAST") // callers validated R == Unit for resultless awaits
+            return Unit as R
+        }
+        val outcome = journal.lookup(StepRef(workflowId, resultStepName))
+        if (outcome !is StepOutcome.Completed) {
+            throw IllegalStateException(
+                "queue item workflow ${workflowId.value} completed, but result step '$resultStepName' " +
+                    "was never journalled as Completed — check resultStepName against the consumer handler",
+            )
+        }
+        return outcome.payload?.let { codec.decode(it, resultSerializer) }
+    }
+
+    @PublishedApi
+    internal const val DEFAULT_AWAIT_POLL_INTERVAL_MILLIS: Long = 500L
 }
