@@ -68,10 +68,20 @@ public class SuspendoLifecycle(
     internal var queuePollerJob: Job? = null
         private set
 
+    /** Job of the hosted [SuspendoRetentionPruner] prune loop, when configured; internal for tests. */
+    internal var retentionPrunerJob: Job? = null
+        private set
+
     override fun start() {
         if (!running.compareAndSet(false, true)) return
         host.start()
-        if (pollers.schedulePoller != null || pollers.signalPoller != null || pollers.queuePoller != null) {
+        val hasPollerTasks = listOfNotNull(
+            pollers.schedulePoller,
+            pollers.signalPoller,
+            pollers.queuePoller,
+            pollers.retentionPruner,
+        ).isNotEmpty()
+        if (hasPollerTasks) {
             val scope = CoroutineScope(
                 SupervisorJob() +
                     CoroutineName("suspendo-pollers") +
@@ -85,6 +95,7 @@ public class SuspendoLifecycle(
             schedulePollerJob = pollers.schedulePoller?.start(scope)
             signalPollerJob = pollers.signalPoller?.start(scope)
             queuePollerJob = pollers.queuePoller?.start(scope)
+            retentionPrunerJob = pollers.retentionPruner?.start(scope)
         }
     }
 
@@ -95,6 +106,9 @@ public class SuspendoLifecycle(
             // runs its callback because it delegates here.
             return
         }
+        // The retention prune loop is cancelled first, before the other pollers
+        // and the worker drain (issue #120): no prune runs against a draining context.
+        retentionPrunerJob?.cancel()
         schedulePollerJob?.cancel()
         signalPollerJob?.cancel()
         queuePollerJob?.cancel()

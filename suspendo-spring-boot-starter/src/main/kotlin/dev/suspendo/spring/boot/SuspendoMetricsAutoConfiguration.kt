@@ -3,7 +3,10 @@ package dev.suspendo.spring.boot
 import dev.suspendo.core.Journal
 import dev.suspendo.micrometer.SuspendoJournalMetrics
 import dev.suspendo.micrometer.SuspendoQueueMetrics
+import dev.suspendo.micrometer.SuspendoRetentionMetrics
+import dev.suspendo.spring.SuspendoPruneListener
 import dev.suspendo.spring.SuspendoQueueSpecs
+import dev.suspendo.spring.SuspendoRetentionPruner
 import io.micrometer.core.instrument.MeterRegistry
 import org.springframework.beans.factory.ObjectProvider
 import org.springframework.beans.factory.SmartInitializingSingleton
@@ -24,7 +27,11 @@ import org.springframework.context.annotation.Bean
  * classpath, both [Journal] and [MeterRegistry] beans exist, and
  * `suspendo.metrics.enabled=true` is set (disabled by default). The queue
  * gauges (issue #123) bind in addition when the application declares a
- * [SuspendoQueueSpecs] bean — their tag domain is the registered specs.
+ * [SuspendoQueueSpecs] bean — their tag domain is the registered specs. The
+ * retention meters (issue #120, D20) bind in addition when the scheduled prune
+ * loop is also enabled (`suspendo.retention.enabled=true`) — they need its
+ * configured retention — and the [SuspendoPruneListener] wiring increments the
+ * `suspendo.retention.pruned` counter from the loop's prune results.
  */
 @AutoConfiguration(
     after = [SuspendoAutoConfiguration::class],
@@ -37,6 +44,7 @@ import org.springframework.context.annotation.Bean
     name = [
         "dev.suspendo.micrometer.SuspendoJournalMetrics",
         "dev.suspendo.micrometer.SuspendoQueueMetrics",
+        "dev.suspendo.micrometer.SuspendoRetentionMetrics",
         "io.micrometer.core.instrument.MeterRegistry",
     ],
 )
@@ -64,6 +72,37 @@ public class SuspendoMetricsAutoConfiguration {
         queues: SuspendoQueueSpecs,
     ): SuspendoQueueMetrics = SuspendoQueueMetrics(journal, queues.specs)
 
+    /**
+     * Exposes the retention meters (`suspendo.retention.prunable` gauge and the
+     * table-tagged `suspendo.retention.pruned` counter, issue #120, D20) when a
+     * [SuspendoRetentionPruner] bean exists — the loop's configured retention is
+     * the single source of truth the gauge counts with (an explicitly declared
+     * pruner bean wins, and the meters follow its retention). Fails fast without
+     * `RetentionOps` — the same capability the prune loop requires.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    @ConditionalOnBean(SuspendoRetentionPruner::class)
+    public fun suspendoRetentionMetrics(
+        journal: Journal,
+        pruner: SuspendoRetentionPruner,
+    ): SuspendoRetentionMetrics = SuspendoRetentionMetrics(journal, pruner.retention)
+
+    /**
+     * Wires the `suspendo.retention.pruned` counter into the prune loop: the
+     * pruner invokes every [SuspendoPruneListener] bean after each successful
+     * prune batch; this one increments the retention metrics ([SuspendoRetentionMetrics]
+     * is absent when the retention meters backed off, and the listener degrades
+     * to a no-op).
+     */
+    @Bean
+    @ConditionalOnBean(SuspendoRetentionPruner::class)
+    public fun suspendoRetentionPruneListener(
+        retentionMetrics: ObjectProvider<SuspendoRetentionMetrics>,
+    ): SuspendoPruneListener = SuspendoPruneListener { result ->
+        retentionMetrics.ifAvailable?.incrementPruned(result)
+    }
+
     /** Binds [suspendoJournalMetrics] after singletons initialize (works with or without Actuator's post-processor). */
     @Bean
     public fun suspendoMetricsInitializer(
@@ -77,4 +116,11 @@ public class SuspendoMetricsAutoConfiguration {
         queueMetrics: ObjectProvider<SuspendoQueueMetrics>,
         registry: MeterRegistry,
     ): SmartInitializingSingleton = SmartInitializingSingleton { queueMetrics.ifAvailable?.bindTo(registry) }
+
+    /** Binds [suspendoRetentionMetrics] (when present) after singletons initialize. */
+    @Bean
+    public fun suspendoRetentionMetricsInitializer(
+        retentionMetrics: ObjectProvider<SuspendoRetentionMetrics>,
+        registry: MeterRegistry,
+    ): SmartInitializingSingleton = SmartInitializingSingleton { retentionMetrics.ifAvailable?.bindTo(registry) }
 }

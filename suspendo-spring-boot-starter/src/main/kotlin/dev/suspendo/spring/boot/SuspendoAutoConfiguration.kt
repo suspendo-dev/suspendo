@@ -7,7 +7,9 @@ import dev.suspendo.core.SignalPoller
 import dev.suspendo.spring.SuspendoHealth
 import dev.suspendo.spring.SuspendoLifecycle
 import dev.suspendo.spring.SuspendoPollers
+import dev.suspendo.spring.SuspendoPruneListener
 import dev.suspendo.spring.SuspendoQueueSpecs
+import dev.suspendo.spring.SuspendoRetentionPruner
 import dev.suspendo.spring.SuspendoScheduleHandlers
 import dev.suspendo.spring.SuspendoSettings
 import dev.suspendo.spring.SuspendoSignalResumer
@@ -18,6 +20,7 @@ import org.springframework.boot.autoconfigure.AutoConfiguration
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBean
 import org.springframework.boot.autoconfigure.condition.ConditionalOnClass
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean
+import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty
 import org.springframework.boot.context.properties.EnableConfigurationProperties
 import org.springframework.context.annotation.Bean
 import java.time.Duration
@@ -126,17 +129,55 @@ public class SuspendoAutoConfiguration {
         scanInterval = Duration.ofMillis(properties.queues.scanIntervalMillis),
     )
 
-    /** Collects optional [SchedulePoller], [SignalPoller], and [QueuePoller] beans for [suspendoLifecycle]. */
+    /**
+     * Autoconfigures the scheduled retention prune loop (issue #120, design
+     * notes D20) when `suspendo.retention.enabled=true`: hosted in
+     * [SuspendoPollers] exactly like the other pollers — started with the
+     * context by [suspendoLifecycle], cancelled before the worker drain.
+     * Fails fast at startup when enabled with an absent or non-positive
+     * `suspendo.retention.retention-millis` / `batch-size` /
+     * `prune-interval-millis` (there is no default retention by design, D20)
+     * or a journal without `RetentionOps`. Property absent or `enabled=false`
+     * → nothing scheduled. Micrometer counting wires in through
+     * [SuspendoPruneListener] beans (see [SuspendoMetricsAutoConfiguration]).
+     */
     @Bean
     @ConditionalOnMissingBean
+    @ConditionalOnProperty(prefix = "suspendo.retention", name = ["enabled"], havingValue = "true", matchIfMissing = false)
+    public fun suspendoRetentionPruner(
+        journal: Journal,
+        properties: SuspendoProperties,
+        pruneListeners: ObjectProvider<SuspendoPruneListener>,
+    ): SuspendoRetentionPruner = SuspendoRetentionPruner(
+        journal = journal,
+        retention = Duration.ofMillis(
+            checkNotNull(properties.retention.retentionMillis) {
+                "Suspendo retention requires `suspendo.retention.retention-millis` — set it to a positive number of " +
+                    "milliseconds or set suspendo.retention.enabled=false (there is no default retention by design, " +
+                    "D20: keep-everything holds until asked)"
+            },
+        ),
+        batchSize = properties.retention.batchSize,
+        pruneInterval = Duration.ofMillis(properties.retention.pruneIntervalMillis),
+        listeners = pruneListeners.stream().toList(),
+    )
+
+    /** Collects optional [SchedulePoller], [SignalPoller], [QueuePoller], and [SuspendoRetentionPruner] beans for [suspendoLifecycle]. */
+    @Bean
+    @ConditionalOnMissingBean
+    // LongParameterList: one ObjectProvider per optional hosted task — this is the
+    // DI surface that collects what the lifecycle starts (pollers + retention pruner).
+    @Suppress("LongParameterList")
     public fun suspendoPollers(
         schedulePoller: ObjectProvider<SchedulePoller>,
         signalPoller: ObjectProvider<SignalPoller>,
         queuePoller: ObjectProvider<QueuePoller>,
+        retentionPruner: ObjectProvider<SuspendoRetentionPruner>,
     ): SuspendoPollers = SuspendoPollers(
         schedulePoller = schedulePoller.ifAvailable,
         signalPoller = signalPoller.ifAvailable,
         queuePoller = queuePoller.ifAvailable,
+        retentionPruner = retentionPruner.ifAvailable,
     )
 
     /**

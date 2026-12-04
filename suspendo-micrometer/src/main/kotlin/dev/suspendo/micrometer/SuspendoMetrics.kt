@@ -58,6 +58,50 @@ public object SuspendoMetrics {
     public const val QUEUE_TAG: String = "queue"
 
     /**
+     * Name of the prunable-run retention gauge (issue #120, D20): the value
+     * `RetentionOps.countPrunable` returns for the configured retention — the
+     * operational dry run behind the scheduled prune.
+     */
+    public const val RETENTION_PRUNABLE_GAUGE: String = "suspendo.retention.prunable"
+
+    /**
+     * Name of the pruned-rows retention counter (issue #120, D20): incremented
+     * per completed prune batch from the honest `PruneResult`, one series per
+     * journal table under the [TABLE_TAG] tag (see [SuspendoRetentionMetrics]).
+     */
+    public const val RETENTION_PRUNED_COUNTER: String = "suspendo.retention.pruned"
+
+    /**
+     * Tag key carrying the journal-table name on [RETENTION_PRUNED_COUNTER] —
+     * values: `runs`, `steps`, `timers`, `signals`, `signal_waits`,
+     * `side_effects`, `queue_items` (one per `PruneResult` count).
+     */
+    public const val TABLE_TAG: String = "table"
+
+    /**
+     * Binds the retention meters ([RETENTION_PRUNABLE_GAUGE] and the
+     * table-tagged [RETENTION_PRUNED_COUNTER]) for a journal implementing
+     * [RetentionOps] (issue #120, D20). The gauge counts with [retention] on
+     * every scrape; the counter is incremented per prune batch by the host's
+     * prune loop through [SuspendoRetentionMetrics.incrementPruned].
+     *
+     * @throws UnsupportedOperationException if [journal] does not implement
+     * [RetentionOps].
+     */
+    @JvmOverloads
+    // LongParameterList: the retention factory adds the configured cutoff to the
+    // standard (journal, registry, tags) triple the other factories take (issue #120).
+    @Suppress("LongParameterList")
+    public fun retentionMetrics(
+        journal: Journal,
+        retention: java.time.Duration,
+        registry: MeterRegistry,
+        tags: Iterable<Tag> = emptyList(),
+    ) {
+        SuspendoRetentionMetrics(journal, retention, tags).bindTo(registry)
+    }
+
+    /**
      * Binds gauges for the journal's stored step rows, by status
      * (`RUNNING` / `COMPLETED` / `FAILED`) — the operational view of how much
      * durable work the journal holds (issue #20). Statuses without rows

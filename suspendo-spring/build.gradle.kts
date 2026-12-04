@@ -27,6 +27,10 @@ dependencies {
 
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
     testImplementation("io.kotest:kotest-assertions-core:6.2.7")
+    // The retention pruner spec (issue #120) runs against the testkit
+    // InMemoryJournal (it opts in to RetentionOps) and its VirtualClock —
+    // same dogfooding as suspendo-spring-boot-starter / suspendo-micrometer.
+    testImplementation(project(":suspendo-test"))
 }
 
 tasks.withType<Test>().configureEach {
