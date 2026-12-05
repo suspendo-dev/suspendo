@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.6.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.7.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -83,23 +83,24 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, side effects, queues, retention | 0.6.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.6.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.6.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.6.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.6.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.6.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.6.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.6.0 |
-| `suspendo-bench` | JMH journal-throughput benchmarks | 0.6.0 (internal) |
+| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues, retention | 0.7.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.7.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.7.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.7.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.7.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.7.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.7.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.7.0 |
+| `suspendo-bench` | JMH journal-throughput benchmarks | 0.7.0 (internal) |
 
 Runnable examples live in the separate
 [suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo:
 `ktor-postgres` and `spring-postgres` (the order workflow on a real Postgres
 via docker-compose), `sqlite-quickstart` (no server, no Docker),
 `approval-gate` (human-in-the-loop via signals), `queue-worker` (enqueue
-from one service, consume durably in another) and `update-roundtrip`
-(`sendUpdate` from HTTP, `awaitUpdate` in the workflow).
+from one service, consume durably in another), `update-roundtrip`
+(`sendUpdate` from HTTP, `awaitUpdate` in the workflow) and
+`events-pipeline` (`publishEvent` progress with crash-safe resume).
 
 ## Benchmarks
 
@@ -129,9 +130,10 @@ See the [roadmap](https://suspendo-dev.github.io/suspendo-docs/roadmap/).
 Shipped so far: the durable core and operability (0.1.0), robustness and
 reach (0.2.0), scheduled workflows, signals and exactly-once side effects
 (0.3.0), durable queues with resolution ops (0.4.0), the queue failure
-policy, `enqueueAndAwait` and updates-with-result (0.5.0), and journal
+policy, `enqueueAndAwait` and updates-with-result (0.5.0), journal
 retention with the guarded replay start, the queue operator surface, and
-the testkit as a published artifact (0.6.0).
+the testkit as a published artifact (0.6.0), and outbound workflow events
+(0.7.0).
 
 ## License
 
