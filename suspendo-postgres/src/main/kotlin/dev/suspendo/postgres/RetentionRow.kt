@@ -56,6 +56,13 @@ private val DELETE_RUN_RESOLVED_SIDE_EFFECTS =
 private val DELETE_RUN_QUEUE_ITEMS = "DELETE FROM $QUEUE_ITEMS_TABLE_NAME WHERE workflow_id = ?"
 
 /**
+ * Outbound events are run history too (D21): one delete line — no status filter,
+ * an event has no lifecycle to filter on — served by the table's PK, whose
+ * `workflow_id` prefix makes it the retention-delete index (no V8-style companion).
+ */
+private val DELETE_RUN_EVENTS = "DELETE FROM $WORKFLOW_EVENTS_TABLE_NAME WHERE workflow_id = ?"
+
+/**
  * The header re-check (design notes, D20, the retry-vs-prune guard): inside
  * the same transaction that deleted the children, re-read the header under
  * `FOR UPDATE` — after the retry's own child-locks-before-header-lock order —
@@ -130,6 +137,7 @@ internal object PostgresRetentionStore {
         signalWaitsDeleted = executeDelete(connection, DELETE_RUN_SIGNAL_WAITS, workflowId),
         sideEffectsDeleted = executeDelete(connection, DELETE_RUN_RESOLVED_SIDE_EFFECTS, workflowId),
         queueItemsDeleted = executeDelete(connection, DELETE_RUN_QUEUE_ITEMS, workflowId),
+        eventsDeleted = executeDelete(connection, DELETE_RUN_EVENTS, workflowId),
     )
 
     /** Runs one guarded child delete, returning its honest row count. */
@@ -152,6 +160,7 @@ internal data class RunPruneCounts(
     val signalWaitsDeleted: Int,
     val sideEffectsDeleted: Int,
     val queueItemsDeleted: Int,
+    val eventsDeleted: Int,
 )
 
 /**

@@ -127,6 +127,7 @@ class SuspendoRetentionMetricsSpec : FunSpec({
             signalWaitsDeleted = 5,
             sideEffectsDeleted = 6,
             queueItemsDeleted = 7,
+            eventsDeleted = 8,
         )
 
         binder.incrementPruned(fullyPopulated)
@@ -159,7 +160,7 @@ class SuspendoRetentionMetricsSpec : FunSpec({
     test("incrementPruned refuses to run before bindTo instead of dropping counts") {
         val binder = SuspendoRetentionMetrics(InMemoryJournal(), RETENTION)
         val failure = shouldThrowExactly<IllegalStateException> {
-            binder.incrementPruned(PruneResult(1, 0, 0, 0, 0, 0, 0))
+            binder.incrementPruned(PruneResult(1, 0, 0, 0, 0, 0, 0, 0))
         }
         failure.message shouldContain "requires bindTo(registry)"
     }

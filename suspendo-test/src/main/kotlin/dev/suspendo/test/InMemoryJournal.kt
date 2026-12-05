@@ -4,6 +4,7 @@ import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.EventJournal
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.OverlapPolicy
@@ -47,6 +48,7 @@ import dev.suspendo.core.UpdateHandle
 import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
+import dev.suspendo.core.WorkflowEventRecord
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.scheduleWorkflowId
 import java.time.Instant
@@ -74,7 +76,7 @@ import java.util.concurrent.ConcurrentHashMap
  */
 // LargeClass: the testkit mirrors every backend capability on one in-memory
 // class (steps, timers, side effects, schedules, signals, updates, queues,
-// retention) — splitting it would break the one-journal test seam.
+// events, retention) — splitting it would break the one-journal test seam.
 @Suppress("LargeClass")
 public class InMemoryJournal(
     private val clock: Clock = Clock.system,
@@ -87,6 +89,7 @@ public class InMemoryJournal(
     SignalJournal,
     UpdateJournal,
     QueueJournal,
+    EventJournal,
     RetentionOps {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
@@ -94,6 +97,9 @@ public class InMemoryJournal(
     private val timers = ConcurrentHashMap<TimerRef, TimerRecord>()
 
     private val sideEffects = ConcurrentHashMap<StepRef, SideEffectRecord>()
+
+    /** One latest-write-wins row per `(workflowId, eventName)` (design notes, D21) — the V9 table's in-memory shape. */
+    private val events = ConcurrentHashMap<WorkflowEventKey, WorkflowEventRecord>()
 
     private val scheduleLock = Any()
     private val schedules = LinkedHashMap<ScheduleId, ScheduleRecord>()
@@ -458,6 +464,32 @@ public class InMemoryJournal(
 
     override suspend fun queueDepth(queueName: String): Long = queueStore.queueDepth(queueName)
 
+    /** Upserts the latest event row — the map's put **is** the latest-write-wins write; instant from the journal clock (D21). */
+    override suspend fun publishEventRecord(
+        workflowId: WorkflowId,
+        eventName: String,
+        payload: String?,
+    ): WorkflowEventRecord {
+        val record = WorkflowEventRecord(workflowId, eventName, payload, clock.now())
+        events[WorkflowEventKey(workflowId, eventName)] = record
+        return record
+    }
+
+    /** One plain read of the latest row, filtered by the [after] bookmark (D21). */
+    override suspend fun pollLatestEvent(
+        workflowId: WorkflowId,
+        eventName: String,
+        after: Instant?,
+    ): WorkflowEventRecord? =
+        events[WorkflowEventKey(workflowId, eventName)]?.takeIf { after == null || it.publishedAt.isAfter(after) }
+
+    /**
+     * Test seam for the shared events contract (D21): the number of stored rows for
+     * `(workflowId, eventName)` — 0 or 1, because the map key **is** the storage PK.
+     */
+    internal suspend fun storedEventRowCount(workflowId: WorkflowId, eventName: String): Int =
+        if (events.containsKey(WorkflowEventKey(workflowId, eventName))) 1 else 0
+
     /**
      * The cheap retention dry run (design notes, D20): terminal runs whose
      * header write is older than the cutoff, judged by the journal's own
@@ -495,6 +527,7 @@ public class InMemoryJournal(
             var signalWaitsDeleted = 0
             var sideEffectsDeleted = 0
             var queueItemsDeleted = 0
+            var eventsDeleted = 0
             for (workflowId in candidates) {
                 // Re-check under the same lock (the in-memory analogue of the
                 // D20 header re-check): the header must still be terminal and
@@ -515,6 +548,9 @@ public class InMemoryJournal(
                 removedSideEffects.forEach { sideEffects.remove(it) }
                 sideEffectsDeleted += removedSideEffects.size
                 queueItemsDeleted += queueStore.pruneWorkflow(workflowId)
+                val removedEvents = events.keys.filter { it.workflowId == workflowId }
+                removedEvents.forEach { events.remove(it) }
+                eventsDeleted += removedEvents.size
                 workflowHeaders.remove(workflowId)
                 prunedRuns++
             }
@@ -526,6 +562,7 @@ public class InMemoryJournal(
                 signalWaitsDeleted = signalWaitsDeleted,
                 sideEffectsDeleted = sideEffectsDeleted,
                 queueItemsDeleted = queueItemsDeleted,
+                eventsDeleted = eventsDeleted,
             )
         }
 
@@ -612,6 +649,9 @@ private fun triggerInMemory(
  * mirroring `suspendo_workflows.updated_at` on the SQL backends.
  */
 private data class InMemoryRunHeader(val status: StepStatus, val updatedAt: Instant)
+
+/** The V9 event row's storage key: one latest-write-wins row per `(workflowId, eventName)` (D21). */
+private data class WorkflowEventKey(val workflowId: WorkflowId, val eventName: String)
 
 /** A header is terminal when its verdict is `COMPLETED` or `FAILED` — the D20 prunable gate. */
 private fun StepStatus.isTerminalStatus(): Boolean = this == StepStatus.COMPLETED || this == StepStatus.FAILED

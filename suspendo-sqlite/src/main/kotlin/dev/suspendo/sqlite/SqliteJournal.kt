@@ -828,6 +828,9 @@ public class SqliteJournal(
             signalWaitsDeleted = signalWaitsDeleted,
             sideEffectsDeleted = sideEffectsDeleted,
             queueItemsDeleted = queueItemsDeleted,
+            // D21 outbound events reach SQLite with its EventJournal provisioning
+            // (the additive events table); until then there is nothing to prune.
+            eventsDeleted = 0,
         )
     }
 

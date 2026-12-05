@@ -22,7 +22,7 @@ import java.util.concurrent.ConcurrentHashMap
  * for the same reason.
  */
 // LargeClass: the test backend mirrors the full journal protocol (Journal + timers +
-// every optional capability incl. D19 UpdateJournal) in one in-memory state machine —
+// every optional capability incl. D19 UpdateJournal and D21 EventJournal) in one
 // splitting it would scatter the contract it must keep coherent.
 @Suppress("LargeClass")
 public class InMemoryJournal(
@@ -34,7 +34,8 @@ public class InMemoryJournal(
     SideEffectResolutionOps,
     ScheduleJournal,
     SignalJournal,
-    UpdateJournal {
+    UpdateJournal,
+    EventJournal {
 
     private val entries = ConcurrentHashMap<StepRef, StepOutcome>()
 
@@ -57,6 +58,9 @@ public class InMemoryJournal(
 
     /** D19 durable reply per wait row: `(replyPayload, repliedAt)` — first reply wins. */
     private val updateReplies = HashMap<SignalWaitRef, Pair<String?, Instant>>()
+
+    /** D21 latest-write-wins event row per `(workflowId, eventName)` — the V9 table in-memory shape. */
+    private val events = HashMap<Pair<WorkflowId, String>, WorkflowEventRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -407,6 +411,26 @@ public class InMemoryJournal(
                 repliedAt = reply.second,
             ),
         )
+    }
+
+    /** Upserts the latest event row; the instant comes from the journal clock (D21). */
+    override suspend fun publishEventRecord(
+        workflowId: WorkflowId,
+        eventName: String,
+        payload: String?,
+    ): WorkflowEventRecord {
+        val record = WorkflowEventRecord(workflowId, eventName, payload, clock.now())
+        synchronized(signalLock) { events[workflowId to eventName] = record }
+        return record
+    }
+
+    /** One plain read of the latest row, filtered by the [after] bookmark (D21). */
+    override suspend fun pollLatestEvent(
+        workflowId: WorkflowId,
+        eventName: String,
+        after: Instant?,
+    ): WorkflowEventRecord? = synchronized(signalLock) {
+        events[workflowId to eventName]?.takeIf { after == null || it.publishedAt.isAfter(after) }
     }
 
     /** Consumable while the journal clock is strictly before `expires_at`; signals (null) always are (D19). */

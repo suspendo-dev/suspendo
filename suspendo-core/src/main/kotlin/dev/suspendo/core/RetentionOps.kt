@@ -43,6 +43,12 @@ public data class PruneResult(
     public val sideEffectsDeleted: Int,
     /** Queue-item rows deleted by the run's workflow id (`suspendo_queue_items`). */
     public val queueItemsDeleted: Int,
+    /**
+     * Outbound event rows deleted by the run's workflow id (`suspendo_workflow_events`,
+     * D21) — events are run history with no lifecycle of their own, so the delete
+     * carries no status filter, unlike side effects.
+     */
+    public val eventsDeleted: Int,
 )
 
 /**
@@ -75,7 +81,8 @@ public data class PruneResult(
  * Children deleted for a prunable run, children first and header last, each
  * run in its own transaction: steps, timers, signals (both statuses), signal
  * waits (replies included), side effects **except** `INTENT_RECORDED` rows
- * (per-row status filter), and queue items (by the run's workflow id). The
+ * (per-row status filter), queue items (by the run's workflow id), and outbound
+ * workflow events (D21 — no status filter, an event has no lifecycle). The
  * header is the only row whose existence defines a run, so it is never
  * outlived by its children and a crash mid-prune rolls the whole run's
  * transaction back — no orphans by construction, and the next prune simply

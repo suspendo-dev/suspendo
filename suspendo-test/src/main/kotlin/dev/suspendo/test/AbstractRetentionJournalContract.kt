@@ -1,6 +1,7 @@
 package dev.suspendo.test
 
 import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.EventJournal
 import dev.suspendo.core.Journal
 import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueItemId
@@ -59,6 +60,7 @@ public abstract class AbstractRetentionJournalContract(
                 val journal = checkNotNull(newJournal()) as Journal
                 val j = journal
                 val wf = WorkflowId("retention-full-${UUID.randomUUID()}")
+                val eventJournal = journal as? EventJournal
                 seedRun(journal, wf, intents = false)
                 val queueRun = seedTerminalQueueRun(journal)
                 ageHeaders(listOf(wf, queueRun), PRUNE_RETENTION)
@@ -75,6 +77,7 @@ public abstract class AbstractRetentionJournalContract(
                     signalWaitsDeleted = 1,
                     sideEffectsDeleted = 1,
                     queueItemsDeleted = 1,
+                    eventsDeleted = if (eventJournal != null) 1 else 0,
                 )
                 j.lookup(StepRef(wf, "charge")).shouldBeNull()
                 j.lookupTimer(TimerRef(wf, "remind")).shouldBeNull()
@@ -84,6 +87,9 @@ public abstract class AbstractRetentionJournalContract(
                 // the polled update provably existed, so this is a typed prune for callers
                 (journal as UpdateJournal).lookupUpdateReply(seedUpdateId) shouldBe UpdateReplyLookup.Missing
                 (journal as QueueJournal).getQueueItem(checkNotNull(seedQueueItemId)).shouldBeNull()
+                // events are run history too (D21): pruned with the run, no status filter —
+                // and a backend without the EventJournal capability has no event rows to prune
+                eventJournal?.pollLatestEvent(wf, "progress", null).shouldBeNull()
             }
 
             test("never a non-terminal run: a run whose header is not terminal is never pruned regardless of age") {
@@ -175,9 +181,12 @@ public abstract class AbstractRetentionJournalContract(
 
     /**
      * Seeds one terminal run with the full child set: two completed steps, one
-     * FIRED timer, one consumed signal with a resolved, replied wait, and one
-     * COMPLETED side effect — plus, for [intents], one `INTENT_RECORDED`
-     * side-effect row that D20 forbids pruning. The header is finalized last.
+     * FIRED timer, one consumed signal with a resolved, replied wait, one
+     * COMPLETED side effect, and one outbound event row (D21 — only when the
+     * journal implements [EventJournal]; a backend without the capability has
+     * no event rows, and its prune reports `eventsDeleted = 0`) — plus, for
+     * [intents], one `INTENT_RECORDED` side-effect row that D20 forbids pruning.
+     * The header is finalized last.
      */
     private suspend fun seedRun(journal: Journal, wf: WorkflowId, intents: Boolean) {
         val j = journal
@@ -198,6 +207,7 @@ public abstract class AbstractRetentionJournalContract(
         sideEffectJournal.recordIntent(StepRef(wf, "mail"), "idem-${wf.value}")
         sideEffectJournal.completeSideEffect(StepRef(wf, "mail"), """{"sent":true}""")
         if (intents) sideEffectJournal.recordIntent(StepRef(wf, "mail-unknown"), "idem-unknown-${wf.value}")
+        (journal as? EventJournal)?.publishEventRecord(wf, "progress", """{"done":1}""")
 
         (journal as ScheduleJournal).finishScheduledRun(wf, completed = true)
     }

@@ -568,6 +568,71 @@ public object Suspendo {
             )
 
     /**
+     * Plain single-read poll of the latest outbound event a workflow published under
+     * [eventName] (design notes, D21) — the caller side of [WorkflowContext.publishEvent].
+     * One journal read ([EventJournal.pollLatestEvent]), answered immediately: `null`
+     * when the name was never published **or** nothing newer than [after] exists —
+     * no wait, no paced loop, no yield, no `OrNull` variant (a poll that finds
+     * nothing answers `null` immediately; the D18/D19 poll-not-yield posture carried
+     * one step further — a single read, not a loop).
+     *
+     * [after] is the change-detection bookmark ("does a later [WorkflowContext.publishEvent]
+     * to the same name exist?"): pass the [WorkflowEvent.publishedAt] you last observed;
+     * timestamps are written by the backend clock only, so the bookmark filters reads.
+     * The record's JSON payload is decoded via [codec] (D7) into [T]; a `null` payload
+     * decodes only into nullable types — otherwise [PayloadDecodeException] (the
+     * [UpdateHandle.reply] decode rule). `null` cannot distinguish "never published"
+     * from "pruned with its run" (D21 hard part 1) — it honestly means "nothing readable".
+     *
+     * **Never call [pollEvent] inside a workflow body**: a poll is not journaled, so a
+     * crash-replayed workflow would re-poll non-deterministically (D1/D2) — the same
+     * exclusion [UpdateHandle.reply] and `enqueueAndAwait` document. Cross-workflow
+     * reads compose from two signals or stay outside runs.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not implement
+     * [EventJournal], and with [IllegalArgumentException] if [eventName] is blank.
+     */
+    // LongParameterList: journal, workflow handle, event name, serializer, codec, and
+    // bookmark are the independent D21/D7 poll knobs with production defaults (same
+    // rationale as enqueueAndAwait).
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> pollEvent(
+        journal: Journal,
+        workflowId: WorkflowId,
+        eventName: String,
+        codec: StepCodec = JsonStepCodec(),
+        after: Instant? = null,
+    ): WorkflowEvent<T>? = pollEvent(journal, workflowId, eventName, serializer<T>(), codec, after)
+
+    /**
+     * Explicit-serializer overload of [pollEvent] (design notes, D7) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: mirrors the reified overload's independent knobs one-to-one.
+    @Suppress("LongParameterList")
+    public suspend fun <T> pollEvent(
+        journal: Journal,
+        workflowId: WorkflowId,
+        eventName: String,
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+        after: Instant? = null,
+    ): WorkflowEvent<T>? {
+        require(eventName.isNotBlank()) { "eventName must not be blank" }
+        val eventJournal = journal as? EventJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement EventJournal",
+            )
+        val record = eventJournal.pollLatestEvent(workflowId, eventName, after) ?: return null
+        return WorkflowEvent(
+            workflowId = record.workflowId,
+            eventName = record.eventName,
+            payload = decodeEventPayload(record, serializer, codec),
+            publishedAt = record.publishedAt,
+        )
+    }
+
+    /**
      * Shared poll loop behind [enqueueAndAwait] / [enqueueAndAwaitOrNull]: reads the
      * item row every [pollInterval] (paced through [delayFn], which is also the
      * virtual-time seam under test — the deadline itself is measured on [clock]);

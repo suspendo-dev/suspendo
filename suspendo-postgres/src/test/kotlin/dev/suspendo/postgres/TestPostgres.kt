@@ -56,7 +56,7 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 + V8 DDL resources shipped in main sources
+            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 + V8 + V9 DDL resources shipped in main sources
             withInitScripts(
                 JOURNAL_DDL_RESOURCE,
                 SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
@@ -66,6 +66,7 @@ internal object TestPostgres {
                 QUEUE_FAILURE_POLICY_DDL_RESOURCE,
                 UPDATE_REPLIES_DDL_RESOURCE,
                 RETENTION_DDL_RESOURCE,
+                EVENTS_DDL_RESOURCE,
             )
             start()
         }
@@ -104,7 +105,22 @@ internal object TestPostgres {
         connection.createStatement().use {
             it.execute("TRUNCATE TABLE $TABLE_NAME, $WORKFLOW_TABLE_NAME, $TIMER_TABLE_NAME")
             it.execute("TRUNCATE TABLE $SIDE_EFFECT_TABLE_NAME, $SIGNALS_TABLE_NAME, $SIGNAL_WAITS_TABLE_NAME")
-            it.execute("TRUNCATE TABLE $QUEUE_ITEMS_TABLE_NAME, $SCHEDULE_TABLE_NAME")
+            it.execute("TRUNCATE TABLE $QUEUE_ITEMS_TABLE_NAME, $SCHEDULE_TABLE_NAME, $WORKFLOW_EVENTS_TABLE_NAME")
+        }
+    }
+
+    /** The number of event rows stored for `(workflowId, eventName)` — proves "exactly one" (D21). */
+    internal fun eventRowCount(workflowId: WorkflowId, eventName: String): Int = withConnection { connection ->
+        connection.prepareStatement(
+            "SELECT count(*) AS row_count FROM $WORKFLOW_EVENTS_TABLE_NAME " +
+                "WHERE workflow_id = ? AND event_name = ?",
+        ).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.setString(2, eventName)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "count query returned no row" }
+                rows.getInt("row_count")
+            }
         }
     }
 
