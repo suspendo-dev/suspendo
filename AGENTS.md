@@ -245,7 +245,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-05 — 0.6.0 released with 9 artifacts, M9 closed+released, next milestone unsliced)
+## Current state (2026-12-05 — 0.7.0 released with outbound events, M10 closed+released, next milestone unsliced)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -317,33 +317,32 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (`update-roundtrip` → released 0.5.0), docs sweep (0.5.0 coordinates;
   M7/M8 headers; fixed a wrong "License: Apache-2.0" line on the docs
   landing page and 0.2.0-era banners on index/metrics).
-- **M9 — retention, queue ops & reach: DONE, released in 0.6.0**
-  (milestone #9 closed at 14/14). Everything from the functional scope plus
-  the close-out: D20 design (#118 + the #140 third-hard-part decision, docs
-  PRs #65/#73), retention engine (#119, PR #137), retention wiring (#120,
-  PRs #147 Ktor + #148 Spring/Micrometer), `requeueItem` +
-  `countQueueItems` (#122, PR #130), queue gauges (#123, PR #134), queue
-  admin routes (#124, PR #135), bounded `listQueueItems(limit)` (#136,
-  PR #145), SQLite `RetentionOps` (#138, PR #146), update-side
-  `UpdateReplyPrunedException` (#139, PR #144), run-start-vs-prune
-  hardening (#140 — reproduced in PR #143, fixed by **guarded replay
-  start** in PR #150; #149's SQLite contract wiring turned out to be inside
-  #150 itself and was closed delivered-by), the retention guide (#121,
-  docs PR #78 — `retention.md`, 35 identifiers verified against sources),
-  `suspendo-test` in `publishedModules` (#125, PR #132), announcement draft
-  refresh (#126).
-- **0.6.0 release train: DONE** (2026-12-05). Release PR #153 (CHANGELOG
-  with the whole milestone, version, README with `suspendo-test` as a
-  published artifact), tag `v0.6.0` on 397195b, release run **green on the
-  first attempt** (no 429 recurrence), repo1 verified **9/9 artifacts**
-  (POM + jar + `.asc`, MIT POMs — `suspendo-test`'s first publish),
-  [GitHub Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.6.0)
-  as Latest, docs sweep #80 (coordinates, module list at nine, testkit
-  trail resolved — verified live on the site), roadmap flip #81 (M9 header
-  → released), examples flip #18 (`update-roundtrip` on 0.6.0; zero
-  SNAPSHOT pins exist in examples — README SNAPSHOT mentions are
-  bleeding-edge instructions), next-cycle PR #154 (`0.7.0-SNAPSHOT` +
-  fresh `Unreleased`).
+- **M10 — outbound workflow events: DONE, released in 0.7.0**
+  (milestone #10 closed at 5/5). D21 design (#156, docs PR #82 — GO on an
+  additive `EventJournal` capability; two premise corrections from the
+  research: the proposed `published_by_step` column dropped, DBOS's
+  "set-once" attribution not verifiable so latest-write-wins documented),
+  events engine (#157, PR #158 — `WorkflowContext.publishEvent` admitted
+  through the guarded replay start, `Suspendo.pollEvent` + the `after`
+  bookmark, V9 `suspendo_workflow_events` whose PK doubles as the
+  retention-delete index, `PruneResult.eventsDeleted`, `WorkflowEventRecord`
+  / `WorkflowEvent<T>`; SQLite split out honestly — fails fast until its
+  follow-up), SQLite backend (#159, PR #160 — injected-Clock cutoff,
+  in-place provisioning, third-backend contract), guide (#161, docs PR #84
+  — `events.md`), example (#162, examples PR #19 — `events-pipeline`,
+  live-verified kill-mid-run → restart → the resumed run re-publishes under
+  the same id).
+- **0.7.0 release train: DONE** (2026-12-05). Release PR #163 (CHANGELOG
+  with the whole milestone, version, README with the `events-pipeline`
+  example row), tag `v0.7.0` on c8b974b, release run **green on the first
+  attempt** (second clean train in a row), repo1 verified **9/9 artifacts**
+  (POM + jar + `.asc`), [GitHub
+  Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.7.0) as
+  Latest, docs sweep #86 (coordinates, V9 added to the getting-started
+  migration list which had stopped at V7, M10 header → released — verified
+  live on the site), examples flip #20 (`events-pipeline` from
+  Maven-Local `0.7.0-SNAPSHOT` to released coordinates), next-cycle PR
+  #164 (`0.8.0-SNAPSHOT` + fresh `Unreleased`).
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -353,24 +352,21 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M9 are CLOSED**; **0.6.0** is the
-  current Maven Central release (**9 artifacts**, MIT — `suspendo-test`
-  included); `main` is at `0.7.0-SNAPSHOT` with a fresh empty
-  `Unreleased`. **The next milestone is not sliced.** Candidate headlines,
-  roughly in value order: outbound workflow events (the DBOS `set_event`
-  shape — a workflow publishes a typed value callers poll; complements the
-  updates/queues poll-not-yield family), queue priority / rate limits /
-  bounded-depth `enqueue` rejection (the remaining D18 deferrals),
-  versioning tooling (D10's deferred v2), read-only query API and
-  update-with-start (D19 deferrals), web console, and the
+- Entry point for a new session: **M1–M10 are CLOSED**; **0.7.0** is the
+  current Maven Central release (**9 artifacts**, MIT); `main` is at
+  `0.8.0-SNAPSHOT` with a fresh empty `Unreleased`. **The next milestone is
+  not sliced.** Candidate headlines, roughly in value order: queue priority
+  / rate limits / bounded-depth `enqueue` rejection (the remaining D18
+  deferrals), versioning tooling (D10's deferred v2), read-only query API
+  and update-with-start (D19 deferrals), web console, and the
   API-consistency backlog #131 (duration types, typed step results, the
   binders' fail-fast exception — needs a design note before slicing).
   Announcement publish is the owner's call — the draft in
-  docs/announcement.md is 0.5.0-era and needs a 0.6.0 refresh first
-  (#126-style). Release mechanics are stable: same playbook as 0.5.0/0.6.0
-  (release PR → tag → repo1 → GitHub Release → examples pin flip BEFORE
-  the next-cycle PR → docs sweep); next train publishes the same 9
-  artifacts unless modules change.
+  docs/announcement.md is 0.5.0-era and needs a refresh first (#126-style).
+  Release mechanics are stable: same playbook as 0.5.0/0.6.0/0.7.0 (release
+  PR → tag → repo1 → GitHub Release → examples pin flip BEFORE the
+  next-cycle PR → docs sweep); next train publishes the same 9 artifacts
+  unless modules change.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
