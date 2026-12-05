@@ -5,13 +5,26 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.8.0 (2026-12-05)
+
+Queue controls — the three D18 deferrals that remained: per-item **priority**
+(higher wins, opt-in, byte-identical defaults), per-queue dispatch **rate
+limiting** (a DB-clock trailing-window gate judged inside the per-queue
+advisory lock — global across workers on one journal, restart-proof), and
+**bounded-depth** enqueue rejection (atomic count-then-insert under the same
+lock, typed `EnqueueResult.Refused`). One additive schema migration (V10
+queue controls) ships with the journals; apply it in order before upgrading —
+Postgres is never auto-migrated, SQLite upgrades in place on open.
 
 ### Added
 
+- **Queue controls engine** (`suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-test`) — the three D18 deferrals as opt-in knobs ([#166](https://github.com/suspendo-dev/suspendo/issues/166), [#167](https://github.com/suspendo-dev/suspendo/issues/167), D22): `priority: Int = 0` on the enqueue paths (higher wins — a deliberate departure from the competitors' low-wins convention, stated in D22; all-`0` rows keep the exact settled claim order; survives retry and requeue), `maxLaunchesPerSecond: Int?` on `QueueSpec` (a trailing-window launch count on the new `claimed_at` column, judged inside the existing per-queue advisory lock — global across workers and restart-proof; the in-memory token bucket was the explicitly rejected alternative), and `maxDepth: Long?` on the enqueue paths (atomic count-then-insert under the same lock; `EnqueueResult.Refused(queueName, maxDepth, currentDepth)` with nothing persisted). Additive `V10__queue_controls.sql` (`QUEUE_CONTROLS_DDL_RESOURCE`: the two columns + the claim-index swap to `priority DESC, updated_at ASC, item_id ASC` + a trailing-window index on `claimed_at`), SQLite upgraded in place, pinned by the new `AbstractQueueControlsContract` (ten D22-clause cases) on all three backends, including an 8-thread `maxDepth` boundary race on real Postgres (exactly 1 `Accepted`) and a V10 upgrade test on a live pre-V10 schema.
+- **`QueueItemRefusedException`** (`suspendo-core`) — `Suspendo.enqueueAndAwait` / `enqueueAndAwaitOrNull` raise it when the enqueue was refused by the bounded-depth cap (`null` stays reserved for timeout; `Duplicate` still awaits the existing item).
+
 ### Changed
 
-### Fixed
+- **Source break (stated): `EnqueueResult` gained the `Refused` case and `itemId`/`workflowId` moved onto `Accepted`/`Duplicate`** — a refused enqueue has neither. Exhaustive `when`s over `EnqueueResult` need the new branch; direct `result.itemId` reads must move to the `Accepted`/`Duplicate` cases (KDoc states it).
+- Queue claim order is now `priority DESC, updated_at ASC, fresh-before-retried, item_id ASC` — for unprioritized queues byte-identical to the settled `updated_at ASC, item_id ASC` (D22); `listQueueItems` order untouched.
 
 ## 0.7.0 (2026-12-05)
 
