@@ -184,3 +184,32 @@ CREATE INDEX IF NOT EXISTS suspendo_queue_items_pending
 CREATE INDEX IF NOT EXISTS suspendo_queue_items_running
     ON suspendo_queue_items (queue_name)
     WHERE status = 'RUNNING';
+
+-- Outbound workflow events (design notes D21 — journaled latest-value publishes
+-- over one additive table): one row per (workflow_id, event_name), the PRIMARY
+-- KEY is the upsert target (latest write wins — a re-published name overwrites
+-- payload and published_at in one statement, so a replayed body refreshes its
+-- row instead of duplicating), and workflow_id prefixing it makes the PK double
+-- as the retention-delete index (D20's children deletes run by workflow_id —
+-- no companion index is needed here, unlike suspendo_signals whose PK starts
+-- elsewhere). IF NOT EXISTS provisions it in place on journal files created
+-- before D21 (issue #159), the same pattern that carried the retention indexes.
+--
+-- Clock contract (D4/D5, the embedded divergence): SQLite has no database
+-- clock — published_at is owned strictly by the journal's injected
+-- dev.suspendo.core.Clock (epoch millis), never an application-supplied
+-- instant, and Suspendo.pollEvent's `after` bookmark only filters reads.
+--
+-- A row has no lifecycle: no consumption, no deadline, no first-reader-wins —
+-- many readers poll one row until D20 retention prunes it with its run (the
+-- retention store's DELETE ... WHERE workflow_id = ?). Payloads are verbatim
+-- TEXT (no JSON validation — the Postgres `jsonb` backend is the enforcing
+-- backend) and a published null value stays NULL.
+
+CREATE TABLE IF NOT EXISTS suspendo_workflow_events (
+    workflow_id  TEXT    NOT NULL,
+    event_name   TEXT    NOT NULL,
+    payload      TEXT    NULL,
+    published_at INTEGER NOT NULL,
+    PRIMARY KEY (workflow_id, event_name)
+);
