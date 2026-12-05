@@ -53,6 +53,7 @@ class SuspendoRetentionSpec : FunSpec({
             signalWaitsDeleted = 0,
             sideEffectsDeleted = 0,
             queueItemsDeleted = 0,
+            eventsDeleted = 0,
         )
         journal.lastRetention shouldBe Duration.ofHours(1)
         journal.lastBatchSize shouldBe DEFAULT_PRUNE_BATCH_SIZE
@@ -88,6 +89,7 @@ private class FakeRetentionJournal : Journal, RetentionOps {
             signalWaitsDeleted = 0,
             sideEffectsDeleted = 0,
             queueItemsDeleted = 0,
+            eventsDeleted = 0,
         )
     }
 }

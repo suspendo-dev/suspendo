@@ -3,6 +3,7 @@ package dev.suspendo.postgres
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.EventJournal
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.PruneResult
@@ -32,6 +33,7 @@ import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.UpdateJournal
+import dev.suspendo.core.WorkflowEventRecord
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowId
@@ -69,6 +71,9 @@ public const val UPDATE_REPLIES_DDL_RESOURCE: String = "db/V7__update_replies.sq
 
 /** Classpath location of the V8 DDL adding the retention indexes (D20, issue #119); apply after V1 and V4. */
 public const val RETENTION_DDL_RESOURCE: String = "db/V8__retention_indexes.sql"
+
+/** Classpath location of the V9 DDL creating the outbound-events table (D21, issue #157); apply after V1. */
+public const val EVENTS_DDL_RESOURCE: String = "db/V9__workflow_events.sql"
 
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
@@ -337,7 +342,7 @@ private val RUN_LISTING = """
  */
 // TooManyFunctions / LargeClass: the class implements Journal (steps + timers) plus optional
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
-// ScheduleJournal, SignalJournal, QueueJournal, UpdateJournal, and RetentionOps.
+// ScheduleJournal, SignalJournal, QueueJournal, UpdateJournal, EventJournal, and RetentionOps.
 @Suppress("TooManyFunctions", "LargeClass")
 public class PostgresJournal(
     internal val dataSource: DataSource,
@@ -345,6 +350,7 @@ public class PostgresJournal(
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
 ) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
     UpdateJournal,
+    EventJournal,
     RetentionOps,
     ScheduleJournal by PostgresScheduleJournal(dataSource),
     SideEffectResolutionOps by PostgresSideEffectResolutionOps(dataSource) {
@@ -767,6 +773,26 @@ public class PostgresJournal(
         dataSource.connection.use { connection -> PostgresUpdateStore.lookupReply(connection, updateId) }
     }
 
+    /** Upserts the latest event row for `(workflowId, eventName)` — latest write wins, Postgres `now()` timestamps (D21). */
+    override suspend fun publishEventRecord(
+        workflowId: WorkflowId,
+        eventName: String,
+        payload: String?,
+    ): WorkflowEventRecord = transaction(dataSource) { connection ->
+        PostgresEventStore.publish(connection, PostgresEventWrite(workflowId, eventName, payload))
+    }
+
+    /** One plain read of the latest event row, filtered by the [after] bookmark (D21). */
+    override suspend fun pollLatestEvent(
+        workflowId: WorkflowId,
+        eventName: String,
+        after: Instant?,
+    ): WorkflowEventRecord? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresEventStore.pollLatest(connection, workflowId, eventName, after)
+        }
+    }
+
     override suspend fun enqueue(
         queueName: String,
         payload: String?,
@@ -893,6 +919,7 @@ public class PostgresJournal(
             var signalWaitsDeleted = 0
             var sideEffectsDeleted = 0
             var queueItemsDeleted = 0
+            var eventsDeleted = 0
             for (workflowId in candidates) {
                 // One transaction per run (D20): a null verdict aborts and rolls the
                 // whole run's deletes back — children reappear, nothing is counted,
@@ -908,6 +935,7 @@ public class PostgresJournal(
                 signalWaitsDeleted += counts.signalWaitsDeleted
                 sideEffectsDeleted += counts.sideEffectsDeleted
                 queueItemsDeleted += counts.queueItemsDeleted
+                eventsDeleted += counts.eventsDeleted
             }
             PruneResult(
                 prunedRuns = prunedRuns,
@@ -917,6 +945,7 @@ public class PostgresJournal(
                 signalWaitsDeleted = signalWaitsDeleted,
                 sideEffectsDeleted = sideEffectsDeleted,
                 queueItemsDeleted = queueItemsDeleted,
+                eventsDeleted = eventsDeleted,
             )
         }
     }

@@ -18,9 +18,10 @@ import kotlin.time.Duration as KotlinDuration
  * Concurrent `step` calls within one workflow are a later-milestone concern
  * (deferred to a later milestone — see the design notes, "Deferred (deliberately)").
  */
-// TooManyFunctions: awaitUpdate / awaitUpdateOrNull / replyUpdate (D19) extend the
-// durable-wait surface on the same receiver as the D17 signal waits — splitting the
-// updates off would fragment the API the yield model (D1/D2) requires to be one receiver.
+// TooManyFunctions: awaitUpdate / awaitUpdateOrNull / replyUpdate (D19) and
+// publishEvent (D21) extend the durable-wait/publish surface on the same receiver
+// as the D17 signal waits — splitting them off would fragment the API the yield
+// model (D1/D2) requires to be one receiver.
 @Suppress("TooManyFunctions")
 public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
@@ -418,6 +419,58 @@ public class WorkflowContext internal constructor(
                     "replyUpdate must follow a consumed awaitUpdate at the same wait name",
             )
         }
+    }
+
+    /**
+     * Publishes an outbound workflow event (design notes, D21): an engine-journaled
+     * write of the latest value for `(workflowId, name)`, admitted through the guarded
+     * replay start (`guard.access`, D20/#140) exactly like [replyUpdate] — a prune
+     * committing under a parked replay aborts the invocation with
+     * [WorkflowHistoryPrunedException] before the publish can write.
+     *
+     * Latest-write-wins per `(workflowId, name)`: re-publishing a name **is** the
+     * primitive (the "progress is 3 of 10" overwrite shape), so — unlike steps,
+     * timers, and waits — there is deliberately **no duplicate-name registry**:
+     * publishing the same name twice in one invocation is legal and the last write
+     * wins. Replay safety comes from the storage PK, not from comparison: a
+     * deterministic body re-publishes the same name+value onto the same row (a
+     * refresh of the backend-clock publish instant), never duplicating. The publish
+     * exists only on [WorkflowContext] — there is no producer-side `Suspendo.publishEvent`
+     * — so publish-after-terminal is impossible by construction (a body only executes
+     * under a non-terminal claim).
+     *
+     * Fails fast with [UnsupportedOperationException] if the backing [Journal] does
+     * not implement [EventJournal], and with [IllegalArgumentException] if [name]
+     * is blank.
+     */
+    public suspend inline fun <reified T> publishEvent(
+        name: String,
+        value: T?,
+        codec: StepCodec = JsonStepCodec(),
+    ) {
+        publishEvent(name, value, serializer<T>(), codec)
+    }
+
+    /**
+     * Explicit-serializer overload of [publishEvent] (design notes, D7) for callers
+     * holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus codec default (same rationale as sendSignal).
+    @Suppress("LongParameterList")
+    public suspend fun <T> publishEvent(
+        name: String,
+        value: T?,
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+    ) {
+        require(name.isNotBlank()) { "event name must not be blank" }
+        val eventJournal = journal as? EventJournal
+            ?: throw UnsupportedOperationException(
+                "Journal backend ${journal::class.qualifiedName} does not implement EventJournal; " +
+                    "cannot publish event '$name'",
+            )
+        val encoded = codec.encode(value, serializer)
+        guard.access { eventJournal.publishEventRecord(workflowId, name, encoded) }
     }
 
     /**
