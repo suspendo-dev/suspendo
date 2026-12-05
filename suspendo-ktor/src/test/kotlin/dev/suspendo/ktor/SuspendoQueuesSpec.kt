@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.StepOutcome
@@ -7,6 +8,7 @@ import dev.suspendo.core.StepRef
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.shouldBe
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
@@ -63,7 +65,7 @@ class SuspendoQueuesSpec : FunSpec({
         val journal = InMemoryJournal()
         val okEnqueued = runBlocking {
             CoreSuspendo.enqueue(journal, "emails", "boom")
-            CoreSuspendo.enqueue(journal, "emails", "welcome")
+            CoreSuspendo.enqueue(journal, "emails", "welcome").shouldBeInstanceOf<EnqueueResult.Accepted>()
         }
         val done = CompletableDeferred<String>()
         var activeBeforeStop: Boolean? = null

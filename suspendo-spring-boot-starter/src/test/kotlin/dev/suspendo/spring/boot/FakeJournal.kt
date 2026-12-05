@@ -98,14 +98,20 @@ internal open class PollerCapableFakeJournal(
             emptyList()
         }
     override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> = emptyList()
-    override suspend fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult =
-        error("unused")
+    override suspend fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
+    ): EnqueueResult = error("unused")
     @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
     override suspend fun claimNextItem(
         queueName: String,
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         val next = pendingItems.firstOrNull { it.queueName == queueName } ?: return null
         return if (pendingItems.remove(next)) next else null

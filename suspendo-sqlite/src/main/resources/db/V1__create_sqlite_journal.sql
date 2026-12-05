@@ -165,7 +165,9 @@ CREATE TABLE IF NOT EXISTS suspendo_queue_items (
     lease_until       INTEGER NULL,
     enqueued_at       INTEGER NOT NULL,
     updated_at        INTEGER NOT NULL,
-    attempts          INTEGER NOT NULL DEFAULT 0
+    attempts          INTEGER NOT NULL DEFAULT 0,
+    priority          INTEGER NOT NULL DEFAULT 0,
+    claimed_at        INTEGER NULL
 );
 
 CREATE UNIQUE INDEX IF NOT EXISTS suspendo_queue_items_dedup
@@ -173,17 +175,30 @@ CREATE UNIQUE INDEX IF NOT EXISTS suspendo_queue_items_dedup
     WHERE deduplication_key IS NOT NULL;
 
 -- Retried items re-enter PENDING with a fresh updated_at (retry time), so the
--- FIFO claim order is (updated_at, retried-last, item_id): fresh items keep
--- enqueue order, a retried item never jumps ahead of items enqueued before
--- its failure, and the attempts>0 arm of the claim order breaks
--- same-millisecond ties in favor of fresh items (issue #106).
+-- FIFO claim order is (updated_at, retried-last, item_id) inside each priority
+-- band: fresh items keep enqueue order, a retried item never jumps ahead of
+-- items enqueued before its failure, and the attempts>0 arm of the claim order
+-- breaks same-millisecond ties in favor of fresh items (issue #106). The
+-- priority DESC leading term (design notes D22, issue #167) orders dispatch
+-- ahead of lower-priority bands and degenerates to the exact pre-D22 order
+-- when every row carries the default 0.
 CREATE INDEX IF NOT EXISTS suspendo_queue_items_pending
-    ON suspendo_queue_items (queue_name, updated_at ASC, item_id ASC)
+    ON suspendo_queue_items (queue_name, priority DESC, updated_at ASC, item_id ASC)
     WHERE status = 'PENDING';
 
 CREATE INDEX IF NOT EXISTS suspendo_queue_items_running
     ON suspendo_queue_items (queue_name)
     WHERE status = 'RUNNING';
+
+-- Trailing-window index for the dispatch rate gate (D22, issue #167): the
+-- launch count `WHERE queue_name = ? AND claimed_at > ?` becomes a bounded
+-- range scan. claimed_at is owned strictly by the journal's injected
+-- dev.suspendo.core.Clock (epoch millis) — written by the lease UPDATE on
+-- every launch (fresh claim, retry re-claim, expired-lease adoption) and
+-- never cleared, so the budget survives journal restarts.
+CREATE INDEX IF NOT EXISTS suspendo_queue_items_claimed
+    ON suspendo_queue_items (queue_name, claimed_at DESC)
+    WHERE claimed_at IS NOT NULL;
 
 -- Outbound workflow events (design notes D21 — journaled latest-value publishes
 -- over one additive table): one row per (workflow_id, event_name), the PRIMARY

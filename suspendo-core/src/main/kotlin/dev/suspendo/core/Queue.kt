@@ -61,20 +61,40 @@ public data class QueueItemRecord(
      * encodes the attempt — a retried item resumes the same journaled workflow.
      */
     public val attempts: Int = 0,
+
+    /**
+     * Producer-assigned dispatch priority (design notes, D22; issue #167). Higher
+     * wins; equal values fall back to the unchanged FIFO order. Written once at
+     * enqueue and never modified — retries and requeues keep it.
+     */
+    public val priority: Int = 0,
+
+    /**
+     * When the item was last claimed by [QueueJournal.claimNextItem] (design notes,
+     * D22; issue #167) — written by the lease update on every launch (fresh claim,
+     * retry re-claim, expired-lease adoption) and never cleared. The rate-limit
+     * trailing window counts these instants; `null` on an item that was never
+     * claimed.
+     */
+    public val claimedAt: Instant? = null,
 )
 
-/** Typed outcome of [Suspendo.enqueue] / [QueueJournal.enqueue] (design notes, D18). */
+/**
+ * Typed outcome of [Suspendo.enqueue] / [QueueJournal.enqueue] (design notes, D18).
+ *
+ * **Source break in the queue-controls slice (design notes, D22; issue #167):**
+ * [itemId] and [workflowId] moved from this interface onto [Accepted] and
+ * [Duplicate], and the new [Refused] case was added — a refused enqueue has
+ * neither an item nor a workflow. Callers that ignore the result or match
+ * non-exhaustively still compile; exhaustive `when`s over [EnqueueResult] gain a
+ * required [Refused] branch, and direct `result.itemId` reads must match
+ * [Accepted] / [Duplicate] first. Both are compile-time, never silent.
+ */
 public sealed interface EnqueueResult {
-    /** Monotonic identifier of the queued item. */
-    public val itemId: QueueItemId
-
-    /** Deterministic workflow identifier (`queue:<queueName>:<itemId>`). */
-    public val workflowId: WorkflowId
-
     /** A new [QueueItemStatus.PENDING] item was durably inserted. */
     public data class Accepted(
-        override val itemId: QueueItemId,
-        override val workflowId: WorkflowId,
+        public val itemId: QueueItemId,
+        public val workflowId: WorkflowId,
     ) : EnqueueResult
 
     /**
@@ -82,8 +102,21 @@ public sealed interface EnqueueResult {
      * no duplicate row was inserted and the existing item's identifiers are returned.
      */
     public data class Duplicate(
-        override val itemId: QueueItemId,
-        override val workflowId: WorkflowId,
+        public val itemId: QueueItemId,
+        public val workflowId: WorkflowId,
+    ) : EnqueueResult
+
+    /**
+     * The enqueue was refused because [queueName]'s [QueueJournal.enqueue] call
+     * declared [maxDepth] and the queue already held [currentDepth]
+     * [QueueItemStatus.PENDING] items (design notes, D22; issue #167) — no row was
+     * inserted, so there is no item to await or inspect. [currentDepth] is the
+     * count read under the per-queue lock inside the refusing transaction.
+     */
+    public data class Refused(
+        public val queueName: String,
+        public val maxDepth: Long,
+        public val currentDepth: Long,
     ) : EnqueueResult
 }
 
@@ -120,14 +153,23 @@ public enum class RequeueResult {
  * the attempts exceed [maxFailures], the item transitions to terminal
  * [QueueItemStatus.DEAD]. [retryDelay] gates how soon a retried item becomes claimable
  * again (measured on the backend's own clock), so retries never hot-loop.
+ *
+ * [maxLaunchesPerSecond] opts the queue into dispatch rate limiting (design notes,
+ * D22; issue #167): [QueueJournal.claimNextItem] refuses to claim while the count of
+ * items launched in the trailing one-second window (the rows' [QueueItemRecord.claimedAt],
+ * written by the backend clock on every launch) has reached the limit. The window is
+ * judged on the backend's own clock inside the per-queue claim transaction, so the
+ * budget is global across workers on one journal database and survives restarts.
+ * `null` — the default — keeps the unlimited dispatch exactly as before.
  */
-// LongParameterList: QueueSpec carries name, maxConcurrency, failure policy, serializer, codec, and handler per D18.
+// LongParameterList: QueueSpec carries name, maxConcurrency, failure policy, rate limit, serializer, codec, and handler per D18/D22.
 @Suppress("LongParameterList")
 public class QueueSpec<T>(
     public val name: String,
     public val maxConcurrency: Int,
     public val maxFailures: Int = 0,
     public val retryDelay: Duration = Duration.ofSeconds(1),
+    public val maxLaunchesPerSecond: Int? = null,
     public val serializer: KSerializer<T>,
     public val codec: StepCodec = JsonStepCodec(),
     public val handler: suspend WorkflowContext.(T) -> Unit,
@@ -137,17 +179,21 @@ public class QueueSpec<T>(
         require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
         require(maxFailures >= 0) { "maxFailures must not be negative, got $maxFailures" }
         require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        require(maxLaunchesPerSecond == null || maxLaunchesPerSecond > 0) {
+            "maxLaunchesPerSecond must be positive when given, got $maxLaunchesPerSecond"
+        }
     }
 }
 
 /** Reified factory for [QueueSpec] deriving the [KSerializer] from [T] (D7/D18). */
-// LongParameterList: D18 factory signature (codec and failure policy have defaults).
+// LongParameterList: D18/D22 factory signature (codec, failure policy, and rate limit have defaults).
 @Suppress("LongParameterList")
 public inline fun <reified T> QueueSpec(
     name: String,
     maxConcurrency: Int,
     maxFailures: Int = 0,
     retryDelay: Duration = Duration.ofSeconds(1),
+    maxLaunchesPerSecond: Int? = null,
     codec: StepCodec = JsonStepCodec(),
     noinline handler: suspend WorkflowContext.(T) -> Unit,
 ): QueueSpec<T> = QueueSpec(
@@ -155,6 +201,7 @@ public inline fun <reified T> QueueSpec(
     maxConcurrency = maxConcurrency,
     maxFailures = maxFailures,
     retryDelay = retryDelay,
+    maxLaunchesPerSecond = maxLaunchesPerSecond,
     serializer = serializer(),
     codec = codec,
     handler = handler,
@@ -177,34 +224,56 @@ public inline fun <reified T> QueueSpec(
 public interface QueueJournal {
 
     /**
-     * Persists a new [QueueItemStatus.PENDING] item in [queueName] regardless of current
-     * queue depth (backpressure is enforced strictly at dispatch, D18).
+     * Persists a new [QueueItemStatus.PENDING] item in [queueName], unless [maxDepth]
+     * is given and the queue's PENDING count (`queueDepth`'s definition) has already
+     * reached it — then returns [EnqueueResult.Refused] and inserts nothing (design
+     * notes, D22; issue #167). The count-then-insert is atomic: on the SQL backends it
+     * runs inside the per-queue claim lock, so racing enqueues cannot overshoot the
+     * boundary. `null` — the default — keeps the unbounded enqueue exactly as before.
+     *
+     * [priority] is the producer-assigned dispatch priority (any `Int`; higher wins,
+     * design notes D22): the claim order's leading term is `priority DESC`, with equal
+     * values falling back to the unchanged FIFO order. It is written once here and
+     * never modified by retries or requeues.
      *
      * When [deduplicationKey] is non-null and an item with the same `(queueName, deduplicationKey)`
      * already exists in any status, returns [EnqueueResult.Duplicate] with the existing item's
-     * identifiers without inserting a duplicate row.
+     * identifiers without inserting a duplicate row (checked before the depth gate: work
+     * that already sits in the queue is not refused by it).
      */
+    // LongParameterList: the D22 enqueue signature (queueName, payload, deduplicationKey, priority, maxDepth).
+    @Suppress("LongParameterList")
     public suspend fun enqueue(
         queueName: String,
         payload: String?,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
     ): EnqueueResult
 
     /**
      * Atomically claims the next eligible item in [queueName] if the count of active
      * [QueueItemStatus.RUNNING] items (unexpired leases) is below [maxConcurrency].
      *
-     * Adopts expired-lease `RUNNING` rows before claiming the oldest `PENDING` row in FIFO
-     * order (`item_id ASC`), setting `leased_by = workerId` and `lease_until = now + leaseDuration`.
-     * Returns `null` when [maxConcurrency] is saturated or no item is available.
+     * Adopts expired-lease `RUNNING` rows before claiming the next `PENDING` row in the
+     * D22 claim order `priority DESC, updated_at ASC, fresh-before-retried, item_id ASC`
+     * (degenerating to the exact pre-D22 FIFO order when every row has priority `0`),
+     * setting `leased_by = workerId`, `lease_until = now + leaseDuration`, and
+     * `claimed_at = now()` on the claimed row — every launch writes it (fresh claim,
+     * retry re-claim, expired-lease adoption).
+     * Returns `null` when [maxConcurrency] is saturated, when [maxLaunchesPerSecond] is
+     * given and the trailing one-second launch window has reached the limit (judged on
+     * the backend's own clock inside this transaction — global across workers on one
+     * journal database, restart-proof), or no item is available.
      */
-    // LongParameterList: D18 claimNextItem signature (queueName, maxConcurrency, workerId, leaseDuration).
+    // LongParameterList: D22 claimNextItem signature (queueName, maxConcurrency, workerId, leaseDuration, maxLaunchesPerSecond).
     @Suppress("LongParameterList")
     public suspend fun claimNextItem(
         queueName: String,
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int? = null,
     ): QueueItemRecord?
 
     /** Marks [itemId] [QueueItemStatus.COMPLETED] and releases its concurrency slot. */

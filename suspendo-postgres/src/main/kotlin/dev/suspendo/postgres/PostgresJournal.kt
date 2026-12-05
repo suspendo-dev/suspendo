@@ -75,6 +75,9 @@ public const val RETENTION_DDL_RESOURCE: String = "db/V8__retention_indexes.sql"
 /** Classpath location of the V9 DDL creating the outbound-events table (D21, issue #157); apply after V1. */
 public const val EVENTS_DDL_RESOURCE: String = "db/V9__workflow_events.sql"
 
+/** Classpath location of the V10 DDL adding the queue-controls columns and indexes (D22, issue #167); apply after V5 and V6. */
+public const val QUEUE_CONTROLS_DDL_RESOURCE: String = "db/V10__queue_controls.sql"
+
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
@@ -793,12 +796,15 @@ public class PostgresJournal(
         }
     }
 
+    /** Persists a PENDING queue item, refusing past a declared [maxDepth] (D22, issue #167). */
     override suspend fun enqueue(
         queueName: String,
         payload: String?,
         deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
     ): EnqueueResult = transaction(dataSource) { connection ->
-        PostgresQueueStore.enqueue(connection, queueName, payload, deduplicationKey)
+        PostgresQueueStore.enqueue(connection, queueName, payload, deduplicationKey, priority, maxDepth)
     }
 
     @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
@@ -807,11 +813,15 @@ public class PostgresJournal(
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: java.time.Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
         require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
+        require(maxLaunchesPerSecond == null || maxLaunchesPerSecond > 0) {
+            "maxLaunchesPerSecond must be positive when given, got $maxLaunchesPerSecond"
+        }
         return transaction(dataSource) { connection ->
-            PostgresQueueStore.claimNextItem(connection, queueName, maxConcurrency, workerId, leaseDuration)
+            PostgresQueueStore.claimNextItem(connection, queueName, maxConcurrency, workerId, leaseDuration, maxLaunchesPerSecond)
         }
     }
 

@@ -1,5 +1,6 @@
 package dev.suspendo.spring.boot
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.StepStatus
@@ -114,7 +115,7 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
                 // gauges are pull-based: enqueue after binding, then scrape
                 repeat(2) { runBlocking { journal.enqueue("orders", null, null) } }
                 runBlocking {
-                    val dead = journal.enqueue("orders", null, null)
+                    val dead = journal.enqueue("orders", null, null).shouldBeInstanceOf<EnqueueResult.Accepted>()
                     journal.deadLetterItem(dead.itemId)
                 }
                 registry.meters.shouldHaveSize(StepStatus.entries.size + 2)

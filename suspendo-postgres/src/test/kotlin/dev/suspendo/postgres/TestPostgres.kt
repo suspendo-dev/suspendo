@@ -56,7 +56,7 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1 + V2 + V3 + V4 + V5 + V6 + V7 + V8 + V9 DDL resources shipped in main sources
+            // validates the real V1..V10 DDL resources shipped in main sources
             withInitScripts(
                 JOURNAL_DDL_RESOURCE,
                 SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
@@ -67,6 +67,7 @@ internal object TestPostgres {
                 UPDATE_REPLIES_DDL_RESOURCE,
                 RETENTION_DDL_RESOURCE,
                 EVENTS_DDL_RESOURCE,
+                QUEUE_CONTROLS_DDL_RESOURCE,
             )
             start()
         }

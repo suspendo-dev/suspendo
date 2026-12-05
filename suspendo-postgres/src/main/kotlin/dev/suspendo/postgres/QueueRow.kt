@@ -17,8 +17,8 @@ internal const val QUEUE_ITEMS_TABLE_NAME: String = "suspendo_queue_items"
 private val INSERT_QUEUE_ITEM = """
     WITH next_id AS (SELECT nextval(pg_get_serial_sequence('$QUEUE_ITEMS_TABLE_NAME', 'item_id')) AS id)
     INSERT INTO $QUEUE_ITEMS_TABLE_NAME
-        (item_id, queue_name, deduplication_key, workflow_id, payload, status, enqueued_at, updated_at)
-    SELECT id, ?, ?, 'queue:' || ? || ':' || id, CAST(? AS jsonb), '${QueueItemStatus.PENDING.name}', now(), now()
+        (item_id, queue_name, deduplication_key, workflow_id, payload, status, priority, enqueued_at, updated_at)
+    SELECT id, ?, ?, 'queue:' || ? || ':' || id, CAST(? AS jsonb), '${QueueItemStatus.PENDING.name}', ?, now(), now()
     FROM next_id
     ON CONFLICT (queue_name, deduplication_key) WHERE deduplication_key IS NOT NULL
     DO NOTHING
@@ -55,7 +55,8 @@ private val SELECT_NEXT_PENDING = """
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
       AND (lease_until IS NULL OR lease_until <= now())
-    ORDER BY updated_at ASC,
+    ORDER BY priority DESC,
+             updated_at ASC,
              CASE WHEN attempts > 0 THEN 1 ELSE 0 END ASC,
              item_id ASC
     FOR UPDATE SKIP LOCKED
@@ -67,9 +68,10 @@ private val LEASE_QUEUE_ITEM = """
     SET status = '${QueueItemStatus.RUNNING.name}',
         leased_by = ?,
         lease_until = now() + (? * interval '1 millisecond'),
+        claimed_at = now(),
         updated_at = now()
     WHERE item_id = ?
-    RETURNING item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    RETURNING item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
 """.trimIndent()
 
 private val FINISH_QUEUE_ITEM = """
@@ -95,14 +97,14 @@ private val DEAD_LETTER_QUEUE_ITEM = """
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_LIMITED = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
@@ -110,20 +112,20 @@ private val LIST_QUEUE_ITEMS_LIMITED = """
 """.trimIndent()
 
 private val SELECT_QUEUE_ITEM_BY_ID = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE item_id = ?
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS_LIMITED = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
@@ -134,6 +136,12 @@ private val COUNT_PENDING_DEPTH = """
     SELECT COUNT(*)
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
+""".trimIndent()
+
+private val COUNT_RECENT_LAUNCHES = """
+    SELECT COUNT(*)
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND claimed_at > now() - interval '1 second'
 """.trimIndent()
 
 private val REQUEUE_QUEUE_ITEM = """
@@ -172,12 +180,21 @@ internal object PostgresQueueStore {
         queueName: String,
         payload: String?,
         deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
     ): EnqueueResult {
+        // Bounded-depth gate (D22, issue #167): the per-queue advisory lock serializes
+        // racing enqueues, so the count-then-insert is atomic — under READ COMMITTED a
+        // lock-free conditional INSERT could let two transactions both read the
+        // pre-insert count and both insert, overshooting exactly at the boundary. A
+        // null cap keeps today's lock-free path byte-identical.
+        depthGateResult(connection, queueName, deduplicationKey, maxDepth)?.let { return it }
         connection.prepareStatement(INSERT_QUEUE_ITEM).use { stmt ->
             stmt.setString(1, queueName)
             stmt.setString(2, deduplicationKey)
             stmt.setString(3, queueName)
             stmt.setString(4, payload)
+            stmt.setInt(5, priority)
             stmt.executeQuery().use { rs ->
                 if (rs.next()) {
                     return EnqueueResult.Accepted(
@@ -188,18 +205,62 @@ internal object PostgresQueueStore {
             }
         }
         val key = checkNotNull(deduplicationKey) { "INSERT returned no row without deduplicationKey" }
-        connection.prepareStatement(SELECT_QUEUE_ITEM_BY_DEDUP).use { stmt ->
-            stmt.setString(1, queueName)
-            stmt.setString(2, key)
-            stmt.executeQuery().use { rs ->
-                check(rs.next()) { "deduplicated queue item for ($queueName, $key) disappeared" }
-                return EnqueueResult.Duplicate(
-                    itemId = QueueItemId(rs.getLong("item_id")),
-                    workflowId = WorkflowId(rs.getString("workflow_id")),
-                )
-            }
+        return checkNotNull(findByDedup(connection, queueName, key)) {
+            "deduplicated queue item for ($queueName, $key) disappeared"
         }
     }
+
+    /**
+     * The bounded-depth verdict: `null` proceeds to the insert (no cap, under the cap,
+     * or the keyed duplicate that already sits in the queue); a non-null result is
+     * either the deduplicated existing item or the typed [EnqueueResult.Refused].
+     * Runs inside the per-queue advisory lock, so the count-then-insert is atomic.
+     */
+    // LongParameterList: internal store helper mirroring the enqueue call's knob set.
+    @Suppress("LongParameterList")
+    private fun depthGateResult(
+        connection: Connection,
+        queueName: String,
+        deduplicationKey: String?,
+        maxDepth: Long?,
+    ): EnqueueResult? {
+        if (maxDepth == null) return null
+        connection.prepareStatement(ADVISORY_LOCK_QUEUE).use { stmt ->
+            stmt.setString(1, "suspendo_queue:$queueName")
+            stmt.executeQuery().close()
+        }
+        if (deduplicationKey != null) {
+            val duplicate = findByDedup(connection, queueName, deduplicationKey)
+            if (duplicate != null) return duplicate
+        }
+        val currentDepth = queueDepth(connection, queueName)
+        return if (currentDepth >= maxDepth) {
+            EnqueueResult.Refused(
+                queueName = queueName,
+                maxDepth = maxDepth,
+                currentDepth = currentDepth,
+            )
+        } else {
+            null
+        }
+    }
+
+    /** The deduplicated existing item, or `null` when no row carries the key. */
+    private fun findByDedup(connection: Connection, queueName: String, deduplicationKey: String): EnqueueResult.Duplicate? =
+        connection.prepareStatement(SELECT_QUEUE_ITEM_BY_DEDUP).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setString(2, deduplicationKey)
+            stmt.executeQuery().use { rs ->
+                if (rs.next()) {
+                    EnqueueResult.Duplicate(
+                        itemId = QueueItemId(rs.getLong("item_id")),
+                        workflowId = WorkflowId(rs.getString("workflow_id")),
+                    )
+                } else {
+                    null
+                }
+            }
+        }
 
     // LongParameterList: internal store helper matching QueueJournal.claimNextItem.
     @Suppress("LongParameterList")
@@ -209,12 +270,18 @@ internal object PostgresQueueStore {
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         connection.prepareStatement(ADVISORY_LOCK_QUEUE).use { stmt ->
             stmt.setString(1, "suspendo_queue:$queueName")
             stmt.executeQuery().close()
         }
-        if (countActiveRunning(connection, queueName) >= maxConcurrency) return null
+        // Dispatch rate gate (D22, issue #167): judged on the database clock inside
+        // the advisory lock, so the trailing one-second window is exact and global
+        // across workers on one journal database.
+        val gated = countActiveRunning(connection, queueName) >= maxConcurrency ||
+            (maxLaunchesPerSecond != null && countRecentLaunches(connection, queueName) >= maxLaunchesPerSecond)
+        if (gated) return null
 
         val candidateId = findCandidateId(connection, SELECT_EXPIRED_RUNNING, queueName)
             ?: findCandidateId(connection, SELECT_NEXT_PENDING, queueName)
@@ -225,6 +292,13 @@ internal object PostgresQueueStore {
 
     private fun countActiveRunning(connection: Connection, queueName: String): Int =
         connection.prepareStatement(COUNT_ACTIVE_RUNNING).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+        }
+
+    /** Launches in the trailing one-second window, judged by the database clock (D22). */
+    private fun countRecentLaunches(connection: Connection, queueName: String): Int =
+        connection.prepareStatement(COUNT_RECENT_LAUNCHES).use { stmt ->
             stmt.setString(1, queueName)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
         }
@@ -358,5 +432,7 @@ internal object PostgresQueueStore {
         leaseUntil = getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),
         enqueuedAt = getObject("enqueued_at", OffsetDateTime::class.java)?.toInstant(),
         attempts = getInt("attempts"),
+        priority = getInt("priority"),
+        claimedAt = getObject("claimed_at", OffsetDateTime::class.java)?.toInstant(),
     )
 }

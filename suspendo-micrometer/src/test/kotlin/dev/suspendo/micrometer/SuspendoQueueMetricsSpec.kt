@@ -1,5 +1,6 @@
 package dev.suspendo.micrometer
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueueSpec
@@ -11,6 +12,7 @@ import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.micrometer.core.instrument.Tags
@@ -55,7 +57,7 @@ class SuspendoQueueMetricsSpec : FunSpec({
 
         runBlocking {
             repeat(3) { journal.enqueue("orders", null, null) }
-            val dead = journal.enqueue("orders", null, null)
+            val dead = journal.enqueue("orders", null, null).shouldBeInstanceOf<EnqueueResult.Accepted>()
             journal.deadLetterItem(dead.itemId) // explicit operator dead-lettering (D18)
         }
 
@@ -86,7 +88,7 @@ class SuspendoQueueMetricsSpec : FunSpec({
         val registry = SimpleMeterRegistry()
         SuspendoMetrics.queueGauges(journal, listOf(QueueSpec<String>(name = "orders", maxConcurrency = 2) { }), registry)
 
-        val dead = runBlocking { journal.enqueue("orders", null, null) }
+        val dead = runBlocking { journal.enqueue("orders", null, null).shouldBeInstanceOf<EnqueueResult.Accepted>() }
         fun depth() = registry.get(SuspendoMetrics.QUEUE_DEPTH_GAUGE).tag(SuspendoMetrics.QUEUE_TAG, "orders").gauge().value()
         fun deadCount() = registry.get(SuspendoMetrics.QUEUE_DEAD_GAUGE).tag(SuspendoMetrics.QUEUE_TAG, "orders").gauge().value()
 

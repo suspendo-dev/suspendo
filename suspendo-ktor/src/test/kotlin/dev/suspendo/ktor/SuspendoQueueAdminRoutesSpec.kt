@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
@@ -10,6 +11,7 @@ import dev.suspendo.core.RunListing
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.request.get
 import io.ktor.client.request.post
 import io.ktor.client.statement.bodyAsText
@@ -47,6 +49,7 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
             maxConcurrency: Int,
             workerId: String,
             leaseDuration: Duration,
+            maxLaunchesPerSecond: Int?,
         ): QueueItemRecord? = null
     }
 
@@ -63,6 +66,7 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
             maxConcurrency: Int,
             workerId: String,
             leaseDuration: Duration,
+            maxLaunchesPerSecond: Int?,
         ): QueueItemRecord? = null
 
         val receivedLimits = mutableListOf<Int?>()
@@ -95,7 +99,7 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
     }
 
     suspend fun seed(journal: Journal, queueName: String, vararg payloads: String): List<QueueItemId> =
-        payloads.map { CoreSuspendo.enqueue(journal, queueName, it).itemId }
+        payloads.map { CoreSuspendo.enqueue(journal, queueName, it).shouldBeInstanceOf<EnqueueResult.Accepted>().itemId }
 
     test("GET queues lists registered specs with pending depth and dead counts") {
         val journal = NoClaimQueueJournal()

@@ -1,10 +1,12 @@
 package dev.suspendo.test
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueuePoller
 import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.Suspendo
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.Duration
 import java.time.Instant
 
@@ -21,7 +23,7 @@ class InMemoryQueueJournalContractSpec : AbstractQueueJournalContract(
         test("crash-mid-item recovery re-claims item after lease expiry and skips completed steps") {
             val localClock = VirtualClock(Instant.parse("2026-12-03T12:00:00Z"))
             val journal = InMemoryJournal(localClock)
-            val enqueued = Suspendo.enqueue(journal, "invoices", "inv-99")
+            val enqueued = Suspendo.enqueue(journal, "invoices", "inv-99").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
             var step1Runs = 0
             var step2Runs = 0

@@ -245,14 +245,20 @@ class SuspendoLifecycleSpec : FunSpec({
             ): SignalWaitRecord = error("unused")
             override suspend fun pollDueSignalWaits(now: Instant): List<SignalWaitRecord> = emptyList()
             override suspend fun listSignals(workflowId: WorkflowId, signalName: String?): List<SignalRecord> = emptyList()
-            override suspend fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult =
-                error("unused")
+            override suspend fun enqueue(
+                queueName: String,
+                payload: String?,
+                deduplicationKey: String?,
+                priority: Int,
+                maxDepth: Long?,
+            ): EnqueueResult = error("unused")
             @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
             override suspend fun claimNextItem(
                 queueName: String,
                 maxConcurrency: Int,
                 workerId: String,
                 leaseDuration: Duration,
+                maxLaunchesPerSecond: Int?,
             ): QueueItemRecord? = null
             override suspend fun completeItem(itemId: QueueItemId) = Unit
             override suspend fun failItem(itemId: QueueItemId) = Unit
