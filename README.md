@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.5.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.6.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -48,9 +48,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.suspendo-dev:suspendo-core:0.5.0")
-    implementation("io.github.suspendo-dev:suspendo-postgres:0.5.0") // pulls in suspendo-core + the Postgres JDBC driver
-    implementation("io.github.suspendo-dev:suspendo-ktor:0.5.0")    // pulls in suspendo-core + ktor-server-core
+    implementation("io.github.suspendo-dev:suspendo-core:0.6.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.6.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.6.0")    // pulls in suspendo-core + ktor-server-core
 }
 ```
 
@@ -83,15 +83,15 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, side effects, queues | 0.5.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.5.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.5.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues | 0.5.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects | 0.5.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.5.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues) | 0.5.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | ships in 0.6.0 — until then, build it from this repository (`./gradlew publishToMavenLocal`) |
-| `suspendo-bench` | JMH journal-throughput benchmarks | 0.5.0 (internal) |
+| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, side effects, queues, retention | 0.6.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.6.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.6.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.6.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.6.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.6.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.6.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.6.0 |
+| `suspendo-bench` | JMH journal-throughput benchmarks | 0.6.0 (internal) |
 
 Runnable examples live in the separate
 [suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo:
@@ -128,8 +128,10 @@ local Docker daemon.
 See the [roadmap](https://suspendo-dev.github.io/suspendo-docs/roadmap/).
 Shipped so far: the durable core and operability (0.1.0), robustness and
 reach (0.2.0), scheduled workflows, signals and exactly-once side effects
-(0.3.0), durable queues with resolution ops (0.4.0), and the queue failure
-policy, `enqueueAndAwait` and updates-with-result (0.5.0).
+(0.3.0), durable queues with resolution ops (0.4.0), the queue failure
+policy, `enqueueAndAwait` and updates-with-result (0.5.0), and journal
+retention with the guarded replay start, the queue operator surface, and
+the testkit as a published artifact (0.6.0).
 
 ## License
 
