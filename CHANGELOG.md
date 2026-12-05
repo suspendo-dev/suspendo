@@ -5,13 +5,25 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.7.0 (2026-12-05)
+
+Outbound workflow events — the third member of the poll-not-yield family. A
+workflow publishes typed state under a name (`publishEvent`, latest-write-wins,
+journaled and replay-safe); any caller reads it with a single poll
+(`Suspendo.pollEvent`, with an `after` change-detection bookmark). One additive
+schema migration (V9 `suspendo_workflow_events`) ships with the journals; apply
+it in order before upgrading — Postgres is never auto-migrated, SQLite upgrades
+in place on open. All nine published modules unchanged from 0.6.0.
 
 ### Added
 
+- **Outbound events engine** (`suspendo-core`, `suspendo-postgres`, `suspendo-test`) — additive opt-in `EventJournal` capability (`publishEventRecord` / `pollLatestEvent`, fail-fast posture), `WorkflowContext.publishEvent<T>(name, value, codec)` + the explicit-`KSerializer` overload admitted through the guarded replay start (D20/#140 — a pruned-mid-replay publish aborts with `WorkflowHistoryPrunedException`, never writes), `Suspendo.pollEvent<T>(journal, workflowId, eventName, codec, after): WorkflowEvent<T>?` as a plain single-read poll (`null` when never published or nothing newer than `after` — stated plainly: a poll cannot distinguish "never published" from "pruned with its run"), latest-write-wins per `(workflowId, eventName)`, no duplicate-name registry, timestamps owned by the backend clock, additive `V9__workflow_events.sql` (`EVENTS_DDL_RESOURCE`; the PK doubles as the retention-delete index), pinned by `AbstractEventJournalContract` on all backends ([#156](https://github.com/suspendo-dev/suspendo/issues/156), [#157](https://github.com/suspendo-dev/suspendo/issues/157), D21).
+- **`EventJournal` on SQLite** (`suspendo-sqlite`) — the LWW upsert + `after` poll on the journal's injected `Clock`, in-place provisioning (pre-existing journal files gain the table on open), the real `eventsDeleted` in the SQLite prune, and the shared contract wired as the third backend ([#159](https://github.com/suspendo-dev/suspendo/issues/159), PR [#160](https://github.com/suspendo-dev/suspendo/pull/160)).
+- **Outbound events guide** — [events.md](https://suspendo-dev.github.io/suspendo-docs/events/) on the docs site: the three outbound stories compared (`enqueueAndAwait` / `UpdateHandle.reply` / `publishEvent`+`pollEvent`), publishing and polling semantics, a progress-reporting example, migration notes, and the not-a-message-bus exclusions ([#161](https://github.com/suspendo-dev/suspendo/issues/161)).
+
 ### Changed
 
-### Fixed
+- **Events are run history** — D20's children list gains `suspendo_workflow_events`: a pruned run's events go with it (`PruneResult.eventsDeleted`), and a poll of a pruned run's event name returns `null` (stated consequence: no typed prune exception here — a poll carries no prior proof of existence, unlike `enqueueAndAwait`/`UpdateHandle.reply`).
 
 ## 0.6.0 (2026-12-05)
 
