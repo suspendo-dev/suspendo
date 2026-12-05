@@ -284,20 +284,27 @@ public object Suspendo {
      * (design notes, D7 + D18).
      *
      * Persists the item as [QueueItemStatus.PENDING] regardless of current queue depth
-     * (backpressure is enforced at dispatch by [QueuePoller]). Supplying [deduplicationKey]
-     * deduplicates retries for the same `(queueName, deduplicationKey)` and returns
-     * [EnqueueResult.Duplicate] carrying the existing item's identifiers.
+     * (backpressure is enforced at dispatch by [QueuePoller]) unless [maxDepth] is given
+     * and the queue's PENDING count has reached it — then the enqueue is refused with
+     * [EnqueueResult.Refused] and nothing is persisted (design notes, D22; issue #167).
+     * Supplying [deduplicationKey] deduplicates retries for the same
+     * `(queueName, deduplicationKey)` and returns [EnqueueResult.Duplicate] carrying the
+     * existing item's identifiers; duplicate detection wins over the depth gate, since
+     * the awaited work already sits in the queue. [priority] (any `Int`, higher wins)
+     * orders dispatch ahead of lower-priority items.
      *
      * Fails fast with [UnsupportedOperationException] if [journal] does not implement
-     * [QueueJournal].
+     * [QueueJournal]; with [IllegalArgumentException] when [maxDepth] is non-positive.
      */
-    // LongParameterList: deduplicationKey and codec are optional D18/D7 producer knobs with sensible defaults.
+    // LongParameterList: deduplicationKey, priority, and codec are optional D18/D22/D7 producer knobs with sensible defaults.
     @Suppress("LongParameterList")
     public suspend inline fun <reified T> enqueue(
         journal: Journal,
         queueName: String,
         payload: T?,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
     ): EnqueueResult = enqueue(
         journal = journal,
@@ -305,6 +312,8 @@ public object Suspendo {
         payload = payload,
         serializer = serializer(),
         deduplicationKey = deduplicationKey,
+        priority = priority,
+        maxDepth = maxDepth,
         codec = codec,
     )
 
@@ -312,7 +321,7 @@ public object Suspendo {
      * Explicit-serializer overload of [enqueue] (design notes, D7 + D18) for callers
      * holding a [KSerializer] directly.
      */
-    // LongParameterList: explicit serializer plus optional deduplicationKey and codec knobs.
+    // LongParameterList: explicit serializer plus optional deduplicationKey, priority, maxDepth, and codec knobs.
     @Suppress("LongParameterList")
     public suspend fun <T> enqueue(
         journal: Journal,
@@ -320,18 +329,21 @@ public object Suspendo {
         payload: T?,
         serializer: KSerializer<T>,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
     ): EnqueueResult {
         require(queueName.isNotBlank()) { "queueName must not be blank" }
         require(deduplicationKey == null || deduplicationKey.isNotBlank()) {
             "deduplicationKey must not be blank when provided"
         }
+        require(maxDepth == null || maxDepth > 0) { "maxDepth must be positive when given, got $maxDepth" }
         val queueJournal = journal as? QueueJournal
             ?: throw UnsupportedOperationException(
                 "this journal backend (${journal::class.qualifiedName}) does not implement QueueJournal",
             )
         val encoded = codec.encode(payload, serializer)
-        return queueJournal.enqueue(queueName, encoded, deduplicationKey)
+        return queueJournal.enqueue(queueName, encoded, deduplicationKey, priority, maxDepth)
     }
 
     /**
@@ -381,9 +393,9 @@ public object Suspendo {
      * Fails fast with [UnsupportedOperationException] if [journal] does not implement
      * [QueueJournal].
      */
-    // LongParameterList: resultStepName, deduplicationKey, codec, pollInterval, and clock
-    // are independent D18/D7 producer knobs with production defaults; callers use named
-    // arguments (same rationale as Suspendo.enqueue).
+    // LongParameterList: resultStepName, deduplicationKey, priority, maxDepth, codec,
+    // pollInterval, and clock are independent D18/D22/D7 producer knobs with production
+    // defaults; callers use named arguments (same rationale as Suspendo.enqueue).
     @Suppress("LongParameterList")
     public suspend inline fun <reified P, reified R> enqueueAndAwait(
         journal: Journal,
@@ -391,6 +403,8 @@ public object Suspendo {
         payload: P?,
         resultStepName: String? = null,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
@@ -407,6 +421,8 @@ public object Suspendo {
             resultStepName = resultStepName,
             resultSerializer = serializer(),
             deduplicationKey = deduplicationKey,
+            priority = priority,
+            maxDepth = maxDepth,
             codec = codec,
             pollInterval = pollInterval,
             clock = clock,
@@ -421,7 +437,7 @@ public object Suspendo {
      * [Suspendo.workflow]'s retry delay does (D8) — the production default is
      * `kotlinx.coroutines.delay`.
      */
-    // LongParameterList: explicit serializer plus the independent D18/D7 producer knobs.
+    // LongParameterList: explicit serializer plus the independent D18/D22/D7 producer knobs.
     @Suppress("LongParameterList")
     public suspend fun <P, R> enqueueAndAwait(
         journal: Journal,
@@ -431,13 +447,15 @@ public object Suspendo {
         resultStepName: String? = null,
         resultSerializer: KSerializer<R>,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
         delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
     ): R? = awaitEnqueuedQueueItem(
         journal = journal,
-        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, codec),
+        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
         queueName = queueName,
         resultStepName = resultStepName,
         resultSerializer = resultSerializer,
@@ -469,6 +487,8 @@ public object Suspendo {
         timeout: Duration,
         resultStepName: String? = null,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
@@ -486,6 +506,8 @@ public object Suspendo {
             resultStepName = resultStepName,
             resultSerializer = serializer(),
             deduplicationKey = deduplicationKey,
+            priority = priority,
+            maxDepth = maxDepth,
             codec = codec,
             pollInterval = pollInterval,
             clock = clock,
@@ -509,13 +531,15 @@ public object Suspendo {
         resultStepName: String? = null,
         resultSerializer: KSerializer<R>,
         deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
         codec: StepCodec = JsonStepCodec(),
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
         delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
     ): R? = awaitEnqueuedQueueItem(
         journal = journal,
-        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, codec),
+        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
         queueName = queueName,
         resultStepName = resultStepName,
         resultSerializer = resultSerializer,
@@ -645,6 +669,11 @@ public object Suspendo {
      * provably existed at enqueue/dedup time, so only a retention prune can remove
      * it — and raises [QueueItemPrunedException] immediately (design notes, D20)
      * instead of spinning to the timeout.
+     *
+     * An [EnqueueResult.Refused] enqueue (design notes, D22; issue #167) has no item
+     * row to poll — it raises [QueueItemRefusedException] before the loop starts.
+     * `null` stays reserved for the timeout; [EnqueueResult.Duplicate] still awaits
+     * the existing item.
      */
     // LongParameterList: internal helper threading the full D18/D7 await contract
     // (item handle, result decode, poll pacing, timeout, clock, delay seam) between
@@ -666,11 +695,12 @@ public object Suspendo {
         val queueJournal = validatedQueueJournal(journal)
         validateAwaitArgs(queueName, resultStepName, pollInterval, timeout)
         val deadline = timeout?.let { clock.now().plus(it) }
+        val itemId = enqueuedItemId(enqueued)
         while (true) {
             // Vanished after seen (D20): the item existed at enqueue/dedup time, so a
             // missing row mid-await is always a retention prune — typed failure, no spin.
-            val item = queueJournal.getQueueItem(enqueued.itemId)
-                ?: throw QueueItemPrunedException(itemId = enqueued.itemId, queueName = queueName)
+            val item = queueJournal.getQueueItem(itemId)
+                ?: throw QueueItemPrunedException(itemId = itemId, queueName = queueName)
             when (item.status) {
                 QueueItemStatus.COMPLETED -> return resolveAwaitedResult(
                     journal, item.workflowId, resultStepName, resultSerializer, codec,
@@ -696,6 +726,21 @@ public object Suspendo {
             ?: throw UnsupportedOperationException(
                 "this journal backend (${journal::class.qualifiedName}) does not implement QueueJournal",
             )
+
+    /**
+     * The awaited item's id, or the D22 typed refusal (issue #167): a
+     * [EnqueueResult.Refused] enqueue persisted no row, so there is nothing to poll —
+     * [QueueItemRefusedException] is raised before the wait starts.
+     */
+    private fun enqueuedItemId(enqueued: EnqueueResult): QueueItemId = when (enqueued) {
+        is EnqueueResult.Refused -> throw QueueItemRefusedException(
+            queueName = enqueued.queueName,
+            maxDepth = enqueued.maxDepth,
+            currentDepth = enqueued.currentDepth,
+        )
+        is EnqueueResult.Accepted -> enqueued.itemId
+        is EnqueueResult.Duplicate -> enqueued.itemId
+    }
 
     /** Validates the caller-facing await knobs shared by both public entry points (issue #108). */
     // LongParameterList: mirrors the public signature's independent knobs one-to-one.

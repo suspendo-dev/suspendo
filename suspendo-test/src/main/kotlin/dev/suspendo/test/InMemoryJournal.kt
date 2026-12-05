@@ -414,11 +414,14 @@ public class InMemoryJournal(
     /** Resolves [updateId] through its consumption record to the replying wait row (D19/D20). */
     override suspend fun lookupUpdateReply(updateId: Long): UpdateReplyLookup = signalStore.lookupReply(updateId)
 
+    /** Persists a PENDING queue item, refusing past a declared [maxDepth] (D22, issue #167). */
     override suspend fun enqueue(
         queueName: String,
         payload: String?,
         deduplicationKey: String?,
-    ): EnqueueResult = queueStore.enqueue(queueName, payload, deduplicationKey)
+        priority: Int,
+        maxDepth: Long?,
+    ): EnqueueResult = queueStore.enqueue(queueName, payload, deduplicationKey, priority, maxDepth)
 
     @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
     override suspend fun claimNextItem(
@@ -426,7 +429,8 @@ public class InMemoryJournal(
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: java.time.Duration,
-    ): QueueItemRecord? = queueStore.claimNextItem(queueName, maxConcurrency, workerId, leaseDuration)
+        maxLaunchesPerSecond: Int?,
+    ): QueueItemRecord? = queueStore.claimNextItem(queueName, maxConcurrency, workerId, leaseDuration, maxLaunchesPerSecond)
 
     override suspend fun completeItem(itemId: QueueItemId) {
         queueStore.finishItem(itemId, QueueItemStatus.COMPLETED)

@@ -167,6 +167,27 @@ class SuspendoEnqueueAndAwaitSpec : FunSpec({
         thrown.attempts shouldBe 0
     }
 
+    test("a refused enqueue raises QueueItemRefusedException immediately, also through the OrNull variant (D22)") {
+        val journal = FakeQueueJournal()
+        Suspendo.enqueue(journal, "jobs", "fills-the-queue", maxDepth = 1L)
+            .shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        val thrown = shouldThrow<QueueItemRefusedException> {
+            Suspendo.enqueueAndAwait<String, Unit>(journal, "jobs", "refused", maxDepth = 1L)
+        }
+        thrown.queueName shouldBe "jobs"
+        thrown.maxDepth shouldBe 1L
+        thrown.currentDepth shouldBe 1L
+
+        // OrNull: a refusal is a typed failure, never the timeout null
+        val thrownOrNull = shouldThrow<QueueItemRefusedException> {
+            Suspendo.enqueueAndAwaitOrNull<String, Unit>(
+                journal, "jobs", "refused-too", timeout = Duration.ofSeconds(5), maxDepth = 1L,
+            )
+        }
+        thrownOrNull.currentDepth shouldBe 1L
+    }
+
     test("enqueueAndAwaitOrNull returns null after the clock passes the deadline without a terminal state") {
         val clock = VirtualClock(Instant.parse("2026-12-04T00:00:00Z"))
         val journal = FakeQueueJournal()

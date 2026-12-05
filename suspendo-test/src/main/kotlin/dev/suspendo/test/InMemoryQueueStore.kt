@@ -18,13 +18,33 @@ internal class InMemoryQueueStore(private val clock: Clock) {
     private val items = LinkedHashMap<QueueItemId, QueueItemRecord>()
     private val dedupIndex = HashMap<Pair<String, String>, QueueItemId>()
 
-    fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult =
+    // LongParameterList: internal store helper matching QueueJournal.enqueue.
+    @Suppress("LongParameterList")
+    fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
+    ): EnqueueResult =
         synchronized(lock) {
             if (deduplicationKey != null) {
                 val existingId = dedupIndex[queueName to deduplicationKey]
                 if (existingId != null) {
                     val existing = checkNotNull(items[existingId])
                     return EnqueueResult.Duplicate(existing.itemId, existing.workflowId)
+                }
+            }
+            // Bounded-depth gate (D22, issue #167): the same lock guards the
+            // count-then-insert, so the boundary is exact under concurrency.
+            if (maxDepth != null) {
+                val currentDepth = pendingDepth(queueName)
+                if (currentDepth >= maxDepth) {
+                    return EnqueueResult.Refused(
+                        queueName = queueName,
+                        maxDepth = maxDepth,
+                        currentDepth = currentDepth,
+                    )
                 }
             }
             val itemId = QueueItemId(nextId++)
@@ -37,6 +57,7 @@ internal class InMemoryQueueStore(private val clock: Clock) {
                 payload = payload,
                 status = QueueItemStatus.PENDING,
                 enqueuedAt = clock.now(),
+                priority = priority,
             )
             items[itemId] = record
             if (deduplicationKey != null) {
@@ -52,23 +73,36 @@ internal class InMemoryQueueStore(private val clock: Clock) {
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
         require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
         return synchronized(lock) {
             val now = clock.now()
-            if (countActiveRunning(queueName, now) >= maxConcurrency) return null
-
+            // Dispatch rate gate (D22, issue #167): the trailing one-second launch
+            // window on the injected clock, inside the same lock as the claim.
+            if (countActiveRunning(queueName, now) >= maxConcurrency ||
+                (maxLaunchesPerSecond != null && recentLaunchCount(queueName, now) >= maxLaunchesPerSecond)
+            ) {
+                return null
+            }
             val candidate = findCandidate(queueName, now) ?: return null
             val claimed = candidate.copy(
                 status = QueueItemStatus.RUNNING,
                 leasedBy = workerId,
                 leaseUntil = now.plus(leaseDuration),
+                claimedAt = now,
             )
             items[claimed.itemId] = claimed
             claimed
         }
     }
+
+    /** Launches in the trailing one-second window, judged on the injected clock (D22). */
+    private fun recentLaunchCount(queueName: String, now: java.time.Instant): Int =
+        items.values.count { item ->
+            item.queueName == queueName && item.claimedAt?.isAfter(now.minusMillis(1_000L)) == true
+        }
 
     private fun countActiveRunning(queueName: String, now: java.time.Instant): Int =
         items.values.count { item ->
@@ -78,17 +112,33 @@ internal class InMemoryQueueStore(private val clock: Clock) {
                 item.leaseUntil!!.isAfter(now)
         }
 
+    private fun pendingDepth(queueName: String): Long =
+        items.values.count { item -> item.queueName == queueName && item.status == QueueItemStatus.PENDING }.toLong()
+
+    /**
+     * Expired-lease adoption first in insertion order (unchanged), then the next
+     * `PENDING` item by the D22 claim order. The LinkedHashMap insertion order is the
+     * `(updated_at ASC, fresh-before-retried, item_id ASC)` order — retries and
+     * requeues move their item to the back — so selecting the maximum [priority]
+     * with first-occurrence tie-breaking (`maxWithOrNull` keeps the earliest of
+     * equals) yields the full `priority DESC, updated_at ASC, fresh-before-retried,
+     * item_id ASC` order, degenerating to the exact pre-D22 FIFO order for all-zero
+     * priorities.
+     */
     private fun findCandidate(queueName: String, now: java.time.Instant): QueueItemRecord? {
         val expired = items.values.firstOrNull { item ->
             item.queueName == queueName &&
                 item.status == QueueItemStatus.RUNNING &&
                 (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
         }
-        return expired ?: items.values.firstOrNull { item ->
-            item.queueName == queueName &&
-                item.status == QueueItemStatus.PENDING &&
-                (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
-        }
+        if (expired != null) return expired
+        return items.values
+            .filter { item ->
+                item.queueName == queueName &&
+                    item.status == QueueItemStatus.PENDING &&
+                    (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
+            }
+            .maxWithOrNull(compareBy { it.priority })
     }
 
     fun finishItem(itemId: QueueItemId, status: QueueItemStatus) {

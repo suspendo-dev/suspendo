@@ -83,6 +83,7 @@ public class QueuePoller(
                     maxConcurrency = spec.maxConcurrency,
                     workerId = workerId,
                     leaseDuration = leaseDuration,
+                    maxLaunchesPerSecond = spec.maxLaunchesPerSecond,
                 ) ?: break
                 claimed.add(item)
                 executeClaimed(spec, item)

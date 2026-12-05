@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
@@ -9,6 +10,7 @@ import dev.suspendo.micrometer.SuspendoMetrics
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.ktor.server.application.install
@@ -80,7 +82,7 @@ class SuspendoMetricsBindingSpec : FunSpec({
         // consumes the items and the pull-based gauges read deterministic counts
         repeat(2) { runBlocking { journal.enqueue("orders", null, null) } }
         runBlocking {
-            val dead = journal.enqueue("orders", null, null)
+            val dead = journal.enqueue("orders", null, null).shouldBeInstanceOf<EnqueueResult.Accepted>()
             journal.deadLetterItem(dead.itemId)
         }
         registry.meters.shouldHaveSize(StepStatus.entries.size + 2)

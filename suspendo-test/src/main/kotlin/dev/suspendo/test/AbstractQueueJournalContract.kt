@@ -71,8 +71,8 @@ public abstract class AbstractQueueJournalContract(
             test("maxConcurrency gates claimNextItem while enqueue still persists PENDING items") {
                 val journal = checkNotNull(newJournal())
                 val q = "jobs-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"k":1}""")
-                val r2 = journal.enqueue(q, """{"k":2}""")
+                val r1 = journal.enqueue(q, """{"k":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q, """{"k":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 val c1 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                 c1.shouldNotBeNull()
@@ -92,8 +92,8 @@ public abstract class AbstractQueueJournalContract(
             test("failItem marks item FAILED and releases its concurrency slot") {
                 val journal = checkNotNull(newJournal())
                 val q = "work-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"x":1}""")
-                val r2 = journal.enqueue(q, """{"x":2}""")
+                val r1 = journal.enqueue(q, """{"x":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q, """{"x":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 val c1 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                 c1.shouldNotBeNull()
@@ -108,7 +108,7 @@ public abstract class AbstractQueueJournalContract(
             test("expired lease RUNNING item is re-adopted before claiming newer PENDING items") {
                 val journal = checkNotNull(newJournal())
                 val q = "recover-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"a":1}""")
+                val r1 = journal.enqueue(q, """{"a":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
                 journal.enqueue(q, """{"a":2}""")
 
                 val lease = Duration.ofMillis(50)
@@ -128,7 +128,7 @@ public abstract class AbstractQueueJournalContract(
             test("retryItem returns the item to PENDING with attempts+1 behind the retryDelay claim gate") {
                 val journal = checkNotNull(newJournal())
                 val q = "retry-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"r":1}""")
+                val r1 = journal.enqueue(q, """{"r":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 val c1 = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                 c1.shouldNotBeNull()
@@ -156,8 +156,8 @@ public abstract class AbstractQueueJournalContract(
             test("a retried item does not jump ahead of items enqueued before its failure") {
                 val journal = checkNotNull(newJournal())
                 val q = "fifo-retry-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"f":1}""")
-                val r2 = journal.enqueue(q, """{"f":2}""")
+                val r1 = journal.enqueue(q, """{"f":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q, """{"f":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 val c1 = journal.claimNextItem(q, maxConcurrency = 2, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                 c1.shouldNotBeNull()
@@ -173,8 +173,8 @@ public abstract class AbstractQueueJournalContract(
             test("deadLetterItem transitions a RUNNING item to DEAD, releasing the slot and the depth") {
                 val journal = checkNotNull(newJournal())
                 val q = "dead-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"d":1}""")
-                val r2 = journal.enqueue(q, """{"d":2}""")
+                val r1 = journal.enqueue(q, """{"d":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val r2 = journal.enqueue(q, """{"d":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 val c1 = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
                 c1.shouldNotBeNull()
@@ -195,7 +195,7 @@ public abstract class AbstractQueueJournalContract(
             test("deadLetterItem on a PENDING item moves it to DEAD without claiming") {
                 val journal = checkNotNull(newJournal())
                 val q = "dead-pending-${UUID.randomUUID()}"
-                val r1 = journal.enqueue(q, """{"d":1}""")
+                val r1 = journal.enqueue(q, """{"d":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
                 journal.deadLetterItem(r1.itemId)
 

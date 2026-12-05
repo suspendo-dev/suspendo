@@ -27,16 +27,26 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         steps[ref] = outcome
     }
 
-    override suspend fun enqueue(queueName: String, payload: String?, deduplicationKey: String?): EnqueueResult {
+    override suspend fun enqueue(
+        queueName: String,
+        payload: String?,
+        deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
+    ): EnqueueResult {
         if (deduplicationKey != null) {
             dedup[queueName to deduplicationKey]?.let { id ->
                 val existing = checkNotNull(items[id])
                 return EnqueueResult.Duplicate(existing.itemId, existing.workflowId)
             }
         }
+        if (maxDepth != null) {
+            val depth = items.values.count { it.queueName == queueName && it.status == QueueItemStatus.PENDING }.toLong()
+            if (depth >= maxDepth) return EnqueueResult.Refused(queueName, maxDepth, depth)
+        }
         val id = QueueItemId(nextId++)
         val wf = queueWorkflowId(queueName, id)
-        items[id] = QueueItemRecord(id, queueName, deduplicationKey, wf, payload, QueueItemStatus.PENDING)
+        items[id] = QueueItemRecord(id, queueName, deduplicationKey, wf, payload, QueueItemStatus.PENDING, priority = priority)
         if (deduplicationKey != null) dedup[queueName to deduplicationKey] = id
         return EnqueueResult.Accepted(id, wf)
     }
@@ -46,14 +56,35 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
-        val active = items.values.count { it.queueName == queueName && it.status == QueueItemStatus.RUNNING }
-        if (active >= maxConcurrency) return null
-        val next = items.values.firstOrNull { it.queueName == queueName && it.status == QueueItemStatus.PENDING } ?: return null
-        val claimed = next.copy(status = QueueItemStatus.RUNNING, leasedBy = workerId, leaseUntil = Instant.now().plus(leaseDuration))
+        val now = Instant.now()
+        val gated = countActiveRunning(queueName) >= maxConcurrency || rateGateFull(queueName, now, maxLaunchesPerSecond)
+        val next = if (gated) {
+            null
+        } else {
+            items.values
+                .filter { it.queueName == queueName && it.status == QueueItemStatus.PENDING }
+                .maxWithOrNull(compareBy { it.priority })
+        } ?: return null
+        val claimed = next.copy(
+            status = QueueItemStatus.RUNNING,
+            leasedBy = workerId,
+            leaseUntil = now.plus(leaseDuration),
+            claimedAt = now,
+        )
         items[claimed.itemId] = claimed
         return claimed
     }
+
+    private fun countActiveRunning(queueName: String): Int =
+        items.values.count { it.queueName == queueName && it.status == QueueItemStatus.RUNNING }
+
+    /** True when the trailing one-second launch window has reached the cap (D22). */
+    private fun rateGateFull(queueName: String, now: Instant, maxLaunchesPerSecond: Int?): Boolean =
+        maxLaunchesPerSecond != null && items.values.count { item ->
+            item.queueName == queueName && item.claimedAt?.isAfter(now.minusMillis(1_000L)) == true
+        } >= maxLaunchesPerSecond
 
     override suspend fun completeItem(itemId: QueueItemId) {
         items[itemId]?.let { items[itemId] = it.copy(status = QueueItemStatus.COMPLETED, leasedBy = null, leaseUntil = null) }

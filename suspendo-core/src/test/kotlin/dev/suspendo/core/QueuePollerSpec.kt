@@ -2,8 +2,13 @@ package dev.suspendo.core
 
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeout
 import java.time.Duration
 import java.time.Instant
 
@@ -48,9 +53,59 @@ class QueuePollerSpec : FunSpec({
         journal.listQueueItems("emails", QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId, r2.itemId)
     }
 
+    test("QueueSpec rejects a non-positive maxLaunchesPerSecond and a non-positive enqueue maxDepth") {
+        shouldThrow<IllegalArgumentException> {
+            QueueSpec<String>("emails", maxConcurrency = 1, maxLaunchesPerSecond = 0) {}
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueueSpec<String>("emails", maxConcurrency = 1, maxLaunchesPerSecond = -3) {}
+        }
+        val journal = FakeQueueJournal()
+        shouldThrow<IllegalArgumentException> { Suspendo.enqueue(journal, "emails", "x", maxDepth = 0L) }
+        shouldThrow<IllegalArgumentException> { Suspendo.enqueue(journal, "emails", "x", maxDepth = -1L) }
+    }
+
+    test("QueueSpec maxLaunchesPerSecond gates the scan: pollOnce claims at most the window budget") {
+        val journal = FakeQueueJournal()
+        repeat(3) { n -> Suspendo.enqueue(journal, "gated", "p$n") }
+
+        // the poller passes the spec's rate cap to every claim: after the first launch
+        // the trailing window is full, so the scan claims exactly one item and stops
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("gated", maxConcurrency = 3, maxLaunchesPerSecond = 1) {
+                    step("handle") { it }
+                },
+            ),
+        )
+        val claimed = poller.pollOnce()
+        claimed shouldHaveSize 1
+        journal.queueDepth("gated") shouldBe 2L
+    }
+
+    test("QueuePoller claims prioritized items first when the spec enqueues with priority") {
+        val journal = FakeQueueJournal()
+        val low = Suspendo.enqueue(journal, "prio", "low").shouldBeInstanceOf<EnqueueResult.Accepted>()
+        val high = Suspendo.enqueue(journal, "prio", "high", priority = 5).shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        val seen = mutableListOf<String>()
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("prio", maxConcurrency = 1) { payload ->
+                    seen.add(payload)
+                },
+            ),
+        )
+        val claimed = poller.pollOnce()
+        claimed.map { it.itemId } shouldBe listOf(high.itemId, low.itemId)
+        seen shouldBe listOf("high", "low")
+    }
+
     test("failed consumer workflow marks queue item FAILED and propagates the exception") {
         val journal = FakeQueueJournal()
-        val r1 = Suspendo.enqueue(journal, "jobs", "bad")
+        val r1 = Suspendo.enqueue(journal, "jobs", "bad").shouldBeInstanceOf<EnqueueResult.Accepted>()
 
         val poller = QueuePoller(
             journal = journal,
@@ -77,6 +132,54 @@ class QueuePollerSpec : FunSpec({
         }
         shouldThrow<IllegalArgumentException> {
             QueueSpec<String>("jobs", maxConcurrency = 1, retryDelay = Duration.ofMillis(-5)) {}
+        }
+    }
+
+    test("QueuePoller validates blank workerId, non-positive leaseDuration, and non-positive scanInterval") {
+        val journal = FakeQueueJournal()
+        val spec = QueueSpec<String>("jobs", maxConcurrency = 1) { }
+        shouldThrow<IllegalArgumentException> {
+            QueuePoller(journal, listOf(spec), workerId = "  ")
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueuePoller(journal, listOf(spec), leaseDuration = Duration.ZERO)
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueuePoller(journal, listOf(spec), leaseDuration = Duration.ofMillis(-1))
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueuePoller(journal, listOf(spec), scanInterval = Duration.ZERO)
+        }
+        shouldThrow<IllegalArgumentException> {
+            QueuePoller(journal, listOf(spec), scanInterval = Duration.ofMillis(-2))
+        }
+    }
+
+    test("start runs the scan loop until cancelled: enqueued items are consumed without manual polls") {
+        val journal = FakeQueueJournal()
+        val r1 = Suspendo.enqueue(journal, "loop", "a").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+        val poller = QueuePoller(
+            journal = journal,
+            queues = listOf(
+                QueueSpec<String>("loop", maxConcurrency = 1) { payload ->
+                    step("handle") { payload }
+                },
+            ),
+            scanInterval = Duration.ofMillis(20),
+        )
+        val scope = CoroutineScope(Dispatchers.Default)
+        val job = poller.start(scope)
+        try {
+            withTimeout(5_000) {
+                while (journal.listQueueItems("loop", QueueItemStatus.COMPLETED).isEmpty()) {
+                    delay(10)
+                }
+            }
+            journal.listQueueItems("loop", QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
+        } finally {
+            job.cancel()
+            job.join()
         }
     }
 

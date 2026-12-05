@@ -678,12 +678,15 @@ public class SqliteJournal(
         read { database -> SqliteUpdateStore.lookupReply(database, updateId) }
 
     /** Persists a `PENDING` queue item inside `BEGIN IMMEDIATE`, deduplicating on [deduplicationKey] (D18). */
+    /** Persists a PENDING queue item, refusing past a declared [maxDepth] (D22, issue #167). */
     override suspend fun enqueue(
         queueName: String,
         payload: String?,
         deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
     ): EnqueueResult = write { database ->
-        SqliteQueueStore.enqueue(database, queueName, payload, deduplicationKey, clock.now().toEpochMilli())
+        SqliteQueueStore.enqueue(database, queueName, payload, deduplicationKey, priority, maxDepth, clock.now().toEpochMilli())
     }
 
     /** Atomically claims the next eligible queue item up to [maxConcurrency] inside `BEGIN IMMEDIATE` (D18). */
@@ -693,9 +696,13 @@ public class SqliteJournal(
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: java.time.Duration,
+        maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         require(maxConcurrency > 0) { "maxConcurrency must be positive, got $maxConcurrency" }
         require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
+        require(maxLaunchesPerSecond == null || maxLaunchesPerSecond > 0) {
+            "maxLaunchesPerSecond must be positive when given, got $maxLaunchesPerSecond"
+        }
         return write { database ->
             SqliteQueueStore.claimNextItem(
                 database,
@@ -703,6 +710,7 @@ public class SqliteJournal(
                 maxConcurrency,
                 workerId,
                 leaseDuration,
+                maxLaunchesPerSecond,
                 clock.now().toEpochMilli(),
             )
         }
@@ -993,6 +1001,7 @@ private fun openSqliteConnection(jdbcUrl: String): Connection {
 
 private fun ensureSqliteSchema(connection: Connection) {
     migrateQueueItemsToFailurePolicy(connection)
+    migrateQueueItemsToQueueControls(connection)
     migrateSignalTablesToUpdateReplies(connection)
     val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
         ?.use { stream -> stream.readBytes().decodeToString() }
@@ -1074,6 +1083,64 @@ private fun migrateQueueItemsToFailurePolicy(connection: Connection) {
         )
         statement.execute("DROP TABLE $legacyTable")
     }
+}
+
+/**
+ * In-place upgrade of `suspendo_queue_items` for the queue controls (D22, issue #167):
+ * pre-V10 tables lack `priority` and `claimed_at`. Both are legal in-place
+ * `ALTER TABLE ADD COLUMN` adds (`priority`'s constant DEFAULT needs no rebuild since
+ * the status CHECK is untouched — the #146/#160 pattern); fresh databases are created
+ * at the final shape by the resource DDL and skip the upgrade. On an upgraded file the
+ * stale pre-D22 `suspendo_queue_items_pending` index is dropped so the resource DDL
+ * applied right afterwards recreates it at the prioritized shape (the V6 drop/recreate
+ * precedent).
+ */
+private fun migrateQueueItemsToQueueControls(connection: Connection) {
+    val columns = queueTableColumns(connection)
+    if (columns.isEmpty()) return
+    val priorityAdded = addQueueColumnIfMissing(
+        connection,
+        columns,
+        QUEUE_PRIORITY_COLUMN,
+        "ALTER TABLE $QUEUE_ITEMS_TABLE_NAME ADD COLUMN $QUEUE_PRIORITY_COLUMN INTEGER NOT NULL DEFAULT 0",
+    )
+    val claimedAtAdded = addQueueColumnIfMissing(
+        connection,
+        columns,
+        QUEUE_CLAIMED_AT_COLUMN,
+        "ALTER TABLE $QUEUE_ITEMS_TABLE_NAME ADD COLUMN $QUEUE_CLAIMED_AT_COLUMN INTEGER NULL",
+    )
+    if (priorityAdded || claimedAtAdded) {
+        // the pre-D22 pending index no longer matches the claim order; the resource
+        // DDL applied right afterwards recreates it at the prioritized shape
+        connection.createStatement().use { statement ->
+            statement.execute("DROP INDEX IF EXISTS suspendo_queue_items_pending")
+        }
+    }
+}
+
+/** The `suspendo_queue_items` column names, or an empty list when the table does not exist yet. */
+private fun queueTableColumns(connection: Connection): List<String> =
+    connection.createStatement().use { statement ->
+        statement.executeQuery("PRAGMA table_info($QUEUE_ITEMS_TABLE_NAME)").use { rows ->
+            buildList {
+                while (rows.next()) add(rows.getString("name"))
+            }
+        }
+    }
+
+/** Adds one column to `suspendo_queue_items` when absent; returns whether the DDL ran. */
+// LongParameterList: the upgrade carries the table's live column list, the guarded column, and its DDL.
+@Suppress("LongParameterList")
+private fun addQueueColumnIfMissing(
+    connection: Connection,
+    columns: List<String>,
+    column: String,
+    ddl: String,
+): Boolean {
+    if (column in columns) return false
+    connection.createStatement().use { statement -> statement.execute(ddl) }
+    return true
 }
 
 /** Rolls back, rethrows the original failure with any rollback failure attached. */

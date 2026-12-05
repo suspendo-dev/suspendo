@@ -17,6 +17,12 @@ internal const val QUEUE_ITEMS_TABLE_NAME: String = "suspendo_queue_items"
 /** The `attempts` column added by the failure policy (issue #106); its absence marks a pre-0.5 table. */
 internal const val QUEUE_ATTEMPTS_COLUMN: String = "attempts"
 
+/** The `priority` column added by the queue controls (D22, issue #167); its absence marks a pre-0.8 table. */
+internal const val QUEUE_PRIORITY_COLUMN: String = "priority"
+
+/** The `claimed_at` column added by the queue controls (D22, issue #167); its absence marks a pre-0.8 table. */
+internal const val QUEUE_CLAIMED_AT_COLUMN: String = "claimed_at"
+
 /**
  * The final-shape queue-items table DDL, used by the in-place rebuild that upgrades
  * pre-failure-policy databases (issue #106): SQLite cannot ALTER a table to add a
@@ -35,7 +41,9 @@ internal val QUEUE_ITEMS_FAILURE_POLICY_DDL = """
         lease_until       INTEGER NULL,
         enqueued_at       INTEGER NOT NULL,
         updated_at        INTEGER NOT NULL,
-        $QUEUE_ATTEMPTS_COLUMN          INTEGER NOT NULL DEFAULT 0
+        $QUEUE_ATTEMPTS_COLUMN          INTEGER NOT NULL DEFAULT 0,
+        $QUEUE_PRIORITY_COLUMN         INTEGER NOT NULL DEFAULT 0,
+        $QUEUE_CLAIMED_AT_COLUMN       INTEGER NULL
     )
 """.trimIndent()
 
@@ -47,8 +55,8 @@ private val SELECT_QUEUE_ITEM_BY_DEDUP = """
 
 private val INSERT_QUEUE_ITEM = """
     INSERT INTO $QUEUE_ITEMS_TABLE_NAME
-        (queue_name, deduplication_key, workflow_id, payload, status, enqueued_at, updated_at)
-    VALUES (?, ?, '', ?, '${QueueItemStatus.PENDING.name}', ?, ?)
+        (queue_name, deduplication_key, workflow_id, payload, status, priority, enqueued_at, updated_at)
+    VALUES (?, ?, '', ?, '${QueueItemStatus.PENDING.name}', ?, ?, ?)
 """.trimIndent()
 
 private val UPDATE_QUEUE_WORKFLOW_ID = """
@@ -76,7 +84,8 @@ private val SELECT_NEXT_PENDING = """
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
       AND (lease_until IS NULL OR lease_until <= ?)
-    ORDER BY updated_at ASC,
+    ORDER BY priority DESC,
+             updated_at ASC,
              CASE WHEN attempts > 0 THEN 1 ELSE 0 END ASC,
              item_id ASC
     LIMIT 1
@@ -84,12 +93,12 @@ private val SELECT_NEXT_PENDING = """
 
 private val LEASE_QUEUE_ITEM = """
     UPDATE $QUEUE_ITEMS_TABLE_NAME
-    SET status = '${QueueItemStatus.RUNNING.name}', leased_by = ?, lease_until = ?, updated_at = ?
+    SET status = '${QueueItemStatus.RUNNING.name}', leased_by = ?, lease_until = ?, claimed_at = ?, updated_at = ?
     WHERE item_id = ?
 """.trimIndent()
 
 private val SELECT_QUEUE_ITEM_BY_ID = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE item_id = ?
 """.trimIndent()
@@ -117,14 +126,14 @@ private val DEAD_LETTER_QUEUE_ITEM = """
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_LIMITED = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ?
     ORDER BY item_id ASC
@@ -132,14 +141,14 @@ private val LIST_QUEUE_ITEMS_LIMITED = """
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
 """.trimIndent()
 
 private val LIST_QUEUE_ITEMS_BY_STATUS_LIMITED = """
-    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts
+    SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = ?
     ORDER BY item_id ASC
@@ -150,6 +159,12 @@ private val COUNT_PENDING_DEPTH = """
     SELECT COUNT(*)
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
+""".trimIndent()
+
+private val COUNT_RECENT_LAUNCHES = """
+    SELECT COUNT(*)
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ? AND claimed_at > ?
 """.trimIndent()
 
 private val REQUEUE_QUEUE_ITEM = """
@@ -187,17 +202,34 @@ internal object SqliteQueueStore {
         queueName: String,
         payload: String?,
         deduplicationKey: String?,
+        priority: Int,
+        maxDepth: Long?,
         nowMs: Long,
     ): EnqueueResult {
         if (deduplicationKey != null) {
             findByDedup(connection, queueName, deduplicationKey)?.let { return it }
         }
+        // Bounded-depth gate (D22, issue #167): this store only ever runs inside the
+        // journal's single-writer `write {}` transaction, so the count-then-insert is
+        // atomic — the serialized writers cannot both observe a pre-insert count below
+        // the cap. A null cap keeps today's path byte-identical.
+        if (maxDepth != null) {
+            val currentDepth = queueDepth(connection, queueName)
+            if (currentDepth >= maxDepth) {
+                return EnqueueResult.Refused(
+                    queueName = queueName,
+                    maxDepth = maxDepth,
+                    currentDepth = currentDepth,
+                )
+            }
+        }
         connection.prepareStatement(INSERT_QUEUE_ITEM).use { stmt ->
             stmt.setString(1, queueName)
             stmt.setString(2, deduplicationKey)
             stmt.setString(3, payload)
-            stmt.setLong(4, nowMs)
+            stmt.setInt(4, priority)
             stmt.setLong(5, nowMs)
+            stmt.setLong(6, nowMs)
             stmt.executeUpdate()
         }
         val rawId = connection.createStatement().use { stmt ->
@@ -216,7 +248,7 @@ internal object SqliteQueueStore {
         return EnqueueResult.Accepted(itemId = itemId, workflowId = workflowId)
     }
 
-    // LongParameterList: claim needs queueName, maxConcurrency, workerId, leaseDuration, and clock nowMs.
+    // LongParameterList: claim needs queueName, maxConcurrency, workerId, leaseDuration, the rate cap, and clock nowMs.
     @Suppress("LongParameterList")
     fun claimNextItem(
         connection: Connection,
@@ -224,9 +256,15 @@ internal object SqliteQueueStore {
         maxConcurrency: Int,
         workerId: String,
         leaseDuration: Duration,
+        maxLaunchesPerSecond: Int?,
         nowMs: Long,
     ): QueueItemRecord? {
-        if (countActiveRunning(connection, queueName, nowMs) >= maxConcurrency) return null
+        // Dispatch rate gate (D22, issue #167): the trailing one-second window is
+        // judged on the journal's injected Clock inside the same single-writer
+        // transaction as the claim itself — exact for this embedded backend.
+        val gated = countActiveRunning(connection, queueName, nowMs) >= maxConcurrency ||
+            (maxLaunchesPerSecond != null && countRecentLaunches(connection, queueName, nowMs) >= maxLaunchesPerSecond)
+        if (gated) return null
 
         val candidateId = findExpiredRunning(connection, queueName, nowMs)
             ?: findNextPending(connection, queueName, nowMs)
@@ -297,6 +335,14 @@ internal object SqliteQueueStore {
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
         }
 
+    /** Launches in the trailing one-second window, judged on the injected clock (D22). */
+    private fun countRecentLaunches(connection: Connection, queueName: String, nowMs: Long): Int =
+        connection.prepareStatement(COUNT_RECENT_LAUNCHES).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setLong(2, nowMs - 1_000L)
+            stmt.executeQuery().use { rs -> if (rs.next()) rs.getInt(1) else 0 }
+        }
+
     // LongParameterList: internal SQLite lease update helper.
     @Suppress("LongParameterList")
     private fun Connection.leaseCandidate(
@@ -309,7 +355,8 @@ internal object SqliteQueueStore {
             stmt.setString(1, workerId)
             stmt.setLong(2, leaseUntilMs)
             stmt.setLong(3, nowMs)
-            stmt.setLong(4, candidateId)
+            stmt.setLong(4, nowMs)
+            stmt.setLong(5, candidateId)
             stmt.executeUpdate()
         }
         return prepareStatement(SELECT_QUEUE_ITEM_BY_ID).use { stmt ->
@@ -403,6 +450,8 @@ internal object SqliteQueueStore {
 private fun ResultSet.toQueueItemRecord(): QueueItemRecord {
     val leaseUntilRaw = getLong("lease_until")
     val leaseUntil = if (wasNull()) null else Instant.ofEpochMilli(leaseUntilRaw)
+    val claimedAtRaw = getLong("claimed_at")
+    val claimedAt = if (wasNull()) null else Instant.ofEpochMilli(claimedAtRaw)
     return QueueItemRecord(
         itemId = QueueItemId(getLong("item_id")),
         queueName = getString("queue_name"),
@@ -414,5 +463,7 @@ private fun ResultSet.toQueueItemRecord(): QueueItemRecord {
         leaseUntil = leaseUntil,
         enqueuedAt = Instant.ofEpochMilli(getLong("enqueued_at")),
         attempts = getInt("attempts"),
+        priority = getInt("priority"),
+        claimedAt = claimedAt,
     )
 }
