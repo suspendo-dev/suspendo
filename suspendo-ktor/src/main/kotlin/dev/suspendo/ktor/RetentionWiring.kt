@@ -40,15 +40,16 @@ internal const val RETENTION_MAX_BATCHES_PER_TICK: Int = 100
  * [SuspendoConfig], design notes D20, issue #120); disabled by default — the
  * library never deletes journal history unless the operator asks (D20).
  *
- * **Caveat, accepted explicitly by enabling this block (issue #140, still
- * open):** a *terminal* workflow id re-invoked directly (the queue requeue
- * path, or user code re-running a failed id) can race a prune with a stale
- * step snapshot, recreating a live run whose earlier steps are gone — the
- * run-start vs prune window #140 reproduces on `main` and the fix has not
- * landed. Until it does, enable the *scheduled* prune only on deployments that
- * never re-invoke a pruned workflow id; the manual `Suspendo.prune` and the
- * admin `POST /retention/prune` carry the same caveat without the unattended
- * timer.
+ * **Run start is serialized with prune (issue #140, the D20 guarded replay
+ * start):** a *terminal* workflow id re-invoked directly (the queue requeue
+ * path, or user code re-running a failed id) touches its run header before
+ * every journaled access until it writes its first step — a replay whose
+ * journal a prune just truncated aborts with `WorkflowHistoryPrunedException`
+ * instead of resurrecting a live header over emptied history, and a run
+ * re-invoked *after* a prune committed is a clean first run. Every touch
+ * freshens the header's `updated_at`, so a run kept alive by wake-up loops
+ * stays unprunable for as long as it keeps being re-invoked (D20's stated
+ * consequence).
  */
 public class RetentionConfig {
 
