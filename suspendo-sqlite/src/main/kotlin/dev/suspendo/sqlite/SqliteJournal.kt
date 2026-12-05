@@ -4,6 +4,7 @@ import dev.suspendo.core.BackfillBounds
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.EnqueueResult
+import dev.suspendo.core.EventJournal
 import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueItemId
@@ -38,6 +39,7 @@ import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
+import dev.suspendo.core.WorkflowEventRecord
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -225,8 +227,9 @@ private val MARK_TIMER_FIRED = """
  */
 // TooManyFunctions: the class implements the full journal protocol (Journal,
 // which includes TimerJournal) plus the optional StepStatusCounts capability
-// (issue #20), the claim/renew lease surface, and the RetentionOps prune
-// surface (D20) — the combined optional-capability surface, not bloat.
+// (issue #20), the claim/renew lease surface, the RetentionOps prune surface
+// (D20), and the EventJournal outbound-events surface (D21) — the combined
+// optional-capability surface, not bloat.
 @Suppress("TooManyFunctions", "LargeClass")
 public class SqliteJournal(
     /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
@@ -242,6 +245,7 @@ public class SqliteJournal(
     SignalJournal,
     UpdateJournal,
     QueueJournal,
+    EventJournal,
     RetentionOps,
     AutoCloseable {
 
@@ -763,6 +767,32 @@ public class SqliteJournal(
     }
 
     /**
+     * Upserts the latest event row for `(workflowId, eventName)` — latest write
+     * wins, `published_at` written by this journal's injected [Clock] (D21; the
+     * embedded divergence from PostgresJournal's `now()`), inside one
+     * `BEGIN IMMEDIATE` transaction with the committed row read back.
+     */
+    override suspend fun publishEventRecord(
+        workflowId: WorkflowId,
+        eventName: String,
+        payload: String?,
+    ): WorkflowEventRecord = write { database ->
+        SqliteEventStore.publish(
+            database,
+            SqliteEventWrite(workflowId, eventName, payload, clock.now().toEpochMilli()),
+        )
+    }
+
+    /** One plain read of the latest event row, filtered by the [after] bookmark on the stored instant (D21). */
+    override suspend fun pollLatestEvent(
+        workflowId: WorkflowId,
+        eventName: String,
+        after: Instant?,
+    ): WorkflowEventRecord? = read { database ->
+        SqliteEventStore.pollLatest(database, workflowId, eventName, after)
+    }
+
+    /**
      * The cheap retention dry run (design notes, D20). SQLite has no database
      * clock — the documented embedded-backend divergence the
      * [RetentionOps] contract calls out: the cutoff is `now() - retention`
@@ -804,6 +834,7 @@ public class SqliteJournal(
         var signalWaitsDeleted = 0
         var sideEffectsDeleted = 0
         var queueItemsDeleted = 0
+        var eventsDeleted = 0
         for (workflowId in candidates) {
             // One transaction per run (D20): a null verdict aborts and rolls the
             // whole run's deletes back — children reappear, nothing is counted,
@@ -819,6 +850,7 @@ public class SqliteJournal(
             signalWaitsDeleted += counts.signalWaitsDeleted
             sideEffectsDeleted += counts.sideEffectsDeleted
             queueItemsDeleted += counts.queueItemsDeleted
+            eventsDeleted += counts.eventsDeleted
         }
         return PruneResult(
             prunedRuns = prunedRuns,
@@ -828,9 +860,7 @@ public class SqliteJournal(
             signalWaitsDeleted = signalWaitsDeleted,
             sideEffectsDeleted = sideEffectsDeleted,
             queueItemsDeleted = queueItemsDeleted,
-            // D21 outbound events reach SQLite with its EventJournal provisioning
-            // (the additive events table); until then there is nothing to prune.
-            eventsDeleted = 0,
+            eventsDeleted = eventsDeleted,
         )
     }
 
@@ -927,6 +957,16 @@ public class SqliteJournal(
                 }
             }
         }
+    }
+
+    /**
+     * Test seam for the shared events contract (design notes, D21): the number of
+     * stored rows for `(workflowId, eventName)` — 0 or 1, because the table's
+     * primary key **is** the storage key (the testkit's `storedEventRowCount`
+     * pattern, read through the journal's own connection).
+     */
+    internal suspend fun storedEventRowCount(workflowId: WorkflowId, eventName: String): Int = read { database ->
+        SqliteEventStore.storedRowCount(database, workflowId, eventName)
     }
 
     /** The prune cutoff on the injected clock — SQLite has no database clock (D20, "Who judges time"). */
