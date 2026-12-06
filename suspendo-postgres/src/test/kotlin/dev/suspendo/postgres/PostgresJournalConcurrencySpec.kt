@@ -6,6 +6,7 @@ import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
@@ -81,16 +82,24 @@ class PostgresJournalConcurrencySpec : FunSpec({
     }
 })
 
-/** Workers parked on a gate, released together, returning what each observed. */
+/**
+ * Workers parked on a gate, released together, returning what each observed.
+ *
+ * The race dispatcher is injected (issue #215) with a multithreaded default:
+ * the 8-way completion race must stay a real race — on a single-thread
+ * dispatcher the workers would serialize and the spec would verify nothing.
+ */
+@Suppress("LongParameterList") // the injected dispatcher (issue #215) makes four
 private suspend fun raceComplete(
     journal: Journal,
     ref: StepRef,
     payloads: List<String>,
+    io: CoroutineDispatcher = Dispatchers.IO,
 ): List<StepOutcome?> = coroutineScope {
     val gate = CompletableDeferred<Unit>()
     val ready = List(payloads.size) { CompletableDeferred<Unit>() }
     val workers = payloads.mapIndexed { index, payload ->
-        async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+        async(io, start = CoroutineStart.LAZY) {
             ready[index].complete(Unit)
             gate.await()
             journal.complete(ref, StepOutcome.Completed(payload))

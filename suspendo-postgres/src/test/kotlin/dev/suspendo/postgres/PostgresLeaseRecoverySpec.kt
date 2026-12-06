@@ -11,6 +11,8 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -59,7 +61,7 @@ class PostgresLeaseRecoverySpec : FunSpec({
                 step("finalize") { runs.getValue("finalize").incrementAndGet(); """{"done": true}""" }
             }
 
-            val workerA = launch(Dispatchers.IO) { Suspendo.workflow(id, journal("worker-a")) { orderFlow(true) } }
+            val workerA = launchWorker { Suspendo.workflow(id, journal("worker-a")) { orderFlow(true) } }
             enteredNotify.await()
             workerA.cancelAndJoin()
 
@@ -168,7 +170,7 @@ class PostgresLeaseRecoverySpec : FunSpec({
                 step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
             }
 
-            val adoption = async(Dispatchers.IO) { workerB.adoptOnce() }
+            val adoption = asyncWorker { workerB.adoptOnce() }
             started.await()
             requested.receive() shouldBe HEARTBEAT
 
@@ -221,7 +223,7 @@ class PostgresLeaseRecoverySpec : FunSpec({
                 step("charge") { check(!shouldFail.get()) { "transient" }; """{"ok": true}""" }
             }
 
-            val loop = launch(Dispatchers.IO) { workerB.run { wf, cause -> errors += wf to cause.message } }
+            val loop = launchWorker { workerB.run { wf, cause -> errors += wf to cause.message } }
             polled.receive() shouldBe POLL
 
             journal("worker-a").markRunning(ref)
@@ -296,11 +298,21 @@ class PostgresLeaseRecoverySpec : FunSpec({
     }
 })
 
-private suspend fun <T> raceWorkers(count: Int, action: suspend (Int) -> T): List<T> = coroutineScope {
+/**
+ * Workers parked on a gate, released together, so the claims truly race.
+ * The race dispatcher is injected (issue #215) with a multithreaded default:
+ * on a single-thread dispatcher the workers would serialize and the race
+ * would verify nothing.
+ */
+private suspend fun <T> raceWorkers(
+    count: Int,
+    io: CoroutineDispatcher = Dispatchers.IO,
+    action: suspend (Int) -> T,
+): List<T> = coroutineScope {
     val gate = CompletableDeferred<Unit>()
     val ready = List(count) { CompletableDeferred<Unit>() }
     val workers = (1..count).map { idx ->
-        async(Dispatchers.IO, start = CoroutineStart.LAZY) {
+        async(io, start = CoroutineStart.LAZY) {
             ready[idx - 1].complete(Unit)
             gate.await()
             action(idx)
@@ -311,6 +323,24 @@ private suspend fun <T> raceWorkers(count: Int, action: suspend (Int) -> T): Lis
     gate.complete(Unit)
     workers.map { it.await() }
 }
+
+/**
+ * A background worker loop, on an injected dispatcher (issue #215) with a
+ * multithreaded default: the loop's journal calls block on JDBC (the journal
+ * hops to Dispatchers.IO internally) while the test body synchronizes over
+ * channels and DB-time-shifted leases in real time, so the loop must never
+ * share the body's dispatcher.
+ */
+private fun CoroutineScope.launchWorker(
+    io: CoroutineDispatcher = Dispatchers.IO,
+    block: suspend CoroutineScope.() -> Unit,
+) = launch(io, block = block)
+
+/** One-shot [async] probe (e.g. adoptOnce) under the same injected dispatcher. */
+private fun <T> CoroutineScope.asyncWorker(
+    io: CoroutineDispatcher = Dispatchers.IO,
+    block: suspend CoroutineScope.() -> T,
+) = async(io, block = block)
 
 private const val CONCURRENT_WORKERS = 8
 private const val ABANDONED_RUNS = 4
