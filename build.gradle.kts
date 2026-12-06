@@ -136,12 +136,19 @@ data class MutationTarget(
 // `./gradlew pitest` is NOT part of `check`: it runs on the nightly schedule
 // and as the release gate (.github/workflows/heavy.yml; AGENTS.md, "CI
 // policy"). The floors were measured on 2026-12-06 (0.8.0 plus the 0.8.1
-// fixes) minus a five-point margin: core 65, ktor 43, postgres 79, sqlite 69,
-// spring 60, micrometer 79, detekt 79. spring-boot-starter was RE-measured at
-// 67 after #207: the first measurement's 74 counted two flaky timing kills of
-// equivalent mutants (see the #203 classification — its 14 remaining survivors
-// are Kotlin-compiler intrinsics and unreachable state-machine paths), and
-// #207's tests closed the six genuinely untested gaps, so 62 = 67 − 5. Raise a
+// fixes) minus a five-point margin: core 65, ktor 43, sqlite 69,
+// spring 60, micrometer 79, detekt 79. Two RE-measurements, both with the
+// reasoning recorded: spring-boot-starter 67 after #207 (the first
+// measurement's 74 counted two flaky timing kills of equivalent mutants; the
+// #203 classification's 14 remaining survivors are Kotlin-compiler intrinsics
+// and unreachable state-machine paths; #207's tests closed the six genuinely
+// untested gaps; 62 = 67 − 5), and postgres 68 after #202/#225 (the original
+// 79 % ran BEFORE #194's payload-column code enlarged the mutant universe and
+// under the broken 5 s timeout whose timing kills and false TIMED_OUTs made
+// every number suspect; the corrected cold measurement under the shipped
+// settings is 68 %, deterministic, survivors identical to the nightly's own
+// artifact; 63 = 68 − 5). The ~315 postgres survivors are filed for
+// classification and kill (#227) — raise the floor as they fall. Raise a
 // floor when tests improve; never lower one to make a run green — a lowering
 // needs a fresh measurement with its reasoning recorded here. `suspendo-test`
 // has no floor — its contract classes are exercised by the backends' specs, so
@@ -175,7 +182,7 @@ data class MutationTarget(
 val mutationTargets = mapOf(
     "suspendo-core" to MutationTarget("dev.suspendo.core", 60, 5_000),
     "suspendo-ktor" to MutationTarget("dev.suspendo.ktor", 38, 5_000),
-    "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 74, 120_000),
+    "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 63, 120_000),
     "suspendo-sqlite" to MutationTarget("dev.suspendo.sqlite", 64, 120_000),
     "suspendo-spring" to MutationTarget("dev.suspendo.spring", 55, 5_000),
     "suspendo-spring-boot-starter" to MutationTarget("dev.suspendo.spring.boot", 62, 5_000),
