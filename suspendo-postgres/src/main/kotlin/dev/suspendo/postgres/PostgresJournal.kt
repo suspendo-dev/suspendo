@@ -352,6 +352,11 @@ private val RUN_LISTING = """
  * Apply [JOURNAL_DDL_RESOURCE] (plus [SIDE_EFFECT_JOURNAL_DDL_RESOURCE] for
  * `WorkflowContext.sideEffect`, D12, and [SCHEDULES_DDL_RESOURCE] for
  * scheduled workflows, D16) before use — the module never auto-migrates.
+ *
+ * Subclassed journals are executed as-is by `PostgresWorker` — it never
+ * substitutes its own instance (issue #205); a subclass whose `leaseDuration`
+ * conflicts with the worker's [LeasePolicy.leaseDuration] fails fast at
+ * worker construction instead.
  */
 // TooManyFunctions / LargeClass: the class implements Journal (steps + timers) plus optional
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
