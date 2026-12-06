@@ -5,7 +5,31 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.8.1 (2026-12-06)
+
+The correctness release — one day, ten verified journal/lifecycle defects fixed
+through the PR gate, each with a failing-first regression test on every backend
+it touches. The headline: **a step's recorded result is now inviolable** — no
+payload can fail its completion write ([#173](https://github.com/suspendo-dev/suspendo/issues/173),
+[#191](https://github.com/suspendo-dev/suspendo/issues/191) — every `PostgresJournal`
+payload column round-trips any `String?`), no stale worker's late failure can
+erase a completed step ([#177](https://github.com/suspendo-dev/suspendo/issues/177)),
+and no poll loop, backfill window, heartbeat, or adoption classification can
+lose or misreport work that already happened ([#174](https://github.com/suspendo-dev/suspendo/issues/174),
+[#178](https://github.com/suspendo-dev/suspendo/issues/178),
+[#179](https://github.com/suspendo-dev/suspendo/issues/179),
+[#180](https://github.com/suspendo-dev/suspendo/issues/180)). SQLite gets the
+two engine-parity fixes its Postgres twin already had — real lease expiries
+([#175](https://github.com/suspendo-dev/suspendo/issues/175)) and the
+terminal-run claim guard ([#176](https://github.com/suspendo-dev/suspendo/issues/176)) —
+and the shipped docs stop promising an adoption loop the hosts never ran
+([#181](https://github.com/suspendo-dev/suspendo/issues/181)). Two post-0.8.0
+fixes ride along: `Suspendo.VERSION` is generated from the build instead of
+lying since 0.1.0 ([#209](https://github.com/suspendo-dev/suspendo/issues/209) —
+this release is the first whose constant reads `0.8.1`), and a subclassed
+`PostgresJournal` is honoured by `PostgresWorker` instead of silently rebuilt
+([#205](https://github.com/suspendo-dev/suspendo/issues/205)). The retention
+metrics report the events table ([#222](https://github.com/suspendo-dev/suspendo/issues/222)).
 
 ### Added
 
