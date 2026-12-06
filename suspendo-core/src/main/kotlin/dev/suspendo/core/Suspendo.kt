@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
+import java.util.Properties
 import kotlin.time.Duration as KotlinDuration
 import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.delay as coroutineDelay
@@ -36,7 +37,17 @@ import kotlinx.coroutines.delay as coroutineDelay
 // splitting them off would fragment the API the docs point at.
 @Suppress("TooManyFunctions", "LargeClass")
 public object Suspendo {
-    public const val VERSION: String = "0.0.1-SNAPSHOT"
+    /**
+     * Library version, generated from the Gradle build (issue #209): the root
+     * `build.gradle.kts` writes the project version into a
+     * `dev/suspendo/version.properties` resource in every published module
+     * (`writeVersionProperties` task, packed by `processResources`) and this
+     * reads it from the classpath at first access. There is no version
+     * constant in the sources to go stale — releases bump only the build
+     * file. When the resource is absent (bare-jar / classloader edge cases)
+     * or unreadable, the value falls back to `"unknown"` — never throws.
+     */
+    public val VERSION: String = readVersion()
 
     /**
      * Runs one workflow invocation: creates a fresh [WorkflowContext] (fresh
@@ -793,4 +804,40 @@ public object Suspendo {
 
     @PublishedApi
     internal const val DEFAULT_AWAIT_POLL_INTERVAL_MILLIS: Long = 500L
+
+    /**
+     * The resource [VERSION] reads (classloader-relative name — the package
+     * path every published module's jar carries, issue #209).
+     */
+    private const val VERSION_RESOURCE = "dev/suspendo/version.properties"
+
+    /** The [VERSION] fallback for a missing or unreadable version resource. */
+    private const val UNKNOWN_VERSION = "unknown"
+
+    /** [VERSION]'s initial read through [Suspendo]'s own classloader. */
+    private fun readVersion(): String = versionFrom(Suspendo::class.java.classLoader)
+
+    /**
+     * Reads the `version` key of [VERSION_RESOURCE] through [loader] — the
+     * seam the version-reader specs use to exercise the fallbacks (#209):
+     * a loader that cannot see the resource, an unreadable stream, or a blank
+     * value all answer [UNKNOWN_VERSION]. Never throws: [VERSION] must work
+     * in every environment, including bare jars and hostile classloaders.
+     */
+    // TooGenericExceptionCaught: the fallback rule covers any classloader or
+    // stream failure — the version string must never be the reason a caller
+    // crashes.
+    @Suppress("TooGenericExceptionCaught")
+    internal fun versionFrom(loader: ClassLoader?): String {
+        if (loader == null) return UNKNOWN_VERSION
+        return try {
+            loader.getResourceAsStream(VERSION_RESOURCE)?.use { stream ->
+                val properties = Properties()
+                properties.load(stream)
+                properties.getProperty("version")?.takeIf { it.isNotBlank() } ?: UNKNOWN_VERSION
+            } ?: UNKNOWN_VERSION
+        } catch (_: Exception) {
+            UNKNOWN_VERSION
+        }
+    }
 }
