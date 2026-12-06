@@ -6,12 +6,15 @@ import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.util.UUID
@@ -152,8 +155,68 @@ class PostgresWorkerHeartbeatSpec : FunSpec({
                 renewalErrors.tryReceive().getOrNull().shouldBeNull()
                 TestPostgres.storedRow(ref).apply { status shouldBe "RUNNING"; leasedBy shouldBe "worker-b" }
             }
+
+        test("a CancellationException from the renewal is cancellation, not a blip: the heartbeat stops quietly")
+            .config(timeout = 90.seconds) {
+                val id = wfId("wf-heartbeat-ce")
+                val ref = StepRef(id, "long-step")
+                journal("dead-worker").markRunning(ref)
+                TestPostgres.shiftLease(ref, -1)
+
+                val started = CompletableDeferred<Unit>()
+                val allowFinish = CompletableDeferred<Unit>()
+                val gate = TickGate()
+                val renewalErrors = Channel<Pair<WorkflowId, Throwable>>(Channel.UNLIMITED)
+
+                val worker = tickGatedWorker(
+                    CancellingRenewalJournal(TestPostgres.dataSource, WorkerId("worker-b"), LEASE),
+                    gate,
+                ) {
+                    step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
+                }
+                val loop = launchWorker { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
+
+                started.await()
+                gate.requested.receive() shouldBe HEARTBEAT // the first tick is due; the heartbeat parks on it
+                gate.tick.send(Unit) // the renewal throws CancellationException
+
+                // Cancellation still stops the heartbeat immediately (issue #179): the renewal's
+                // cancellation is neither a reportable blip (no onError) nor a reason to keep
+                // ticking — the heartbeat ends cancelled and no second tick is ever requested.
+                try {
+                    withTimeout(2.seconds) { gate.requested.receive() }
+                    error("the heartbeat requested another tick after its renewal was cancelled")
+                } catch (expected: TimeoutCancellationException) {
+                    // the heartbeat is gone, as the contract demands
+                }
+                renewalErrors.tryReceive().getOrNull().shouldBeNull() // the CE never reached onError
+
+                allowFinish.complete(Unit) // the body still runs to its verdict
+                withTimeout(20.seconds) {
+                    while (TestPostgres.storedWorkflow(id).status != "COMPLETED") delay(10)
+                }
+                loop.cancelAndJoin()
+            }
     }
 })
+
+/**
+ * A `PostgresJournal` whose `renewWorkflowLease` always throws
+ * [kotlinx.coroutines.CancellationException] — the renewal interrupted by the
+ * run's cancellation (the heartbeat's CancellationException rethrow arm).
+ */
+private class CancellingRenewalJournal(
+    dataSource: DataSource,
+    workerId: WorkerId,
+    leaseDuration: Duration,
+) : PostgresJournal(dataSource, workerId, leaseDuration) {
+
+    override suspend fun renewWorkflowLease(
+        workflowId: WorkflowId,
+        claimant: WorkerId,
+        duration: Duration,
+    ): Boolean = throw CancellationException("renewal cancelled")
+}
 
 /**
  * Gates every worker tick on a channel pair: a heartbeat pause announces

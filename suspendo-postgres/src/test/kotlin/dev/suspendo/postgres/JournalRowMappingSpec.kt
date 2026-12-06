@@ -37,4 +37,11 @@ class JournalRowMappingSpec : FunSpec({
         }
         error.message shouldBe "corrupt journal row: unknown status 'PAUSED'"
     }
+
+    test("a null status is a corrupt journal row too — never a silent null") {
+        val error = shouldThrow<IllegalStateException> {
+            JournalRow(null, null, null, null).toOutcome()
+        }
+        error.message shouldBe "corrupt journal row: unknown status 'null'"
+    }
 })

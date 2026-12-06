@@ -6,6 +6,7 @@ import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.ScheduleTrigger
 import dev.suspendo.core.Suspendo
 import dev.suspendo.core.TriggerScheduleResult
+import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.scheduleWorkflowId
 import dev.suspendo.test.AbstractScheduleJournalContract
 import io.kotest.assertions.throwables.shouldThrow
@@ -13,6 +14,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -183,6 +185,52 @@ class PostgresJournalScheduleContractSpec : AbstractScheduleJournalContract({
                     triggered.size shouldBe 1
                     skipped.size shouldBe 7
                     skipped.all { it.activeWorkflowId == triggered.single().claimed.workflowId } shouldBe true
+                } finally {
+                    journal.deleteSchedule(id)
+                }
+            }
+
+            test("finishScheduledRun finalizes the run-header: COMPLETED on success, FAILED on failure") {
+                val done = WorkflowId("pg-sched-finish-true-${UUID.randomUUID()}")
+                journal.finishScheduledRun(done, completed = true)
+                TestPostgres.storedWorkflow(done).status shouldBe "COMPLETED"
+
+                val failed = WorkflowId("pg-sched-finish-false-${UUID.randomUUID()}")
+                journal.finishScheduledRun(failed, completed = false)
+                TestPostgres.storedWorkflow(failed).status shouldBe "FAILED"
+            }
+
+            test("upserting an unchanged spec after a fired tick keeps the active-run pointer") {
+                val id = ScheduleId("pg-sched-upsert-active-${UUID.randomUUID()}")
+                val base = Instant.parse("2026-01-01T00:00:00Z")
+                try {
+                    journal.upsertSchedule(ScheduleSpec(id, ScheduleTrigger.Cron("0 * * * *")), base)
+                    val fired = journal.claimDueSchedule(Instant.parse("2026-01-01T01:00:00Z")).shouldNotBeNull()
+
+                    val reUpserted = journal.upsertSchedule(
+                        ScheduleSpec(id, ScheduleTrigger.Cron("0 * * * *")),
+                        Instant.parse("2026-01-01T02:00:00Z"),
+                    )
+                    reUpserted.activeWorkflowId shouldBe fired.workflowId
+                    journal.lookupSchedule(id).shouldNotBeNull().activeWorkflowId shouldBe fired.workflowId
+                } finally {
+                    journal.deleteSchedule(id)
+                }
+            }
+
+            test("triggerSchedule on a tick whose workflow row already exists answers AlreadyTriggered") {
+                val id = ScheduleId("pg-sched-trigger-alive-${UUID.randomUUID()}")
+                val base = Instant.parse("2026-01-01T00:00:00Z")
+                val tick = Instant.parse("2026-01-01T01:00:00Z")
+                try {
+                    journal.upsertSchedule(ScheduleSpec(id, ScheduleTrigger.Cron("0 * * * *")), base)
+                    // the deterministic workflow row for the tick already exists (e.g. from a backfill):
+                    // the fire decision cannot insert it, so the tick is consumed without a claim
+                    journal.backfillSchedule(id, tick, tick).single().workflowId shouldBe scheduleWorkflowId(id, tick)
+
+                    val already = journal.triggerSchedule(id, tick)
+                        .shouldBeInstanceOf<TriggerScheduleResult.AlreadyTriggered>()
+                    already.workflowId shouldBe scheduleWorkflowId(id, tick)
                 } finally {
                     journal.deleteSchedule(id)
                 }
