@@ -35,6 +35,7 @@ stale design docs are treated as a bug.
 ./gradlew build                     # compile + Kotest tests + detekt (strict) + per-module coverage gate
 ./gradlew build jacocoTestReport     # what CI runs (adds the XML coverage reports)
 ./gradlew :suspendo-core:test       # one module's tests only
+./gradlew :suspendo-core:pitest     # mutation testing of one module — slow; nightly and release gate only
 ```
 
 The build must stay **green** before every push:
@@ -53,9 +54,26 @@ The build must stay **green** before every push:
   minutes). **Heavy checks run only on a schedule and as a release gate,
   never per PR**: mutation testing (PIT), JDK/OS and framework
   compatibility matrices, flake repeaters, soak runs, published-artifact
-  smoke tests. They live in `.github/workflows/heavy.yml` (nightly, and
-  called by `release.yml` before publishing). A new heavy check goes
-  there; only a fast, deterministic check goes into `ci.yml`.
+  smoke tests. They live in `.github/workflows/heavy.yml` (nightly at 03:00
+  UTC, on manual dispatch, and called by `release.yml` before publishing). A
+  new heavy check goes there; only a fast, deterministic check goes into
+  `ci.yml`.
+- Heavy checks, what gates what: the **required** entries are the ubuntu/JDK
+  21 build and every module's mutation floor. The **report-only** entries are
+  the experimental builds (ubuntu/JDK 25, Windows — no Docker there, so the
+  Postgres specs are skipped on purpose), the flake repeater (three modules'
+  suites, five runs each) and the action-pin audit. The orchestrator reads the
+  latest *Heavy checks* run every cycle: a failed required entry is a bug in
+  the code or the tests and gets an issue immediately; a failed report-only
+  entry gets a test issue in the current test-strength milestone, or — for
+  the pin audit — a by-hand bump (see *Dependencies*).
+- Mutation testing: `./gradlew :<module>:pitest` (not part of `build`). The
+  plugin and the per-module test-strength floors live in one place, the
+  `mutationTargets` map in the root `build.gradle.kts`. A failed floor means
+  tests were removed or behaviour changed without a test noticing — fix the
+  tests or the code, **never lower a floor to make a run green**; raise one
+  when tests improve. `suspendo-test` has no floor (its contract classes are
+  exercised by the backends' specs).
 
 Note for fresh clones: run `gradle wrapper` once with any local Gradle to
 generate `./gradlew` if it is missing.
@@ -116,13 +134,45 @@ generate `./gradlew` if it is missing.
 
 - root `build.gradle.kts`, `settings.gradle.kts` (add a module only if your
   issue says so, then note it in the PR)
-- `.github/` workflows and templates, `config/detekt/detekt.yml`
+- `.github/` workflows, scripts and templates, `.github/dependabot.yml`,
+  `config/detekt/detekt.yml`
 - `AGENTS.md`, this section, milestone/label administration
+
+### Dependencies
+
+**Patch updates** (Dependabot, `app/dependabot`) are automation, not external
+contributions — the orchestrator merges them. The configuration
+(`.github/dependabot.yml`) lets **patch** updates of the library's Gradle
+dependencies through only; the docs repository also takes minor updates of
+its pip toolchain. Before merging, check three things: the diff shows nothing
+but version strings, the upstream release notes mention no behaviour change,
+and CI is green. Anything else is not a plain patch — close it and file an
+issue.
+
+**Minor and major upgrades** (a Kotlin or Spring Boot line, a new major of
+the docs theme) change what users get or how the build behaves: deliberate
+tasks with an issue, a changelog reading, the docs in the same change, and
+the heavy checks before release.
+
+**Workflow actions are bumped by hand** — Dependabot is not used for
+`github-actions`: for a SHA pin it proposed a commit that carries no release
+tag (suspendo-dev/suspendo-docs#95, 2026-12-06). A pin is always the commit a
+release tag points to, with the version in a trailing comment
+(`@<sha> # v4.4.4`). Procedure: run the audit
+(`node .github/scripts/action-pins.mjs .github/workflows/*.yml` — the nightly
+run reports it), then for each pin that is behind resolve the newest release
+of the same major line with
+`git ls-remote https://github.com/<owner>/<repo> "refs/tags/vX.Y.Z^{}"`
+(the `^{}` line is the commit; an annotated tag's own SHA is not a commit),
+and update the pin and its comment in one reviewed pull request per
+repository. A new major of an action is an upgrade task, not a bump.
 
 ### Release secrets
 
 The release workflow (`.github/workflows/release.yml`, trigger: tags `v*`)
-reads these repository secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
+first runs the heavy checks against the tag — the release gate, about 30
+minutes before anything is published — and then reads these repository
+secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
 properties (vanniktech publishing convention). They live in
 **Settings → Secrets and variables → Actions** — never commit the values:
 
@@ -169,7 +219,12 @@ Release mechanics (incidents 2026-12-01 tag v0.2.0, 2026-12-04 tag v0.5.0):
 - A tag's workflow run executes the release.yml **from the tag's commit** —
   fixes merged to main after the tag was cut do not apply to that run. Cut
   the tag only from a main HEAD that already contains every CI fix you rely
-  on.
+  on. This includes `heavy.yml` and the mutation floors in the root build
+  file: a tag cut before a floor fix re-runs the gate with the old numbers.
+- The gate can block a release: a failed required entry (ubuntu/JDK 21 build
+  or a mutation floor) means `publish` never starts. Fix the cause on main,
+  move the tag (delete and re-cut it — nothing was published), and watch the
+  new run; never publish around the gate by dispatching the job by hand.
 - `signingInMemoryKeyId` must be the **8-hex short form** (`C1D39519`):
   the signatory rejects the 16-hex short id ("must be in a valid form").
   The canonical id forms live in `zcode-hub/tmp/release-keys2/keyid.txt`

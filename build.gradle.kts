@@ -1,9 +1,12 @@
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
+import info.solidsoft.gradle.pitest.PitestPluginExtension
 
 plugins {
     kotlin("jvm") version "2.4.21" apply false
     kotlin("plugin.serialization") version "2.4.21" apply false
     id("io.gitlab.arturbosch.detekt") version "1.23.8" apply false
+    // Mutation testing (PIT) — nightly and release gate only, see `mutationTargets`.
+    id("info.solidsoft.pitest") version "1.19.0" apply false
     // Publishing wiring — replaces the hand-rolled `maven-publish` setup that
     // predates the first release. Latest stable:
     // https://github.com/vanniktech/gradle-maven-publish-plugin
@@ -88,6 +91,52 @@ subprojects {
                     }
                 }
             }
+        }
+    }
+}
+
+// Mutation testing (PIT, pitest.org) — per module: the package whose classes
+// are mutated and the test-strength floor in percent (`null`: report only).
+// `./gradlew pitest` is NOT part of `check`: it runs on the nightly schedule
+// and as the release gate (.github/workflows/heavy.yml; AGENTS.md, "CI
+// policy"). The floors were measured on 2026-12-06 (0.8.0 plus the 0.8.1
+// fixes) minus a five-point margin: core 65, ktor 43, postgres 79, sqlite 69,
+// spring 60, spring-boot-starter 74, micrometer 79, detekt 79. Raise a floor
+// when tests improve; never lower one to make a run green. `suspendo-test` has
+// no floor — its contract classes are exercised by the backends' specs, so the
+// mutation score attributed to the module alone is low by construction.
+val mutationTargets = mapOf(
+    "suspendo-core" to ("dev.suspendo.core" to 60),
+    "suspendo-ktor" to ("dev.suspendo.ktor" to 38),
+    "suspendo-postgres" to ("dev.suspendo.postgres" to 74),
+    "suspendo-sqlite" to ("dev.suspendo.sqlite" to 64),
+    "suspendo-spring" to ("dev.suspendo.spring" to 55),
+    "suspendo-spring-boot-starter" to ("dev.suspendo.spring.boot" to 69),
+    "suspendo-micrometer" to ("dev.suspendo.micrometer" to 74),
+    "suspendo-detekt" to ("dev.suspendo.detekt" to 74),
+    "suspendo-test" to ("dev.suspendo.test" to null),
+)
+
+subprojects {
+    val target = mutationTargets[name] ?: return@subprojects
+    pluginManager.apply("info.solidsoft.pitest")
+    // The plugin registers its extension once the module has a Java plugin,
+    // which the module's own build script applies after this block runs.
+    plugins.withId("java") {
+        extensions.configure<PitestPluginExtension> {
+            pitestVersion.set("1.30.2")
+            junit5PluginVersion.set("1.2.3")
+            targetClasses.set(listOf("${target.first}.*"))
+            targetTests.set(listOf("dev.suspendo.*"))
+            outputFormats.set(setOf("XML", "HTML"))
+            mutators.set(setOf("DEFAULTS"))
+            threads.set(maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
+            timeoutConstInMillis.set(5_000)
+            timestampedReports.set(false)
+            exportLineCoverage.set(false)
+            verbose.set(false)
+            failWhenNoMutations.set(false)
+            target.second?.let { testStrengthThreshold.set(it) }
         }
     }
 }
