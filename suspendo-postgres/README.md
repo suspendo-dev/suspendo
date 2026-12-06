@@ -113,4 +113,6 @@ database transaction at the default READ COMMITTED level.
   `PostgresLeaseRecoverySpec`) start a real Postgres 18 via Testcontainers and
   therefore **require a running Docker daemon**. Without Docker they register
   no tests and the build stays green; CI (ubuntu runners with Docker) always
-  executes them.
+  executes them. Where the skip is not acceptable (CI, or a local check that
+  the Postgres suite really ran), set `SUSPENDO_REQUIRE_DOCKER=true`: then a
+  missing Docker daemon fails the build loudly instead of skipping silently.

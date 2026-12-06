@@ -51,6 +51,18 @@ tasks.withType<Test>().configureEach {
                         "${result.testCount} tests, ${result.successfulTestCount} passed, " +
                         "${result.failedTestCount} failed, ${result.skippedTestCount} skipped",
                 )
+                // Second safety net (issue #187): where Docker is required, a
+                // silent skip must fail the build instead of passing green.
+                // ~221 tests run with Docker today; if fewer than 150 ran while
+                // SUSPENDO_REQUIRE_DOCKER is set, the specs did not run.
+                val minTests = 150
+                if (System.getenv("SUSPENDO_REQUIRE_DOCKER") == "true" && result.testCount < minTests) {
+                    throw GradleException(
+                        "SUSPENDO_REQUIRE_DOCKER is set: expected at least $minTests tests, but only " +
+                            "${result.testCount} ran (${result.successfulTestCount} passed, " +
+                            "${result.failedTestCount} failed, ${result.skippedTestCount} skipped)",
+                    )
+                }
             }
         }),
     )

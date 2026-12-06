@@ -43,9 +43,8 @@ private suspend fun <T> withLivePoller(spec: QueueSpec<*>, block: suspend () -> 
  */
 class PostgresEnqueueAndAwaitSpec : FunSpec({
 
-    val journal = PostgresJournal(TestPostgres.dataSource)
-
     if (TestPostgres.available) {
+        val journal = PostgresJournal(TestPostgres.dataSource)
         test("enqueueAndAwait resolves the decoded result step payload from a live Postgres poller") {
             val q = "pg-await-${UUID.randomUUID()}"
             val spec = QueueSpec<String>(q, maxConcurrency = 1) { payload ->
