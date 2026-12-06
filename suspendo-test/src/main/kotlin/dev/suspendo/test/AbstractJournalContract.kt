@@ -27,6 +27,9 @@ import java.util.UUID
  * `TEXT` stores verbatim), so completed payload assertions below compare
  * **semantic JSON equality** (parse then compare JSON structures). Byte-exact
  * format assertions belong in backend-specific specs where they add value.
+ * The payload contract is any `String?` (D13 amendment, issue #173): the two
+ * literal round-trip cases pin that a payload Postgres cannot store as `jsonb`
+ * (non-JSON text, text containing U+0000) is still completed losslessly.
  *
  * The factory may return `null` when the backend is unavailable in the current
  * environment (e.g. no Docker daemon for the Postgres specs) — no cases are
@@ -63,6 +66,21 @@ public abstract class AbstractJournalContract(
             val ref = newRef("unit")
             journal.complete(ref, StepOutcome.Completed(null))
             journal.lookup(ref) shouldBe StepOutcome.Completed(null)
+        }
+
+        test("a completed payload that is not JSON round-trips literally") {
+            // D13 amendment (issue #173): the payload contract is any String?,
+            // so a body returning plain text must complete, not fail the write
+            val ref = newRef("notify")
+            journal.complete(ref, StepOutcome.Completed(NON_JSON_PAYLOAD))
+            journal.lookup(ref) shouldBe StepOutcome.Completed(NON_JSON_PAYLOAD)
+        }
+
+        test("a completed payload containing U+0000 round-trips literally") {
+            // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+            val ref = newRef("split")
+            journal.complete(ref, StepOutcome.Completed(NUL_PAYLOAD))
+            journal.lookup(ref) shouldBe StepOutcome.Completed(NUL_PAYLOAD)
         }
 
         test("duplicate completion never overwrites the recorded result") {
@@ -136,3 +154,5 @@ private const val COMPACT_PAYLOAD = """{"currency":"EUR","amount":42}"""
 private const val DUPLICATE_PAYLOAD = """{"amount":43}"""
 private const val RETRY_PAYLOAD = """{"attempt":2}"""
 private const val OTHER_PAYLOAD = """{"amount":7}"""
+private const val NON_JSON_PAYLOAD = "sent"
+private const val NUL_PAYLOAD = "before\u0000after"

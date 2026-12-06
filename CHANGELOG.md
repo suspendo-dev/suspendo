@@ -13,6 +13,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`PostgresJournal` round-trips any `String?` step payload** — a payload Postgres rejects as `jsonb` (not valid JSON, or text containing U+0000) no longer fails the completion *after the body already ran* (the row stayed RUNNING and was re-adopted on every lease expiry, re-executing the step): the write is retried with a lossless wrapper — `{"dev.suspendo.raw.v1":"<base64 of the payload's UTF-8 bytes>"}` — and unwrapped on every read, while payloads Postgres accepts stay stored exactly as before ([#173](https://github.com/suspendo-dev/suspendo/issues/173), D13 amendment).
+
 ## 0.8.0 (2026-12-05)
 
 Queue controls — the three D18 deferrals that remained: per-item **priority**
