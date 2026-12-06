@@ -27,7 +27,8 @@ import java.time.Duration
  *   `timers` ([PruneResult.timersDeleted]), `signals` ([PruneResult.signalsDeleted]),
  *   `signal_waits` ([PruneResult.signalWaitsDeleted]),
  *   `side_effects` ([PruneResult.sideEffectsDeleted]),
- *   `queue_items` ([PruneResult.queueItemsDeleted]). All seven series are created at
+ *   `queue_items` ([PruneResult.queueItemsDeleted]),
+ *   `events` ([PruneResult.eventsDeleted]). All eight series are created at
  *   bind time (at zero), so the tag domain is fully visible before the first prune.
  *
  * Counts are honest by construction (D20): [PruneResult] reports rows actually
@@ -100,7 +101,10 @@ public class SuspendoRetentionMetrics @JvmOverloads constructor(
         private const val PRUNED_DESCRIPTION = "Suspendo journal rows deleted by retention pruning, per table"
         private const val BASE_UNIT = "runs"
 
-        /** The [SuspendoMetrics.TABLE_TAG] domain: one entry per [PruneResult] count, in D20's table order. */
+        /**
+         * The [SuspendoMetrics.TABLE_TAG] domain: one entry per [PruneResult] count, in
+         * D20's table order — `events` joined the prune last (D21), after queue items.
+         */
         private val tableCounts: List<Pair<String, (PruneResult) -> Int>> = listOf(
             "runs" to { it.prunedRuns },
             "steps" to { it.stepsDeleted },
@@ -109,6 +113,7 @@ public class SuspendoRetentionMetrics @JvmOverloads constructor(
             "signal_waits" to { it.signalWaitsDeleted },
             "side_effects" to { it.sideEffectsDeleted },
             "queue_items" to { it.queueItemsDeleted },
+            "events" to { it.eventsDeleted },
         )
     }
 }
