@@ -1,5 +1,8 @@
 import com.vanniktech.maven.publish.MavenPublishBaseExtension
 import info.solidsoft.gradle.pitest.PitestPluginExtension
+import io.gitlab.arturbosch.detekt.Detekt
+import org.gradle.jvm.toolchain.JavaLanguageVersion
+import org.gradle.jvm.toolchain.JavaToolchainService
 
 plugins {
     kotlin("jvm") version "2.4.21" apply false
@@ -142,6 +145,30 @@ subprojects {
             verbose.set(false)
             failWhenNoMutations.set(false)
             target.second?.let { testStrengthThreshold.set(it) }
+        }
+    }
+}
+
+// Detekt (1.23.8) embeds a Kotlin compiler frontend that accepts JVM targets
+// only up to 22. Left to its own wiring, the plugin derives `--jvm-target` and
+// `--jdk-home` from the JVM Gradle runs on — so the nightly's experimental
+// JDK 25 entry dies inside the first detekt task before any code is analysed
+// ("Invalid value (25) passed to --jvm-target", run 47643669462). Pin every
+// Detekt task to a provisioned Java 21 launcher — the same toolchain
+// provisioning the plugin itself uses for its per-task conventions
+// (registerDetektTask), only with the version fixed at 21 instead of the
+// current JVM. JDK 25 still compiles and tests the code; only the analysis
+// tooling stays on a JVM detekt supports. Delete this block when detekt
+// supports newer JVMs.
+subprojects {
+    plugins.withId("io.gitlab.arturbosch.detekt") {
+        plugins.withId("java") {
+            val java21Launcher = the<JavaToolchainService>()
+                .launcherFor { languageVersion = JavaLanguageVersion.of(21) }
+            tasks.withType<Detekt>().configureEach {
+                jdkHome.set(java21Launcher.map { it.metadata.installationPath })
+                jvmTarget = "21"
+            }
         }
     }
 }
