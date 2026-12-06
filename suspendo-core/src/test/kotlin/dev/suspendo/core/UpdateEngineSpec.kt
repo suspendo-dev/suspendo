@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import dev.suspendo.test.InMemoryJournal
 import dev.suspendo.test.VirtualClock
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
