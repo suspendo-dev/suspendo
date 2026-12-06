@@ -174,7 +174,16 @@ class SuspendoRetentionAutoConfigurationSpec : FunSpec({
                 ctx.containsBean("suspendoRetentionMetrics") shouldBe true
                 runBlocking {
                     withTimeout(10.seconds) {
-                        while (journal.countPrunable(RETENTION) > 0) delay(20)
+                        // wait for the counter, not for the empty journal: the
+                        // pruner invokes its listeners after `Suspendo.prune`
+                        // returns, so the journal can already be empty while
+                        // the counter is not yet incremented
+                        while (
+                            registry.get(SuspendoMetrics.RETENTION_PRUNED_COUNTER)
+                                .tag(SuspendoMetrics.TABLE_TAG, "runs").counter().count() < 2.0
+                        ) {
+                            delay(20)
+                        }
                     }
                 }
                 // the gauge counts with the pruner's configured retention — the backlog is drained
