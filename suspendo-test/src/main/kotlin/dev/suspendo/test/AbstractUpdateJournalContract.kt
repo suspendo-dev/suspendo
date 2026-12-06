@@ -30,6 +30,9 @@ import java.util.UUID
  *
  * Payload comparisons use semantic JSON equality (D13) so normalizing backends
  * (Postgres `jsonb`) and verbatim backends (SQLite `TEXT`, in-memory) share one contract.
+ * The payload contract is any `String?` (D13 amendment, issue #191): the two literal
+ * round-trip cases pin that a plain-text update payload or reply, or one containing
+ * U+0000, is stored and answered losslessly.
  *
  * The factory may return `null` when the backend is unavailable (e.g. no Docker daemon
  * for Postgres specs) — no cases register then.
@@ -189,6 +192,37 @@ public abstract class AbstractUpdateJournalContract(
             nullReply.record.repliedAt.shouldNotBeNull()
         }
 
+        test("an update payload that is not JSON round-trips literally through consume and reply") {
+            // D13 amendment (issue #191): the payload contract is any String?,
+            // so a plain-text payload and reply must store and answer verbatim
+            val wf = newWorkflow("non-json")
+            val ref = SignalWaitRef(wf, "manager-approval")
+            val sent = journal.sendUpdate(wf, "manager-approval", UPD_NON_JSON_PAYLOAD)
+                .shouldBeInstanceOf<SendUpdateResult.Accepted>()
+
+            val resolved = journal.resolveOrRegisterWait(ref, "manager-approval", deadline = null, now = baseTime)
+            resolved.status shouldBe SignalWaitStatus.RESOLVED
+            resolved.resolvedPayload shouldBe UPD_NON_JSON_PAYLOAD
+
+            journal.recordUpdateReply(wf, "manager-approval", UPD_NON_JSON_REPLY) shouldBe UpdateReplyStatus.RECORDED
+            val replied = journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+            replied.record.replyPayload shouldBe UPD_NON_JSON_REPLY
+        }
+
+        test("an update payload and reply containing U+0000 round-trip literally") {
+            // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+            val wf = newWorkflow("nul")
+            val ref = SignalWaitRef(wf, "ping")
+            val sent = journal.sendUpdate(wf, "ping", UPD_NUL_PAYLOAD)
+                .shouldBeInstanceOf<SendUpdateResult.Accepted>()
+
+            journal.resolveOrRegisterWait(ref, "ping", deadline = null, now = baseTime).resolvedPayload shouldBe
+                UPD_NUL_PAYLOAD
+            journal.recordUpdateReply(wf, "ping", UPD_NUL_PAYLOAD) shouldBe UpdateReplyStatus.RECORDED
+            journal.lookupUpdateReply(sent.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+                .record.replyPayload shouldBe UPD_NUL_PAYLOAD
+        }
+
         test("sendUpdate rejects workflows whose run-header is COMPLETED or FAILED without inserting a row") {
             val completedWf = newWorkflow("terminal-completed")
             markTerminal(journal, completedWf, true)
@@ -211,3 +245,6 @@ public abstract class AbstractUpdateJournalContract(
 
 private const val UPD_PAYLOAD = """{"question":"approve?","amount":42}"""
 private const val UPD_OTHER_PAYLOAD = """{"question":"approve?","amount":43}"""
+private const val UPD_NON_JSON_PAYLOAD = "approved"
+private const val UPD_NON_JSON_REPLY = "yes"
+private const val UPD_NUL_PAYLOAD = "before\u0000after"

@@ -36,9 +36,9 @@ internal data class JournalRow(
      * Maps the stored row to the core protocol outcome. A RUNNING row has no
      * outcome yet; an unknown status means the row was written by something
      * other than this journal and fails loudly (corrupt-journal guard). The
-     * completed payload is unwrapped (the single read-side of the raw-payload
-     * wrapper, issue #173) so every path returning a step payload answers the
-     * exact string the body completed.
+     * completed payload is unwrapped (issue #173; every payload read unwraps
+     * since #191) so every path returning a step payload answers the exact
+     * string the body completed.
      */
     internal fun toOutcome(): StepOutcome? = when (status) {
         StepStatus.COMPLETED.name -> StepOutcome.Completed(payload?.let(::unwrapRawPayload))

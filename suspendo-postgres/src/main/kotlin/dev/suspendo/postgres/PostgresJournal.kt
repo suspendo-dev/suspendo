@@ -40,7 +40,6 @@ import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
-import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
@@ -153,7 +152,7 @@ private val FAIL_STEP = """
 
 private const val KILLED_ERROR_MESSAGE = "killed by admin"
 
-/** SQLSTATE class of the Postgres data exceptions that mean "not storable as jsonb" (issue #173). */
+/** SQLSTATE class of the Postgres data exceptions that mean "not storable as jsonb" (issues #173/#191). */
 private const val SQLSTATE_DATA_EXCEPTION_CLASS = "22"
 
 /**
@@ -332,9 +331,9 @@ private val RUN_LISTING = """
  * text (Postgres normalizes the formatting, content is preserved), while any
  * payload Postgres rejects (not valid JSON, or text containing U+0000) is
  * stored losslessly as the base64 raw-payload wrapper and unwrapped on every
- * read — the journal round-trips any `String?` (D13 amendment, issue #173). A
- * failure's detail lives in `error_message`/`retryable` columns instead of the
- * payload.
+ * read — every user-payload column round-trips any `String?` (D13 amendment,
+ * issues #173/#191). A failure's detail lives in
+ * `error_message`/`retryable` columns instead of the payload.
  *
  * Workflow run-header (issue #60 — the minimal D10 v2 run-header pulled
  * forward): the `suspendo_workflows` table records one workflow-level verdict
@@ -407,17 +406,23 @@ public class PostgresJournal(
      *
      * A payload Postgres rejects as `jsonb` (not valid JSON, or text containing
      * U+0000 — issue #173) is retried once as the lossless raw-payload wrapper
-     * ([wrapRawPayload]) inside the same transaction, so the body's result is
-     * never lost to a raw `SQLException`. A payload Postgres accepts is stored
-     * exactly as before.
+     * ([wrapRawPayload]) in a fresh transaction ([transactionWithPayload],
+     * issue #191), so the body's result is never lost to a raw `SQLException`.
+     * A payload Postgres accepts is stored exactly as before — the common path
+     * runs the same two statements it always did (the upsert, then the
+     * read-back) with no savepoint and no probe.
      *
      * An existing COMPLETED record is terminal and never overwritten; a
      * FAILED record (or a RUNNING attempt) is superseded by this completion.
      */
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
-        val recorded = transaction(dataSource) { connection ->
+        val recorded = transactionWithPayload(dataSource, outcome.payload) { connection, payload ->
             connection.prepareStatement(COMPLETE_STEP).use { statement ->
-                upsertCompletion(statement, ref, outcome.payload)
+                statement.setString(1, ref.workflowId.value)
+                statement.setString(2, ref.name)
+                statement.setString(3, payload)
+                statement.setString(4, payload)
+                statement.executeUpdate()
             }
             readOutcome(connection, ref)
         }
@@ -442,33 +447,6 @@ public class PostgresJournal(
                 statement.setInt(8, outcome.attempt)
                 statement.executeUpdate()
             }
-        }
-    }
-
-    /**
-     * Binds and executes [COMPLETE_STEP] with [payload]: the direct `jsonb`
-     * cast first, and when Postgres rejects it (any SQLSTATE class 22 data
-     * exception — issue #173), one retry with the raw-payload wrapper. The
-     * savepoint is established **before** the statement — a failed statement
-     * aborts the enclosing transaction, and only a rollback to an earlier
-     * savepoint makes it usable again; a retry that still fails surfaces as
-     * its own `SQLException`.
-     */
-    private fun upsertCompletion(statement: PreparedStatement, ref: StepRef, payload: String?) {
-        statement.setString(1, ref.workflowId.value)
-        statement.setString(2, ref.name)
-        statement.setString(3, payload)
-        statement.setString(4, payload)
-        val savepoint = statement.connection.setSavepoint()
-        try {
-            statement.executeUpdate()
-        } catch (failure: SQLException) {
-            if (!failure.sqlState.orEmpty().startsWith(SQLSTATE_DATA_EXCEPTION_CLASS)) throw failure
-            statement.connection.rollback(savepoint)
-            val wrapped = payload?.let(::wrapRawPayload)
-            statement.setString(3, wrapped)
-            statement.setString(4, wrapped)
-            statement.executeUpdate()
         }
     }
 
@@ -744,7 +722,9 @@ public class PostgresJournal(
 
     /** Guarded transition to `COMPLETED`; an existing `COMPLETED` row is terminal and untouched (D12). */
     override suspend fun completeSideEffect(ref: StepRef, payload: String?) {
-        transaction(dataSource) { connection -> updateSideEffectCompleted(connection, ref, payload) }
+        transactionWithPayload(dataSource, payload) { connection, payload ->
+            updateSideEffectCompleted(connection, ref, payload)
+        }
     }
 
     /** Records a known `FAILED` outcome; leaves an existing `COMPLETED` row untouched (D12). */
@@ -759,7 +739,7 @@ public class PostgresJournal(
         signalName: String,
         payload: String?,
         idempotencyKey: String?,
-    ): SendSignalResult = transaction(dataSource) { connection ->
+    ): SendSignalResult = transactionWithPayload(dataSource, payload) { connection, payload ->
         PostgresSignalStore.send(connection, SendSignalWrite(workflowId, signalName, payload, idempotencyKey))
     }
 
@@ -798,7 +778,7 @@ public class PostgresJournal(
         payload: String?,
         idempotencyKey: String?,
         expiresAt: Instant?,
-    ): SendUpdateResult = transaction(dataSource) { connection ->
+    ): SendUpdateResult = transactionWithPayload(dataSource, payload) { connection, payload ->
         PostgresUpdateStore.send(
             connection,
             this,
@@ -811,7 +791,7 @@ public class PostgresJournal(
         workflowId: WorkflowId,
         waitName: String,
         replyPayload: String?,
-    ): UpdateReplyStatus = transaction(dataSource) { connection ->
+    ): UpdateReplyStatus = transactionWithPayload(dataSource, replyPayload) { connection, replyPayload ->
         PostgresUpdateStore.recordReply(connection, PostgresUpdateReplyWrite(workflowId, waitName, replyPayload))
     }
 
@@ -825,7 +805,7 @@ public class PostgresJournal(
         workflowId: WorkflowId,
         eventName: String,
         payload: String?,
-    ): WorkflowEventRecord = transaction(dataSource) { connection ->
+    ): WorkflowEventRecord = transactionWithPayload(dataSource, payload) { connection, payload ->
         PostgresEventStore.publish(connection, PostgresEventWrite(workflowId, eventName, payload))
     }
 
@@ -847,7 +827,7 @@ public class PostgresJournal(
         deduplicationKey: String?,
         priority: Int,
         maxDepth: Long?,
-    ): EnqueueResult = transaction(dataSource) { connection ->
+    ): EnqueueResult = transactionWithPayload(dataSource, payload) { connection, payload ->
         PostgresQueueStore.enqueue(connection, queueName, payload, deduplicationKey, priority, maxDepth)
     }
 
@@ -1066,6 +1046,30 @@ internal suspend fun <T> transaction(dataSource: DataSource, block: (Connection)
                 rollbackAndRethrow(connection, failure)
             }
         }
+    }
+
+/**
+ * Runs [block] as one database transaction binding a user payload into its
+ * `jsonb` columns (issues #173/#191): the first run receives [payload] as
+ * given, and when Postgres rejects it with a data exception (SQLSTATE class
+ * 22 — not valid JSON, or text containing U+0000) the already-rolled-back
+ * transaction runs once more with the lossless raw-payload wrapper
+ * ([wrapRawPayload]); every read unwraps ([unwrapRawPayload]), so the round
+ * trip is exact. The block must bind only the payload it receives, so a retry
+ * re-stores the whole transaction's writes in the wrapped form. Any other
+ * SQLSTATE, or a second failure, propagates unchanged. The common path pays
+ * nothing: one transaction, no savepoint, no probe statement.
+ */
+internal suspend fun <T> transactionWithPayload(
+    dataSource: DataSource,
+    payload: String?,
+    block: (Connection, String?) -> T,
+): T =
+    try {
+        transaction(dataSource) { connection -> block(connection, payload) }
+    } catch (failure: SQLException) {
+        if (!failure.sqlState.orEmpty().startsWith(SQLSTATE_DATA_EXCEPTION_CLASS)) throw failure
+        transaction(dataSource) { connection -> block(connection, payload?.let(::wrapRawPayload)) }
     }
 
 /** Rolls back, rethrows the original failure with any rollback failure attached. */

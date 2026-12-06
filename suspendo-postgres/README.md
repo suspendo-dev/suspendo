@@ -86,11 +86,16 @@ database transaction at the default READ COMMITTED level.
   was recorded, clearing any result payload) — matching `InMemoryJournal`. An
   existing COMPLETED row is terminal: a late failure from a stale worker is a
   no-op and the recorded result stands (issue #177).
-- Payloads are `jsonb`: a payload Postgres accepts is stored as JSON text
-  (Postgres normalizes its formatting, content is preserved); anything Postgres
-  rejects — not valid JSON, or text containing U+0000 — is stored losslessly as
-  a base64 raw-payload wrapper and unwrapped on every read, so any `String?`
-  round-trips (issue #173).
+- Payloads are `jsonb` in every user-payload column — step results, signal and
+  update payloads, the wait claim's `resolved_payload` copy, event payloads,
+  queue-item payloads, and side-effect results: a payload Postgres accepts is
+  stored as JSON text (Postgres normalizes its formatting, content is
+  preserved); anything Postgres rejects — not valid JSON, or text containing
+  U+0000 — is stored losslessly as a base64 raw-payload wrapper and unwrapped
+  on every read, so any `String?` round-trips through every column (issues
+  #173/#191). The "stored as jsonb" comments in the applied migration files
+  (`V2`, `V4`, `V5`, `V9`) are historical — Flyway verifies checksums of
+  applied migrations, so the rule lives here instead of in those files.
 
 - `claimNext` / `renewLease` / `renewWorkflowLease` and `PostgresWorker`:
   workers claim due or lease-expired non-COMPLETED rows with `FOR UPDATE SKIP

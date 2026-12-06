@@ -426,7 +426,7 @@ internal object PostgresQueueStore {
         queueName = getString("queue_name"),
         deduplicationKey = getString("deduplication_key"),
         workflowId = WorkflowId(getString("workflow_id")),
-        payload = getString("payload"),
+        payload = getString("payload")?.let(::unwrapRawPayload), // callers read the exact string enqueued (issue #191)
         status = QueueItemStatus.valueOf(getString("status")),
         leasedBy = getString("leased_by"),
         leaseUntil = getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),

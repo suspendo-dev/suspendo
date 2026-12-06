@@ -34,6 +34,9 @@ import java.util.UUID
  *
  * Payload comparisons use the decoded value (D13) so normalizing backends
  * (Postgres `jsonb`) and verbatim backends (SQLite `TEXT`, in-memory) share one contract.
+ * The payload contract is any `String?` (D13 amendment, issue #191): the two literal
+ * round-trip cases pin that a plain-text payload, or one containing U+0000, is
+ * published and polled back verbatim through the raw journal API (no decode).
  *
  * [newJournal] may return `null` when the backend is unavailable (e.g. no Docker daemon
  * for Postgres specs) — no cases register then. [countEventRows] is the optional
@@ -110,6 +113,23 @@ public abstract class AbstractEventJournalContract(
             Suspendo.pollEvent<String>(j, wf, "progress").shouldNotBeNull().payload shouldBe "2"
         }
 
+        test("an event payload that is not JSON round-trips literally") {
+            // D13 amendment (issue #191): the payload contract is any String?,
+            // so a plain-text payload must publish and poll verbatim
+            val wf = newWorkflow("non-json")
+            val published = eventJournal.publishEventRecord(wf, "progress", EVT_NON_JSON_PAYLOAD)
+            published.payload shouldBe EVT_NON_JSON_PAYLOAD
+            eventJournal.pollLatestEvent(wf, "progress").shouldNotBeNull().payload shouldBe EVT_NON_JSON_PAYLOAD
+        }
+
+        test("an event payload containing U+0000 round-trips literally") {
+            // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+            val wf = newWorkflow("nul")
+            val published = eventJournal.publishEventRecord(wf, "raw", EVT_NUL_PAYLOAD)
+            published.payload shouldBe EVT_NUL_PAYLOAD
+            eventJournal.pollLatestEvent(wf, "raw").shouldNotBeNull().payload shouldBe EVT_NUL_PAYLOAD
+        }
+
         test("replay idempotency: a replayed invocation re-publishes onto the same row") {
             val wf = newWorkflow("replay")
             suspend fun runBody(): String = Suspendo.workflow(wf, j) {
@@ -130,3 +150,6 @@ public abstract class AbstractEventJournalContract(
         }
     }
 })
+
+private const val EVT_NON_JSON_PAYLOAD = "step 3 of 10 done"
+private const val EVT_NUL_PAYLOAD = "before\u0000after"

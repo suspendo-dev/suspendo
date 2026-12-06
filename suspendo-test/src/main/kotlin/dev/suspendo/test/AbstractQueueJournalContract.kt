@@ -21,6 +21,10 @@ import java.util.UUID
  *
  * Subclasses supply [newJournal] (returning `null` when the backend is unavailable, e.g.
  * Docker absent) and an optional [advanceTime] hook for lease-expiry tests.
+ *
+ * The payload contract is any `String?` (D13 amendment, issue #191): two literal
+ * round-trip cases pin that a plain-text payload, or one containing U+0000, is
+ * enqueued, claimed, and listed verbatim.
  */
 public abstract class AbstractQueueJournalContract(
     private val newJournal: () -> QueueJournal?,
@@ -319,6 +323,31 @@ public abstract class AbstractQueueJournalContract(
                 journal.requeueItem(QueueItemId(999_999_999L)) shouldBe RequeueResult.NOT_FOUND
             }
 
+            test("a queue item payload that is not JSON round-trips literally") {
+                // D13 amendment (issue #191): the payload contract is any String?,
+                // so a plain-text payload must enqueue, claim, and list verbatim
+                val journal = checkNotNull(newJournal())
+                val q = "raw-${UUID.randomUUID()}"
+                journal.enqueue(q, QUEUE_NON_JSON_PAYLOAD).shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                journal.listQueueItems(q).single().payload shouldBe QUEUE_NON_JSON_PAYLOAD
+                val claimed = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                    .shouldNotBeNull()
+                claimed.payload shouldBe QUEUE_NON_JSON_PAYLOAD
+            }
+
+            test("a queue item payload containing U+0000 round-trips literally") {
+                // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+                val journal = checkNotNull(newJournal())
+                val q = "nul-${UUID.randomUUID()}"
+                journal.enqueue(q, QUEUE_NUL_PAYLOAD).shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                val claimed = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                    .shouldNotBeNull()
+                claimed.payload shouldBe QUEUE_NUL_PAYLOAD
+                journal.getQueueItem(claimed.itemId).shouldNotBeNull().payload shouldBe QUEUE_NUL_PAYLOAD
+            }
+
             test("countQueueItems counts items per queue and status without listing rows") {
                 val journal = checkNotNull(newJournal())
                 val q1 = "count-a-${UUID.randomUUID()}"
@@ -380,3 +409,6 @@ public abstract class AbstractQueueJournalContract(
         }
     }
 }
+
+private const val QUEUE_NON_JSON_PAYLOAD = "ship it"
+private const val QUEUE_NUL_PAYLOAD = "before\u0000after"
