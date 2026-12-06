@@ -61,11 +61,12 @@ The build must stay **green** before every push:
 - Heavy checks, what gates what: the **required** entries are the ubuntu/JDK
   21 build and every module's mutation floor. The **report-only** entries are
   the experimental builds (ubuntu/JDK 25, Windows — no Docker there, so the
-  Postgres specs are skipped on purpose) and the flake repeater (three
-  modules' suites, five runs each). The orchestrator reads the latest
-  *Heavy checks* run every cycle: a failed required entry is a bug in the
-  code or the tests and gets an issue immediately; a failed report-only entry
-  gets a test issue in the current test-strength milestone.
+  Postgres specs are skipped on purpose), the flake repeater (three modules'
+  suites, five runs each) and the action-pin audit. The orchestrator reads the
+  latest *Heavy checks* run every cycle: a failed required entry is a bug in
+  the code or the tests and gets an issue immediately; a failed report-only
+  entry gets a test issue in the current test-strength milestone, or — for
+  the pin audit — a by-hand bump (see *Dependencies*).
 - Mutation testing: `./gradlew :<module>:pitest` (not part of `build`). The
   plugin and the per-module test-strength floors live in one place, the
   `mutationTargets` map in the root `build.gradle.kts`. A failed floor means
@@ -133,9 +134,38 @@ generate `./gradlew` if it is missing.
 
 - root `build.gradle.kts`, `settings.gradle.kts` (add a module only if your
   issue says so, then note it in the PR)
-- `.github/` workflows and templates, `.github/dependabot.yml`,
+- `.github/` workflows, scripts and templates, `.github/dependabot.yml`,
   `config/detekt/detekt.yml`
 - `AGENTS.md`, this section, milestone/label administration
+
+### Dependencies
+
+**Patch updates** (Dependabot, `app/dependabot`) are automation, not external
+contributions — the orchestrator merges them. The configuration
+(`.github/dependabot.yml`) lets **patch** updates of the library's Gradle
+dependencies through only; the docs repository also takes minor updates of
+its pip toolchain. Before merging, check three things: the diff shows nothing
+but version strings, the upstream release notes mention no behaviour change,
+and CI is green. Anything else is not a plain patch — close it and file an
+issue.
+
+**Minor and major upgrades** (a Kotlin or Spring Boot line, a new major of
+the docs theme) change what users get or how the build behaves: deliberate
+tasks with an issue, a changelog reading, the docs in the same change, and
+the heavy checks before release.
+
+**Workflow actions are bumped by hand** — Dependabot is not used for
+`github-actions`: for a SHA pin it proposed a commit that carries no release
+tag (suspendo-dev/suspendo-docs#95, 2026-12-06). A pin is always the commit a
+release tag points to, with the version in a trailing comment
+(`@<sha> # v4.4.4`). Procedure: run the audit
+(`node .github/scripts/action-pins.mjs .github/workflows/*.yml` — the nightly
+run reports it), then for each pin that is behind resolve the newest release
+of the same major line with
+`git ls-remote https://github.com/<owner>/<repo> "refs/tags/vX.Y.Z^{}"`
+(the `^{}` line is the commit; an annotated tag's own SHA is not a commit),
+and update the pin and its comment in one reviewed pull request per
+repository. A new major of an action is an upgrade task, not a bump.
 
 ### Release secrets
 
@@ -175,18 +205,6 @@ admin-bypass an external PR; if one arrives, label it and notify the owner.
 approval required, force-push and deletion disabled. The orchestrator retains
 an admin bypass for internal hotfixes and internal PR merges — use it
 sparingly and never for external contributions.
-
-**Dependabot PRs** (`app/dependabot`) are automation, not external
-contributions, and the orchestrator merges them — under two conditions: the
-configuration (`.github/dependabot.yml`) only lets **patch** updates through
-for the library's dependencies (minor and major upgrades are deliberate tasks
-with an issue, a changelog reading and the heavy checks — a Kotlin or Spring
-Boot line changes what users get), and the diff must show nothing but version
-strings (a SHA pin with its version comment for actions). Read the upstream
-release notes of the bump before merging; anything beyond a version string in
-the diff means it is not a plain patch — stop and file an issue instead. The
-docs and examples repositories accept minor updates of tooling and actions
-(major versions ignored there too), same review.
 
 Merging mechanics: `gh pr merge <N> --squash --admin` — do **NOT** pass
 `--delete-branch` in the same call: when the merge is rejected (e.g. "head

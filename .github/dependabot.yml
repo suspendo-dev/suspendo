@@ -1,9 +1,15 @@
-# Dependabot keeps dependencies and workflow actions current. It proposes
-# PATCH updates only, one grouped pull request per ecosystem per week: a patch
-# is merged by the orchestrator on green CI (AGENTS.md, "Dependencies"). A
-# minor or major upgrade (a Kotlin or Spring Boot line, a new action major)
-# changes what users get or how the build behaves, so it is a deliberate task
-# with an issue, a changelog reading and the heavy checks — never a drive-by.
+# Dependabot keeps the library's dependencies current. It proposes PATCH
+# updates only, one grouped pull request per week: a patch is merged by the
+# orchestrator on green CI (AGENTS.md, "Merge policy"). A minor or major
+# upgrade (a Kotlin or Spring Boot line) changes what users get, so it is a
+# deliberate task with an issue, a changelog reading and the heavy checks —
+# never a drive-by.
+#
+# Workflow actions are deliberately absent: they are pinned to release commit
+# SHAs and bumped by hand from the release tag. Dependabot's first proposal
+# for a SHA pin (suspendo-dev/suspendo-docs#95) was a commit that carries no
+# release tag. The nightly run audits the pins instead:
+# node .github/scripts/action-pins.mjs .github/workflows/*.yml
 version: 2
 updates:
   - package-ecosystem: gradle
@@ -18,15 +24,3 @@ updates:
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major", "version-update:semver-minor"]
-  - package-ecosystem: github-actions
-    directory: /
-    schedule:
-      interval: weekly
-      day: monday
-    open-pull-requests-limit: 2
-    groups:
-      actions:
-        patterns: ["*"]
-    ignore:
-      - dependency-name: "*"
-        update-types: ["version-update:semver-major"]
