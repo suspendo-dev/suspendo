@@ -357,7 +357,7 @@ private val RUN_LISTING = """
 // capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
 // ScheduleJournal, SignalJournal, QueueJournal, UpdateJournal, EventJournal, and RetentionOps.
 @Suppress("TooManyFunctions", "LargeClass")
-public class PostgresJournal(
+public open class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
@@ -543,7 +543,7 @@ public class PostgresJournal(
     }
 
     /** Extends any active non-terminal step lease for [workflowId] still owned by [claimant]. */
-    public suspend fun renewWorkflowLease(
+    public open suspend fun renewWorkflowLease(
         workflowId: WorkflowId,
         claimant: WorkerId = workerId,
         duration: Duration = leaseDuration,
