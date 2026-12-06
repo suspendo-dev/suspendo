@@ -41,14 +41,29 @@ public class PostgresWorker(
             PostgresJournal(journal.dataSource, journal.workerId, policy.leaseDuration)
         }
 
-    /** Claims at most one due/expired run and replays it with a bounded lease heartbeat. */
+    /**
+     * Claims at most one due/expired run and replays it with a bounded lease
+     * heartbeat. A failed renewal never aborts the replayed run (issue #179):
+     * the heartbeat keeps ticking — the next tick may succeed — and if
+     * renewals keep failing until the lease expires, another worker adopts
+     * the run (the documented at-least-once contract). Unlike [run] there is
+     * no error callback here, so a renewal failure is only observable as a
+     * stale lease.
+     */
     public suspend fun adoptOnce(): ClaimedRun? {
         val claimed = executionJournal.claimNext(executionJournal.workerId, policy.leaseDuration) ?: return null
         runWithHeartbeat(claimed.workflowId)
         return claimed
     }
 
-    /** Polls and adopts runs until cancelled, pausing [LeasePolicy.adoptionInterval] when idle or on error. */
+    /**
+     * Polls and adopts runs until cancelled, pausing [LeasePolicy.adoptionInterval]
+     * when idle or on error. A failed heartbeat renewal never aborts the adopted
+     * run (issue #179): the failure is reported through [onError] and the
+     * heartbeat keeps ticking — the next tick may succeed. If renewals keep
+     * failing until the lease expires, another worker adopts the run (the
+     * documented at-least-once contract).
+     */
     public suspend fun run(onError: (WorkflowId, Throwable) -> Unit = { _, _ -> }) {
         while (currentCoroutineContext().isActive) {
             if (!adoptSafely(onError)) awaitInterval(policy.adoptionInterval)
@@ -57,7 +72,7 @@ public class PostgresWorker(
 
     private suspend fun adoptSafely(onError: (WorkflowId, Throwable) -> Unit): Boolean {
         val claimed = executionJournal.claimNext(executionJournal.workerId, policy.leaseDuration) ?: return false
-        val outcome = runCatching { runWithHeartbeat(claimed.workflowId) }
+        val outcome = runCatching { runWithHeartbeat(claimed.workflowId, onError) }
         outcome.onFailure { cause ->
             if (cause is CancellationException) throw cause
             onError(claimed.workflowId, cause)
@@ -65,11 +80,25 @@ public class PostgresWorker(
         return outcome.isSuccess
     }
 
-    private suspend fun runWithHeartbeat(workflowId: WorkflowId) = coroutineScope {
+    private suspend fun runWithHeartbeat(
+        workflowId: WorkflowId,
+        onError: (WorkflowId, Throwable) -> Unit = { _, _ -> },
+    ) = coroutineScope {
         val heartbeat = launch {
             while (isActive) {
                 awaitInterval(policy.heartbeatInterval)
-                executionJournal.renewWorkflowLease(workflowId, executionJournal.workerId, policy.leaseDuration)
+                runCatching {
+                    executionJournal.renewWorkflowLease(workflowId, executionJournal.workerId, policy.leaseDuration)
+                }.onFailure { cause ->
+                    // One failed renewal never aborts a healthy in-flight run
+                    // (issue #179): report it to the host and keep ticking —
+                    // the next tick may succeed. If renewals keep failing until
+                    // the lease expires, another worker adopts the run (the
+                    // documented at-least-once contract). Cancellation still
+                    // stops the heartbeat immediately.
+                    if (cause is CancellationException) throw cause
+                    onError(workflowId, cause)
+                }
             }
         }
         try {
