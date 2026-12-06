@@ -3,6 +3,7 @@ package dev.suspendo.postgres
 import dev.suspendo.core.Suspendo
 import dev.suspendo.core.WorkflowContext
 import dev.suspendo.core.WorkflowId
+import dev.suspendo.core.WorkflowYieldedException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -48,21 +49,28 @@ public class PostgresWorker(
      * renewals keep failing until the lease expires, another worker adopts
      * the run (the documented at-least-once contract). Unlike [run] there is
      * no error callback here, so a renewal failure is only observable as a
-     * stale lease.
+     * stale lease. A replay that yields (a durable wait, issue #180) returns
+     * the claim normally — a sleeping run is not a failure; every other
+     * replay failure still propagates to the caller.
      */
     public suspend fun adoptOnce(): ClaimedRun? {
         val claimed = executionJournal.claimNext(executionJournal.workerId, policy.leaseDuration) ?: return null
-        runWithHeartbeat(claimed.workflowId)
+        runCatching { runWithHeartbeat(claimed.workflowId) }.onFailure { cause ->
+            if (cause !is WorkflowYieldedException) throw cause
+        }
         return claimed
     }
 
     /**
      * Polls and adopts runs until cancelled, pausing [LeasePolicy.adoptionInterval]
-     * when idle or on error. A failed heartbeat renewal never aborts the adopted
-     * run (issue #179): the failure is reported through [onError] and the
-     * heartbeat keeps ticking — the next tick may succeed. If renewals keep
-     * failing until the lease expires, another worker adopts the run (the
-     * documented at-least-once contract).
+     * when idle or on error. A replay that yields (a durable wait — `delayUntil`
+     * or `awaitSignal`, issue #180) is a sleeping run, not a failed one: no
+     * [onError] call and no pause — the journaled wait is what wakes the run.
+     * A failed heartbeat renewal never aborts the adopted run (issue #179):
+     * the failure is reported through [onError] and the heartbeat keeps
+     * ticking — the next tick may succeed. If renewals keep failing until the
+     * lease expires, another worker adopts the run (the documented
+     * at-least-once contract).
      */
     public suspend fun run(onError: (WorkflowId, Throwable) -> Unit = { _, _ -> }) {
         while (currentCoroutineContext().isActive) {
@@ -72,12 +80,24 @@ public class PostgresWorker(
 
     private suspend fun adoptSafely(onError: (WorkflowId, Throwable) -> Unit): Boolean {
         val claimed = executionJournal.claimNext(executionJournal.workerId, policy.leaseDuration) ?: return false
-        val outcome = runCatching { runWithHeartbeat(claimed.workflowId, onError) }
-        outcome.onFailure { cause ->
-            if (cause is CancellationException) throw cause
-            onError(claimed.workflowId, cause)
-        }
-        return outcome.isSuccess
+        return runCatching { runWithHeartbeat(claimed.workflowId, onError) }.fold(
+            onSuccess = { true },
+            onFailure = { cause ->
+                when (cause) {
+                    is CancellationException -> throw cause
+                    // A yielded run is asleep, not failed (issue #180): the
+                    // journaled wait is what wakes it — no onError, and the
+                    // loop keeps polling instead of idling, the same special
+                    // case the queue and schedule pollers make at their
+                    // invocation boundaries.
+                    is WorkflowYieldedException -> true
+                    else -> {
+                        onError(claimed.workflowId, cause)
+                        false
+                    }
+                }
+            },
+        )
     }
 
     private suspend fun runWithHeartbeat(
