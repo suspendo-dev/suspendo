@@ -38,7 +38,15 @@ jobs:
             os: ubuntu-latest
             java: "25"
             experimental: true
-            gradleArgs: build jacocoTestReport
+            # detekt is excluded: #219 pins the Detekt tasks' --jdk-home/--jvm-target
+            # to Java 21, but detekt 1.23.8's default invoker runs IN-PROCESS on the
+            # daemon JVM (only its Worker-API fork mode could move it, and it
+            # exposes no executable hook — verified against the plugin sources in
+            # #204), so the analysis still dies on a JDK 25 daemon. The entry's
+            # signal is compile-and-test forward compatibility; the analysis
+            # tooling is JDK 21's job. Drop the excludes when detekt supports
+            # running on newer JVMs.
+            gradleArgs: build jacocoTestReport -x detekt -x detektTest
           # GitHub's Windows runners have no Docker, so the Postgres specs and
           # their coverage floor are skipped there on purpose (issue #187 makes
           # that skip explicit instead of silent).
