@@ -207,6 +207,9 @@ class SuspendoRetentionAutoConfigurationSpec : FunSpec({
                     .tag(SuspendoMetrics.TABLE_TAG, "runs").counter().count() shouldBe 2.0
                 registry.get(SuspendoMetrics.RETENTION_PRUNED_COUNTER)
                     .tag(SuspendoMetrics.TABLE_TAG, "steps").counter().count() shouldBe 2.0
+                // the events series (#222) rides along on every prune; these runs published none
+                registry.get(SuspendoMetrics.RETENTION_PRUNED_COUNTER)
+                    .tag(SuspendoMetrics.TABLE_TAG, "events").counter().count() shouldBe 0.0
             }
     }
 

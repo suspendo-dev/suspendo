@@ -91,14 +91,21 @@ class SuspendoRetentionMetricsSpec : FunSpec({
         val binder = SuspendoRetentionMetrics(journal, RETENTION)
         binder.bindTo(registry)
 
-        // all seven table series exist at zero before the first prune
-        registry.get(SuspendoMetrics.RETENTION_PRUNED_COUNTER).counters().shouldHaveSize(7)
-        listOf("runs", "steps", "timers", "signals", "signal_waits", "side_effects", "queue_items")
+        // all eight table series exist at zero before the first prune
+        registry.get(SuspendoMetrics.RETENTION_PRUNED_COUNTER).counters().shouldHaveSize(8)
+        listOf("runs", "steps", "timers", "signals", "signal_waits", "side_effects", "queue_items", "events")
             .forEach { table -> prunedCounter(registry, table).count() shouldBe 0.0 }
 
         seedPrunableRuns(journal, clock)
+        // two outbound event rows on wf-1 (D21): the prune deletes them with the
+        // run, so the events series increments by a known non-zero count
+        runBlocking {
+            journal.publishEventRecord(WorkflowId("wf-1"), "charged", """{"amount":42}""")
+            journal.publishEventRecord(WorkflowId("wf-1"), "notified", null)
+        }
         val result = runBlocking { journal.prune(RETENTION, 100) }
         result.prunedRuns shouldBe 2
+        result.eventsDeleted shouldBe 2
         binder.incrementPruned(result) // what the prune loop reports through SuspendoPruneListener
 
         prunedCounter(registry, "runs").count() shouldBe 2.0
@@ -108,6 +115,7 @@ class SuspendoRetentionMetricsSpec : FunSpec({
         prunedCounter(registry, "signal_waits").count() shouldBe 0.0
         prunedCounter(registry, "side_effects").count() shouldBe 0.0
         prunedCounter(registry, "queue_items").count() shouldBe 0.0
+        prunedCounter(registry, "events").count() shouldBe 2.0
     }
 
     test("counter maps every PruneResult count to its table tag and accumulates") {
@@ -142,6 +150,7 @@ class SuspendoRetentionMetricsSpec : FunSpec({
         counter("signal_waits").count() shouldBe 10.0
         counter("side_effects").count() shouldBe 12.0
         counter("queue_items").count() shouldBe 14.0
+        counter("events").count() shouldBe 16.0
     }
 
     test("a journal without RetentionOps fails fast and registers nothing") {
