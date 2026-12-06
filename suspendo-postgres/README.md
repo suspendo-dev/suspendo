@@ -112,7 +112,10 @@ database transaction at the default READ COMMITTED level.
   `PostgresJournalRowSemanticsSpec`, `PostgresJournalConcurrencySpec`,
   `PostgresLeaseRecoverySpec`) start a real Postgres 18 via Testcontainers and
   therefore **require a running Docker daemon**. Without Docker they register
-  no tests and the build stays green; CI (ubuntu runners with Docker) always
-  executes them. Where the skip is not acceptable (CI, or a local check that
-  the Postgres suite really ran), set `SUSPENDO_REQUIRE_DOCKER=true`: then a
-  missing Docker daemon fails the build loudly instead of skipping silently.
+  no tests, the test task runs the two unit specs only (12 tests today), and
+  the JaCoCo coverage floor skips such skeleton runs — so the build stays
+  green with unit coverage; the floor is enforced where the real suite runs
+  (CI, ubuntu runners with Docker, always executes them). Where the skip is
+  not acceptable (CI, or a local check that the Postgres suite really ran),
+  set `SUSPENDO_REQUIRE_DOCKER=true`: then a missing Docker daemon fails the
+  build loudly instead of skipping silently.
