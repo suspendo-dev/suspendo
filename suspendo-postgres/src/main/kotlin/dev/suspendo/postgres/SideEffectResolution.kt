@@ -69,33 +69,44 @@ internal class PostgresSideEffectResolutionOps(
         }
     }
 
+    // resolveCompleted binds the payload's jsonb cast, so the lease-guarded
+    // transition runs in the payload-retry transaction (issue #191); resolveFailed
+    // and allowRetry bind no payload column and keep the plain transaction.
     override suspend fun resolveCompleted(ref: StepRef, payload: String?): SideEffectResolutionResult =
-        resolveGuarded(ref) { connection -> updateSideEffectCompleted(connection, ref, payload) }
+        transactionWithPayload(dataSource, payload) { connection, payload ->
+            resolveGuarded(connection, ref) { updateSideEffectCompleted(connection, ref, payload) }
+        }
 
     override suspend fun resolveFailed(ref: StepRef, message: String?): SideEffectResolutionResult =
-        resolveGuarded(ref) { connection -> updateSideEffectFailed(connection, ref, message) }
+        transaction(dataSource) { connection ->
+            resolveGuarded(connection, ref) { updateSideEffectFailed(connection, ref, message) }
+        }
 
     override suspend fun allowRetry(ref: StepRef): SideEffectResolutionResult =
-        resolveGuarded(ref) { connection ->
-            connection.prepareStatement(DELETE_UNKNOWN_SIDE_EFFECT).use { statement ->
-                statement.setString(1, ref.workflowId.value)
-                statement.setString(2, ref.name)
-                statement.executeUpdate()
+        transaction(dataSource) { connection ->
+            resolveGuarded(connection, ref) {
+                connection.prepareStatement(DELETE_UNKNOWN_SIDE_EFFECT).use { statement ->
+                    statement.setString(1, ref.workflowId.value)
+                    statement.setString(2, ref.name)
+                    statement.executeUpdate()
+                }
             }
         }
 
-    private suspend fun resolveGuarded(
+    /** The lease-guarded verdict on the caller's transaction; [apply] applies the guarded transition. */
+    private fun resolveGuarded(
+        connection: Connection,
         ref: StepRef,
-        apply: (Connection) -> Unit,
-    ): SideEffectResolutionResult = transaction(dataSource) { connection ->
+        apply: () -> Unit,
+    ): SideEffectResolutionResult {
         val hasLiveLease = lockAndCheckLiveLease(connection, ref.workflowId.value)
         val status = lockAndReadStatus(connection, ref)
-        when {
+        return when {
             status == null -> SideEffectResolutionResult.NOT_FOUND
             status != SideEffectStatus.INTENT_RECORDED.name -> SideEffectResolutionResult.ALREADY_RESOLVED
             hasLiveLease -> SideEffectResolutionResult.LIVE_LEASE
             else -> {
-                apply(connection)
+                apply()
                 SideEffectResolutionResult.RESOLVED
             }
         }

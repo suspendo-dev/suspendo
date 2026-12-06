@@ -249,12 +249,15 @@ internal object PostgresSignalStore {
             statement.executeUpdate()
         }
         connection.prepareStatement(RESOLVE_WAIT).use { statement ->
+            // the stored text is copied column-to-column, bound as stored — unwrapping
+            // it first would put non-JSON text into the jsonb column (issue #191)
             statement.setString(1, payload)
             statement.setString(2, wait.ref.workflowId.value)
             statement.setString(3, wait.ref.waitName)
             statement.executeUpdate()
         }
-        return wait.copy(status = SignalWaitStatus.RESOLVED, resolvedPayload = payload)
+        // the record returned to the caller carries the unwrapped string
+        return wait.copy(status = SignalWaitStatus.RESOLVED, resolvedPayload = payload?.let(::unwrapRawPayload))
     }
 
     private fun tryTimeoutWait(connection: Connection, wait: SignalWaitRecord, now: Instant): Boolean {
@@ -295,7 +298,7 @@ private fun ResultSet.toSignalRecord(): SignalRecord = SignalRecord(
     workflowId = WorkflowId(getString("workflow_id")),
     signalName = getString("signal_name"),
     idempotencyKey = getString("idempotency_key"),
-    payload = getString("payload"),
+    payload = getString("payload")?.let(::unwrapRawPayload), // callers read the exact string sent (issue #191)
     status = SignalRowCodec.parseSignalStatus(getString("status")),
     consumedByWait = getString("consumed_by_wait"),
 )
@@ -305,5 +308,5 @@ private fun ResultSet.toSignalWaitRecord(): SignalWaitRecord = SignalWaitRecord(
     signalName = getString("signal_name"),
     deadline = getObject("deadline", OffsetDateTime::class.java)?.toInstant(),
     status = SignalRowCodec.parseWaitStatus(getString("status")),
-    resolvedPayload = getString("resolved_payload"),
+    resolvedPayload = getString("resolved_payload")?.let(::unwrapRawPayload), // callers read the exact string sent
 )

@@ -23,7 +23,10 @@ import java.util.UUID
  *
  * Completed payload comparisons use semantic JSON equality (D13) so normalizing
  * backends (Postgres `jsonb`) and verbatim backends (SQLite `TEXT`, in-memory)
- * share one contract; byte-exact format assertions stay backend-specific.
+ * share one contract; byte-exact format assertions stay backend-specific. The
+ * payload contract is any `String?` (D13 amendment, issue #191): the two literal
+ * round-trip cases pin that a plain-text payload, or one containing U+0000, is
+ * completed and looked up losslessly.
  *
  * The factory may return `null` when the backend is unavailable (e.g. no Docker
  * daemon for Postgres specs) — no cases register then.
@@ -89,6 +92,27 @@ public abstract class AbstractSideEffectJournalContract(
 
             journal.lookupSideEffect(ref).shouldNotBeNull().copy(createdAt = null) shouldBe
                 SideEffectRecord(ref, "key-null", SideEffectStatus.COMPLETED, payload = null, errorMessage = null)
+        }
+
+        test("a side-effect payload that is not JSON round-trips literally") {
+            // D13 amendment (issue #191): the payload contract is any String?,
+            // so a plain-text payload must complete and look up verbatim
+            val ref = newRef("notify")
+            journal.recordIntent(ref, "key-raw")
+            journal.completeSideEffect(ref, SE_NON_JSON_PAYLOAD)
+
+            val recorded = journal.lookupSideEffect(ref).shouldNotBeNull()
+            recorded.status shouldBe SideEffectStatus.COMPLETED
+            recorded.payload shouldBe SE_NON_JSON_PAYLOAD
+        }
+
+        test("a side-effect payload containing U+0000 round-trips literally") {
+            // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+            val ref = newRef("split")
+            journal.recordIntent(ref, "key-nul")
+            journal.completeSideEffect(ref, SE_NUL_PAYLOAD)
+
+            journal.lookupSideEffect(ref).shouldNotBeNull().payload shouldBe SE_NUL_PAYLOAD
         }
 
         test("COMPLETED is terminal — duplicate completion, failure, and recordIntent never overwrite it") {
@@ -205,3 +229,5 @@ public abstract class AbstractSideEffectJournalContract(
 
 private const val SE_COMPACT_PAYLOAD = """{"currency":"EUR","amount":42}"""
 private const val SE_OTHER_PAYLOAD = """{"amount":99}"""
+private const val SE_NON_JSON_PAYLOAD = "verified sent"
+private const val SE_NUL_PAYLOAD = "before\u0000after"

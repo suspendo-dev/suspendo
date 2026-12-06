@@ -170,7 +170,7 @@ private fun ResultSet.toUpdateReplyLookup(): UpdateReplyLookup {
             updateId = getLong("signal_id"),
             workflowId = WorkflowId(getString("workflow_id")),
             waitName = waitName,
-            replyPayload = getString("reply_payload"),
+            replyPayload = getString("reply_payload")?.let(::unwrapRawPayload), // callers read the exact reply (issue #191)
             repliedAt = repliedAt,
         ),
     )

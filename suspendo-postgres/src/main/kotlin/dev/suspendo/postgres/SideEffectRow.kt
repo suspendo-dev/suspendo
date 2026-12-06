@@ -112,7 +112,7 @@ internal fun ResultSet.toSideEffectRow(): SideEffectRow = SideEffectRow(
     stepName = getString("step_name"),
     idempotencyKey = getString("idempotency_key"),
     status = getString("status"),
-    payload = getString("payload"),
+    payload = getString("payload")?.let(::unwrapRawPayload), // callers read the exact string resolved (issue #191)
     errorMessage = getString("error_message"),
     createdAt = getObject("created_at", OffsetDateTime::class.java)?.toInstant(),
 )

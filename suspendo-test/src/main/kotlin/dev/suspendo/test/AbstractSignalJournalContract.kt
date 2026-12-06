@@ -24,7 +24,10 @@ import java.util.UUID
  *
  * Payload comparisons use semantic JSON equality (D13) so normalizing backends
  * (Postgres `jsonb`) and verbatim backends (SQLite `TEXT`, in-memory) share one
- * contract; byte-exact format assertions stay backend-specific.
+ * contract; byte-exact format assertions stay backend-specific. The payload
+ * contract is any `String?` (D13 amendment, issue #191): the two literal
+ * round-trip cases pin that a plain-text signal, or one containing U+0000, is
+ * stored, consumed, and listed losslessly.
  *
  * The factory may return `null` when the backend is unavailable (e.g. no Docker daemon
  * for Postgres specs) — no cases register then.
@@ -194,6 +197,31 @@ public abstract class AbstractSignalJournalContract(
             resolved.resolvedPayload.shouldBeNull()
         }
 
+        test("a signal payload that is not JSON round-trips literally") {
+            // D13 amendment (issue #191): the payload contract is any String?,
+            // so a plain-text signal must store, consume, and list verbatim
+            val wf = newWorkflow("non-json")
+            val ref = SignalWaitRef(wf, "approval")
+
+            journal.sendSignal(wf, "approval", SIG_NON_JSON_PAYLOAD).shouldBeInstanceOf<SendSignalResult.Accepted>()
+            journal.listSignals(wf, "approval").single().payload shouldBe SIG_NON_JSON_PAYLOAD
+
+            val resolved = journal.resolveOrRegisterWait(ref, "approval", deadline = null, now = baseTime)
+            resolved.status shouldBe SignalWaitStatus.RESOLVED
+            resolved.resolvedPayload shouldBe SIG_NON_JSON_PAYLOAD
+        }
+
+        test("a signal payload containing U+0000 round-trips literally") {
+            // U+0000 is unrepresentable in Postgres text/json — exact bytes back
+            val wf = newWorkflow("nul")
+            val ref = SignalWaitRef(wf, "ping")
+
+            journal.sendSignal(wf, "ping", SIG_NUL_PAYLOAD).shouldBeInstanceOf<SendSignalResult.Accepted>()
+            journal.listSignals(wf, "ping").single().payload shouldBe SIG_NUL_PAYLOAD
+            journal.resolveOrRegisterWait(ref, "ping", deadline = null, now = baseTime).resolvedPayload shouldBe
+                SIG_NUL_PAYLOAD
+        }
+
         test("sendSignal rejects workflows whose run-header is COMPLETED or FAILED without inserting a row") {
             val completedWf = newWorkflow("terminal-completed")
             markTerminal(journal, completedWf, true)
@@ -235,3 +263,5 @@ public abstract class AbstractSignalJournalContract(
 
 private const val SIG_COMPACT_PAYLOAD = """{"reviewer":"alice","approved":true}"""
 private const val SIG_OTHER_PAYLOAD = """{"reviewer":"bob","approved":false}"""
+private const val SIG_NON_JSON_PAYLOAD = "approved"
+private const val SIG_NUL_PAYLOAD = "before\u0000after"

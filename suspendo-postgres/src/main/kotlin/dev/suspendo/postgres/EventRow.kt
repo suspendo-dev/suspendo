@@ -93,6 +93,6 @@ internal object PostgresEventStore {
 private fun ResultSet.toWorkflowEventRecord(): WorkflowEventRecord = WorkflowEventRecord(
     workflowId = WorkflowId(getString("workflow_id")),
     eventName = getString("event_name"),
-    payload = getString("payload"),
+    payload = getString("payload")?.let(::unwrapRawPayload), // callers read the exact string published (issue #191)
     publishedAt = getObject("published_at", OffsetDateTime::class.java).toInstant(),
 )
