@@ -20,8 +20,14 @@ import org.springframework.boot.context.properties.ConfigurationProperties
 public class SuspendoProperties {
 
     /**
-     * Number of worker coroutines pulling work; the `suspendo.workers`
-     * property, 4 by default (matches [dev.suspendo.spring.SuspendoSettings]).
+     * Number of placeholder worker coroutines the lifecycle starts — the
+     * hosts start no adoption loop today: these coroutines poll a stub that
+     * always reports "no work", so no orphaned run is adopted by the
+     * starter itself; a host that wants crash recovery runs `PostgresWorker`
+     * (`suspendo-postgres`) itself, as the examples do. `workers` currently
+     * sizes only these placeholder coroutines and the shutdown drain. The
+     * `suspendo.workers` property, 4 by default (matches
+     * [dev.suspendo.spring.SuspendoSettings]).
      */
     public var workers: Int = 4
 

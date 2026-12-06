@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **KDoc and the docs site tell the truth about `workers`** — the hosts (Ktor plugin, Spring lifecycle, Boot starter) start no adoption loop: the `workers` coroutines poll a stub that always reports "no work", so installing the plugin or starter never pulls from the journal and never adopts an orphaned run. The shipped text now says so, points hosts that want crash recovery at `PostgresWorker` (as the examples already run it), and states that `workers` today sizes only the placeholder coroutines and the shutdown drain ([#181](https://github.com/suspendo-dev/suspendo/issues/181)).
+
 ### Fixed
 
 - **`fail` no longer overwrites a COMPLETED step on any journal** — the `FAIL_STEP` upserts on Postgres and SQLite now carry the same `status <> 'COMPLETED'` guard `COMPLETE_STEP` and `MARK_RUNNING` already had, and both in-memory journals keep a recorded `StepOutcome.Completed`: a late failure from a stale worker (its lease expired while it was still running and another worker completed the step) can no longer erase the recorded result and force the next adoption to re-execute the step — the winner's verdict stands ([#177](https://github.com/suspendo-dev/suspendo/issues/177)).

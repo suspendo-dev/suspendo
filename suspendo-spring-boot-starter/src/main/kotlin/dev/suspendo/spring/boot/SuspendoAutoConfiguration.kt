@@ -194,10 +194,12 @@ public class SuspendoAutoConfiguration {
     ): SuspendoLifecycle = SuspendoLifecycle(
         journal = journal,
         settings = settings,
-        // TEMPORARY slice-1 poll stub: the engine claim protocol on
-        // Journal has not landed yet. Identical to the stub in
-        // SuspendoSpringConfig — it is replaced there once, here once,
-        // when the protocol lands.
+        // No adoption loop: the claim protocol itself has landed (design
+        // notes D5, PostgresWorker) but the hosts wire none of it — a host
+        // that wants crash recovery runs PostgresWorker itself. Slotting a
+        // real claim loop in means replacing this lambda only — identical to
+        // the stub in SuspendoSpringConfig and the ktor plugin; implementing
+        // or removing `workers` is the open decision tracked in issue #181.
         poll = { false },
         pollers = pollers,
     )

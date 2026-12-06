@@ -19,14 +19,14 @@ import kotlin.time.Duration.Companion.milliseconds
  * [poll] in a loop, running inside a dedicated supervised scope so a worker
  * failure never cancels its siblings and nothing leaks into the caller's
  * context. Same shape as the ktor plugin's host of the same name — the Spring
- * lifecycle and this implementation are deliberately parallel so the real
- * engine claim protocol slots into both the same way.
+ * lifecycle and this implementation are deliberately parallel.
  *
- * TEMPORARY slice-1 stub: [poll] currently reports "no work" (constructed by
- * [SuspendoSpringConfig]); the claim protocol on
- * [dev.suspendo.core.Journal] has not landed yet. Swapping the real engine in
- * means replacing the poll construction site inside
- * [SuspendoSpringConfig] — the lifecycle wiring stays untouched.
+ * The lifecycle constructs it with a poll that always reports "no work"
+ * (constructed by [SuspendoSpringConfig]): no adoption loop is wired, so
+ * these coroutines adopt nothing — a host that wants crash recovery runs
+ * `PostgresWorker` (`suspendo-postgres`) itself. Swapping a real claim loop
+ * in means replacing the poll construction site inside [SuspendoSpringConfig]
+ * — the lifecycle wiring stays untouched.
  *
  * Error policy: [poll] implementations handle their own work failures; a poll
  * that throws anything other than `CancellationException` terminates only its
@@ -87,8 +87,9 @@ internal class PollingWorkerHost(
 
     private companion object {
         /**
-         * Idle cadence of the temporary poll stub — deliberately modest; the
-         * real claim loop owns its own cadence and replaces this.
+         * Idle cadence of the always-empty poll — deliberately modest; a
+         * real claim loop (`PostgresWorker`) owns its own cadence and
+         * replaces this.
          */
         val DEFAULT_POLL_INTERVAL: Duration = 100.milliseconds
     }

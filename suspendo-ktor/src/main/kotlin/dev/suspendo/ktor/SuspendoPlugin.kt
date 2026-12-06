@@ -113,13 +113,20 @@ public class TimersConfig {
 public class SuspendoConfig {
 
     /**
-     * The journal every worker polls and appends to. Required — installing
-     * the plugin without one fails fast.
+     * The journal the workflows' steps, pollers, and admin routes read and
+     * append to — the placeholder workers poll nothing today. Required —
+     * installing the plugin without one fails fast.
      */
     public var journal: Journal? = null
 
     /**
-     * Number of worker coroutines pulling work. Defaults to the CPU count.
+     * Number of placeholder worker coroutines the plugin starts. The hosts
+     * start no adoption loop today: these coroutines poll a stub that always
+     * reports "no work", so nothing is pulled from the journal and no
+     * orphaned run is adopted by installing the plugin — a host that wants
+     * crash recovery runs `PostgresWorker` (`suspendo-postgres`) itself, as
+     * the examples do. `workers` currently sizes only these placeholder
+     * coroutines and the shutdown drain. Defaults to the CPU count.
      */
     public var workers: Int = Runtime.getRuntime().availableProcessors()
 
@@ -242,7 +249,12 @@ public class SuspendoConfig {
 /**
  * Suspendo Ktor plugin (issue #7, design notes D6): starts worker coroutines
  * at application startup and stops them with drain-aware shutdown semantics —
- * stop pulling new work, wait for in-flight work (bounded), release.
+ * stop, wait (bounded), release. The plugin starts no adoption loop today:
+ * these coroutines are placeholders that poll a stub always reporting "no
+ * work", so nothing is pulled from the journal and no orphaned run is adopted
+ * by installing the plugin — a host that wants crash recovery runs
+ * `PostgresWorker` (`suspendo-postgres`) itself, as the examples do;
+ * `workers` sizes these placeholder coroutines and the drain.
  *
  * Lifecycle wiring:
  * - `ApplicationStarted` — raised after all modules (and this plugin) have
@@ -367,7 +379,11 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
 
     val host: WorkerHost = PollingWorkerHost(
         workerCount = config.workers,
-        poll = { false }, // temporary stub: the claim protocol lands with the engine (#1)
+        // No adoption loop: the claim protocol itself has landed (design notes
+        // D5, `PostgresWorker`) but the hosts wire none of it — implementing
+        // the loop here or removing `workers` is the open decision tracked in
+        // issue #181.
+        poll = { false },
     )
 
     application.attributes.put(SuspendoWorkerHostKey, host)
