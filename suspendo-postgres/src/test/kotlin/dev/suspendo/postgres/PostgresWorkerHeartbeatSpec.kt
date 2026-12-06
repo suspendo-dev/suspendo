@@ -7,6 +7,8 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -58,7 +60,7 @@ class PostgresWorkerHeartbeatSpec : FunSpec({
                 val worker = tickGatedWorker(flaky, gate) {
                     step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
                 }
-                val loop = launch(Dispatchers.IO) { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
+                val loop = launchWorker { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
 
                 started.await()
                 gate.requested.receive() shouldBe HEARTBEAT // heartbeat tick 1 is due
@@ -101,7 +103,7 @@ class PostgresWorkerHeartbeatSpec : FunSpec({
                 val worker = tickGatedWorker(flaky, gate) {
                     step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
                 }
-                val loop = launch(Dispatchers.IO) { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
+                val loop = launchWorker { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
 
                 started.await()
                 repeat(3) {
@@ -140,7 +142,7 @@ class PostgresWorkerHeartbeatSpec : FunSpec({
                 val worker = tickGatedWorker(flaky, gate) {
                     step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
                 }
-                val loop = launch(Dispatchers.IO) { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
+                val loop = launchWorker { worker.run { wf, cause -> renewalErrors.trySend(wf to cause) } }
 
                 started.await()
                 gate.requested.receive() shouldBe HEARTBEAT // a tick is due; the heartbeat is parked on it
@@ -210,6 +212,17 @@ private class FlakyRenewalJournal(
         return extended
     }
 }
+
+/**
+ * A background worker loop, on an injected dispatcher (issue #215) with a
+ * multithreaded default: the loop's journal calls block on JDBC (the journal
+ * hops to Dispatchers.IO internally) and its heartbeat ticks are real-time
+ * gated, so the loop must never share the test body's dispatcher.
+ */
+private fun CoroutineScope.launchWorker(
+    io: CoroutineDispatcher = Dispatchers.IO,
+    block: suspend CoroutineScope.() -> Unit,
+) = launch(io, block = block)
 
 private val LEASE: Duration = 30.seconds
 private val HEARTBEAT: Duration = 10.seconds

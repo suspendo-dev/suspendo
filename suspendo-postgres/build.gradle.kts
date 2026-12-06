@@ -105,6 +105,12 @@ tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
 
 tasks.named("check") {
     dependsOn("jacocoTestCoverageVerification")
+    // detekt also guards the test sources (issue #215): six specs had drifted
+    // to ~12 InjectDispatcher findings while the gate stayed green, because the
+    // plugin wires only the main-sources `detekt` task into `check`. First
+    // module of the rollout — every other module wires this once its own
+    // `detektTest` backlog is at zero, one module per PR.
+    dependsOn("detektTest")
 }
 
 tasks.named<JacocoReport>("jacocoTestReport") {

@@ -9,6 +9,8 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -74,7 +76,7 @@ class PostgresWorkerYieldSpec : FunSpec({
                     step("charge") { executions.incrementAndGet(); """{"ok": true}""" }
                 }
 
-                val loop = launch(Dispatchers.IO) { worker.run { wf, cause -> errors += wf to cause.message } }
+                val loop = launchWorker { worker.run { wf, cause -> errors += wf to cause.message } }
 
                 // The loop's first idle pause must come only after BOTH orphaned
                 // runs were adopted and yielded: a pause arriving with one run
@@ -133,6 +135,17 @@ class PostgresWorkerYieldSpec : FunSpec({
             }
     }
 })
+
+/**
+ * A background worker loop, on an injected dispatcher (issue #215) with a
+ * multithreaded default: the loop's journal calls block on JDBC (the journal
+ * hops to Dispatchers.IO internally) while the test body synchronizes over
+ * channels in real time, so the loop must never share the body's dispatcher.
+ */
+private fun CoroutineScope.launchWorker(
+    io: CoroutineDispatcher = Dispatchers.IO,
+    block: suspend CoroutineScope.() -> Unit,
+) = launch(io, block = block)
 
 private val LEASE: Duration = 30.seconds
 private val HEARTBEAT: Duration = 10.seconds

@@ -8,6 +8,8 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
@@ -88,7 +90,7 @@ class PostgresWorkerJournalSpec : FunSpec({
             val worker = tickGatedWorker(sub, JOURNAL_LEASE, gate) {
                 step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
             }
-            val loop = launch(Dispatchers.IO) { worker.run { wf, cause -> errors.trySend(wf to cause) } }
+            val loop = launchWorker { worker.run { wf, cause -> errors.trySend(wf to cause) } }
 
             started.await()
             gate.requested.receive() shouldBe HEARTBEAT // heartbeat tick 1 is due
@@ -124,7 +126,7 @@ class PostgresWorkerJournalSpec : FunSpec({
             val worker = tickGatedWorker(plain, POLICY_LEASE, gate) {
                 step("long-step") { started.complete(Unit); allowFinish.await(); """{"done": true}""" }
             }
-            val loop = launch(Dispatchers.IO) { worker.run() }
+            val loop = launchWorker { worker.run() }
 
             started.await()
             (TestPostgres.leaseRemainingSeconds(ref)!! > 45.0) shouldBe true // rebuilt → the policy's 60s
@@ -179,6 +181,17 @@ private class CountingRenewalJournal(
         return super.renewWorkflowLease(workflowId, claimant, duration)
     }
 }
+
+/**
+ * A background worker loop, on an injected dispatcher (issue #215) with a
+ * multithreaded default: the loop's journal calls block on JDBC (the journal
+ * hops to Dispatchers.IO internally) while the test body synchronizes over
+ * channels in real time, so the loop must never share the body's dispatcher.
+ */
+private fun CoroutineScope.launchWorker(
+    io: CoroutineDispatcher = Dispatchers.IO,
+    block: suspend CoroutineScope.() -> Unit,
+) = launch(io, block = block)
 
 private val JOURNAL_LEASE: Duration = 30.seconds
 private val POLICY_LEASE: Duration = 60.seconds

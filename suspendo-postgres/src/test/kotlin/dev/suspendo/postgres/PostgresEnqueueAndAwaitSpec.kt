@@ -8,6 +8,7 @@ import dev.suspendo.core.Suspendo
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -19,10 +20,18 @@ import java.util.UUID
 /**
  * Runs a scan loop on a separate journal connection while the test body awaits
  * (the cross-process shape: poller on "another worker", producer in the test).
+ *
+ * The poller's dispatcher is injected (issue #215); the multithreaded default
+ * keeps the loop scanning while the body awaits — a constrained single-thread
+ * dispatcher could stall the very enqueue the test waits on.
  */
-private suspend fun <T> withLivePoller(spec: QueueSpec<*>, block: suspend () -> T): T = coroutineScope {
+private suspend fun <T> withLivePoller(
+    spec: QueueSpec<*>,
+    pollerDispatcher: CoroutineDispatcher = Dispatchers.Default,
+    block: suspend () -> T,
+): T = coroutineScope {
     val poller = QueuePoller(PostgresJournal(TestPostgres.dataSource), listOf(spec))
-    val scanJob = launch(Dispatchers.Default) {
+    val scanJob = launch(pollerDispatcher) {
         while (isActive) {
             runCatching { poller.pollOnce() } // a failing scan aborts itself; the loop keeps scanning
             delay(20)
