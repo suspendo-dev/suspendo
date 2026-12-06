@@ -388,5 +388,25 @@ internal object TestPostgres {
         }
     }
 
+    /**
+     * Ages every queue row's `lease_until` and `claimed_at` by [duration] **inside
+     * Postgres** — the queue contracts' `advanceTime` seam (issue #186): the queue
+     * store judges retry-delay gates, lease expiries and the dispatch-rate trailing
+     * window with `now()`, so advancing time must happen in database time too,
+     * never as a real sleep. NULL-safe: a row without a lease or claim keeps its
+     * NULLs, and relative offsets between rows survive the aging intact.
+     */
+    internal fun ageQueueClocks(duration: java.time.Duration): Unit = withConnection { connection ->
+        connection.prepareStatement(
+            "UPDATE $QUEUE_ITEMS_TABLE_NAME " +
+                "SET lease_until = lease_until - (? * interval '1 millisecond'), " +
+                "claimed_at = claimed_at - (? * interval '1 millisecond')",
+        ).use { statement ->
+            statement.setLong(1, duration.toMillis())
+            statement.setLong(2, duration.toMillis())
+            statement.executeUpdate()
+        }
+    }
+
     private const val POOL_SIZE = 16
 }

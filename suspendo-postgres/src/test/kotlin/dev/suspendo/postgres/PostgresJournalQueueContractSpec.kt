@@ -28,9 +28,14 @@ import java.util.concurrent.atomic.AtomicInteger
  * Shared [AbstractQueueJournalContract] (D18) against real Postgres (Testcontainers)
  * plus multi-worker `maxConcurrency` gate, FIFO ordering under concurrency, and the
  * D22 bounded-depth boundary under racing enqueues.
+ *
+ * The journal judges queue retry delays and lease expiries with Postgres `now()`
+ * (issue #186), so `advanceTime` ages the queue rows on the database side instead
+ * of sleeping — the clock-window tests stay deterministic on slow runners.
  */
 class PostgresJournalQueueContractSpec : AbstractQueueJournalContract(
     newJournal = { if (TestPostgres.available) PostgresJournal(TestPostgres.dataSource) else null },
+    advanceTime = { TestPostgres.ageQueueClocks(it) },
 ) {
     init {
         if (TestPostgres.available) {
