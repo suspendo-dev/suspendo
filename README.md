@@ -54,7 +54,7 @@ dependencies {
 }
 ```
 
-Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V7`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
+Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V10`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
 
 ### Bleeding edge: build against library main
 
