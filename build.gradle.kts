@@ -3,6 +3,7 @@ import info.solidsoft.gradle.pitest.PitestPluginExtension
 import io.gitlab.arturbosch.detekt.Detekt
 import org.gradle.jvm.toolchain.JavaLanguageVersion
 import org.gradle.jvm.toolchain.JavaToolchainService
+import org.gradle.language.jvm.tasks.ProcessResources
 
 plugins {
     kotlin("jvm") version "2.4.21" apply false
@@ -37,10 +38,10 @@ val publishedModules = setOf(
 // `dev.suspendo.*` — only the published GROUP changes; a future
 // `dev.suspendo` domain can migrate via relocation POMs.
 //
-// Maven Local bootstrap until the first release:
-// ./gradlew publishToMavenLocal produces
-// io.github.suspendo-dev:<module>:0.0.1-SNAPSHOT so standalone projects —
-// e.g. the examples repository — can depend on the library.
+// Maven Local bootstrap:
+// ./gradlew publishToMavenLocal produces io.github.suspendo-dev:<module>:<version>
+// (the `version =` above) so standalone projects — e.g. the examples
+// repository — can depend on the library.
 subprojects {
     if (name in publishedModules) {
         val module = name
@@ -92,6 +93,30 @@ subprojects {
                         connection.set("scm:git:git://github.com/suspendo-dev/suspendo.git")
                         developerConnection.set("scm:git:ssh://git@github.com/suspendo-dev/suspendo.git")
                     }
+                }
+            }
+        }
+
+        // Version resource (#209): the `version =` above is the single place
+        // the library version lives. `writeVersionProperties` writes it into
+        // `generated/version-resource`, and `processResources` packs it as
+        // `dev/suspendo/version.properties` into the module's jar — the
+        // resource `Suspendo.VERSION` reads from the classpath at first
+        // access (falling back to "unknown" when absent). Releases bump only
+        // `version =`; no version constant exists in the sources.
+        val projectVersion = version.toString()
+        val writeVersionProperties = tasks.register("writeVersionProperties") {
+            val outputDir = layout.buildDirectory.dir("generated/version-resource")
+            outputs.dir(outputDir)
+            doLast {
+                outputDir.get().file("version.properties").asFile
+                    .writeText("version=$projectVersion\n")
+            }
+        }
+        plugins.withId("java") {
+            tasks.named<ProcessResources>("processResources") {
+                from(writeVersionProperties) {
+                    into("dev/suspendo")
                 }
             }
         }
