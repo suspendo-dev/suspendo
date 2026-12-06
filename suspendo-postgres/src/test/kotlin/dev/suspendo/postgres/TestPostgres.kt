@@ -46,9 +46,20 @@ internal data class StoredWorkflow(
  */
 internal object TestPostgres {
 
-    /** True when a usable Docker daemon is present; specs register no tests otherwise. */
+    /**
+     * True when a usable Docker daemon is present; specs register no tests
+     * otherwise. When `SUSPENDO_REQUIRE_DOCKER=true` and no daemon is present,
+     * reading this property throws instead of returning `false` (issue #187):
+     * the specs check it at registration time, so the failure surfaces as a
+     * spec-initialization error and the test task fails — a required-Docker
+     * build must never pass silently on a skipped Postgres suite.
+     */
     val available: Boolean by lazy {
-        DockerClientFactory.instance().isDockerAvailable()
+        val dockerAvailable = DockerClientFactory.instance().isDockerAvailable()
+        if (!dockerAvailable && System.getenv("SUSPENDO_REQUIRE_DOCKER") == "true") {
+            error("SUSPENDO_REQUIRE_DOCKER is set but Docker is unavailable: the Postgres specs cannot run")
+        }
+        dockerAvailable
     }
 
     private val container: PostgreSQLContainer<Nothing> by lazy {
