@@ -68,8 +68,11 @@ The build must stay **green** before every push:
   entry gets a test issue in the current test-strength milestone, or — for
   the pin audit — a by-hand bump (see *Dependencies*).
 - Mutation testing: `./gradlew :<module>:pitest` (not part of `build`). The
-  plugin and the per-module test-strength floors live in one place, the
-  `mutationTargets` map in the root `build.gradle.kts`. A failed floor means
+  plugin, the per-module test-strength floors and the per-module PIT timeout
+  (`timeoutConstInMillis`) live in one place, the `mutationTargets` map in the
+  root `build.gradle.kts`; `suspendo-postgres` (cold Testcontainers start,
+  image pull included) and `suspendo-sqlite` (slow file-backed specs) carry a
+  bigger timeout than the in-memory 5 s (#202). A failed floor means
   tests were removed or behaviour changed without a test noticing — fix the
   tests or the code, **never lower a floor to make a run green**; raise one
   when tests improve. `suspendo-test` has no floor (its contract classes are
