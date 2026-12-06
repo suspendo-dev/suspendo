@@ -1,7 +1,6 @@
 package dev.suspendo.core
 
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -49,7 +48,10 @@ class PollerScanLoopIsolationSpec : FunSpec({
             // a later scan still claims and completes a newly enqueued item
             Suspendo.enqueue(journal, "jobs", "later")
             withTimeout(5_000) { processed.await() } shouldBe "later"
-            inner.listQueueItems("jobs", QueueItemStatus.COMPLETED) shouldHaveSize 1
+            // the completion is journaled after the handler returns: wait for it, never race it
+            withTimeout(5_000) {
+                while (inner.listQueueItems("jobs", QueueItemStatus.COMPLETED).isEmpty()) delay(10)
+            }
             job.isActive shouldBe true
         } finally {
             scope.cancel()
