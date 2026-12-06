@@ -76,7 +76,8 @@ private val TOUCH_WORKFLOW_HEADER = """
  * recorded failure cleared. Only COMPLETED rows are never touched — the
  * recorded result of a completed step is terminal. Timestamps are epoch
  * millis of the journal's [Clock]; the lease belongs to the writer running
- * this statement.
+ * this statement — `lease_until` is `now + leaseDuration`, an expiry, never
+ * the bare duration (issue #175).
  */
 private val MARK_RUNNING = """
     INSERT INTO $TABLE_NAME (workflow_id, step_name, status, updated_at, leased_by, lease_until)
@@ -273,7 +274,7 @@ public class SqliteJournal(
                 statement.setString(2, ref.name)
                 statement.setLong(3, now)
                 statement.setString(4, workerId.value)
-                statement.setLong(5, leaseDuration.inWholeMilliseconds)
+                statement.setLong(5, now + leaseDuration.inWholeMilliseconds)
                 statement.setLong(6, now)
                 statement.executeUpdate()
             }

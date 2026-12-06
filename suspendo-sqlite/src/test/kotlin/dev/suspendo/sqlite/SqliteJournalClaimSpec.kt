@@ -39,6 +39,7 @@ class SqliteJournalClaimSpec : FunSpec({
         val r = ref("wf-claim-attempt")
         journal.markRunning(r) // attempt 1
         journal.markRunning(r) // crash + replay counts the next attempt
+        clock.advanceBy(31.seconds.toJavaDuration()) // past the markRunning lease — adoptable again
         val claimed = journal.claimNext(WorkerId("worker-b"), 100.seconds).shouldNotBeNull()
         claimed.ref shouldBe r
         claimed.attempt shouldBe 2
@@ -59,6 +60,7 @@ class SqliteJournalClaimSpec : FunSpec({
         journal.markRunning(first)
         clock.advanceBy(5.seconds.toJavaDuration())
         journal.markRunning(second)
+        clock.advanceBy(31.seconds.toJavaDuration()) // past both markRunning leases — both adoptable
         journal.claimNext().shouldNotBeNull().workflowId shouldBe first.workflowId
         // drain
         journal.complete(first, StepOutcome.Completed("1"))
@@ -68,6 +70,7 @@ class SqliteJournalClaimSpec : FunSpec({
     test("an unexpired lease is not re-claimable until the clock passes it") {
         val r = ref("wf-claim-expiry")
         journal.markRunning(r)
+        clock.advanceBy(31.seconds.toJavaDuration()) // past the markRunning lease — adoptable
         val claimed = journal.claimNext(WorkerId("worker-a")).shouldNotBeNull()
         claimed.leasedBy shouldBe WorkerId("worker-a")
         journal.claimNext(WorkerId("worker-b")).shouldBeNull() // the lease is still active
@@ -83,12 +86,13 @@ class SqliteJournalClaimSpec : FunSpec({
         val r = ref("wf-claim-renew")
         val owner = WorkerId("worker-owner")
         journal.markRunning(r)
-        journal.claimNext(owner) // lease_until = t + 30s
+        clock.advanceBy(31.seconds.toJavaDuration()) // past the markRunning lease — adoptable
+        journal.claimNext(owner) // lease_until = t + 61s
         journal.renewLease(r, WorkerId("worker-other")) shouldBe false
         journal.renewLease(r, owner) shouldBe true
         clock.advanceBy(29.seconds.toJavaDuration()) // inside the renewed lease
-        journal.renewLease(r, owner) shouldBe true // lease_until moves to t + 59s
-        clock.advanceBy(40.seconds.toJavaDuration()) // now t + 69s — past lease_until
+        journal.renewLease(r, owner) shouldBe true // lease_until moves to t + 90s
+        clock.advanceBy(40.seconds.toJavaDuration()) // now t + 100s — past lease_until
         journal.renewLease(r, owner) shouldBe false
         // drain
         journal.complete(r, StepOutcome.Completed("done"))
@@ -98,14 +102,15 @@ class SqliteJournalClaimSpec : FunSpec({
         val workflow = WorkflowId("wf-claim-renew-wf")
         val owner = WorkerId("worker-w")
         journal.markRunning(ref(workflow.value, "a"))
-        journal.claimNext(owner)
         journal.markRunning(ref(workflow.value, "b"))
-        journal.claimNext(owner)
+        clock.advanceBy(31.seconds.toJavaDuration()) // past both markRunning leases — both adoptable
+        journal.claimNext(owner) // a: lease_until = t + 61s
+        journal.claimNext(owner) // b: lease_until = t + 61s
         clock.advanceBy(10.seconds.toJavaDuration())
-        journal.renewWorkflowLease(workflow, owner) shouldBe true // both rows renewed to t + 40s
-        clock.advanceBy(25.seconds.toJavaDuration()) // t + 35s — inside
+        journal.renewWorkflowLease(workflow, owner) shouldBe true // both rows renewed to t + 71s
+        clock.advanceBy(25.seconds.toJavaDuration()) // t + 66s — inside
         journal.renewWorkflowLease(workflow, owner) shouldBe true
-        clock.advanceBy(45.seconds.toJavaDuration()) // t + 80s — past the t + 65s renewal
+        clock.advanceBy(45.seconds.toJavaDuration()) // t + 111s — past the t + 96s renewal
         journal.renewWorkflowLease(workflow, owner) shouldBe false
         journal.renewWorkflowLease(WorkflowId("wf-claim-unknown"), owner) shouldBe false
         // drain
@@ -118,6 +123,7 @@ class SqliteJournalClaimSpec : FunSpec({
         journal.fail(r, StepOutcome.Failed("gateway down", retryable = true, attempt = 1))
         journal.markRunning(r) // failed is not terminal: the failure is cleared
         journal.lookup(r).shouldBeNull() // RUNNING has no outcome yet
+        clock.advanceBy(31.seconds.toJavaDuration()) // past the markRunning lease — adoptable
         journal.claimNext().shouldNotBeNull().attempt shouldBe 2
         journal.complete(r, StepOutcome.Completed("ok"))
         journal.markRunning(r) // COMPLETED is terminal — never touched
