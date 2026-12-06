@@ -29,6 +29,27 @@ class LeasePolicySpec : FunSpec({
         }
     }
 
+    test("a zero leaseDuration fails the positivity check, not the ordering check") {
+        // the explicit positive heartbeat/adoption isolate the lease clause: a boundary-flipped
+        // positivity check would let the constructor through to the ordering failure instead
+        val error = shouldThrow<IllegalArgumentException> {
+            LeasePolicy(leaseDuration = 0.seconds, heartbeatInterval = 1.seconds, adoptionInterval = 1.seconds)
+        }
+        error.message!!.contains("at least 1ms") shouldBe true
+    }
+
+    test("a zero heartbeatInterval fails the positivity check") {
+        shouldThrow<IllegalArgumentException> {
+            LeasePolicy(leaseDuration = 1.seconds, heartbeatInterval = 0.seconds, adoptionInterval = 1.seconds)
+        }
+    }
+
+    test("WorkerId renders as its value — it names leases, listings, and error messages") {
+        WorkerId("worker-7").toString() shouldBe "worker-7"
+        "${WorkerId("worker-8")}" shouldBe "worker-8"
+        listOf(WorkerId("worker-9")).toString() shouldBe "[worker-9]"
+    }
+
     test("ClaimedRun.ref matches workflowId and stepName") {
         val claimed = ClaimedRun(WorkflowId("wf-1"), "charge", 1, WorkerId("worker-a"), Instant.EPOCH)
         claimed.ref shouldBe StepRef(WorkflowId("wf-1"), "charge")

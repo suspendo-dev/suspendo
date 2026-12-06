@@ -200,6 +200,12 @@ class PostgresLeaseRecoverySpec : FunSpec({
             workerA.renewLease(ref) shouldBe false
         }
 
+        test("renewWorkflowLease answers false for a run with no leaseable rows") {
+            val worker = journal("worker-a")
+            worker.renewWorkflowLease(WorkflowId("wf-never-leased-${UUID.randomUUID()}")) shouldBe false
+            worker.renewWorkflowLease(WorkflowId("wf-unknown-${UUID.randomUUID()}")) shouldBe false
+        }
+
         test("adoption loop idles on empty queue, survives failures, and adopts once a lease expires") {
             val id = wfId("wf-loop")
             val ref = StepRef(id, "charge")

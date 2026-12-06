@@ -147,8 +147,13 @@ data class MutationTarget(
 // under the broken 5 s timeout whose timing kills and false TIMED_OUTs made
 // every number suspect; the corrected cold measurement under the shipped
 // settings is 68 %, deterministic, survivors identical to the nightly's own
-// artifact; 63 = 68 − 5). The ~315 postgres survivors are filed for
-// classification and kill (#227) — raise the floor as they fall. Raise a
+// artifact; 63 = 68 − 5), then postgres 65 after #227 (the survivor
+// classification killed the genuinely untested behaviours — the lease
+// fail-fast guards, the worker's adopt-failure and heartbeat-cancellation
+// contracts, the run-header finalize arm, the payload-retry SQLSTATE gate;
+// the clean local measurement under the shipped settings is 70 %, and the
+// surviving 239 mutants are argued equivalent class-by-class in the PR;
+// 65 = 70 − 5). Raise a
 // floor when tests improve; never lower one to make a run green — a lowering
 // needs a fresh measurement with its reasoning recorded here. `suspendo-test`
 // has no floor — its contract classes are exercised by the backends' specs, so
@@ -182,7 +187,7 @@ data class MutationTarget(
 val mutationTargets = mapOf(
     "suspendo-core" to MutationTarget("dev.suspendo.core", 60, 5_000),
     "suspendo-ktor" to MutationTarget("dev.suspendo.ktor", 38, 5_000),
-    "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 63, 120_000),
+    "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 65, 120_000),
     "suspendo-sqlite" to MutationTarget("dev.suspendo.sqlite", 64, 120_000),
     "suspendo-spring" to MutationTarget("dev.suspendo.spring", 55, 5_000),
     "suspendo-spring-boot-starter" to MutationTarget("dev.suspendo.spring.boot", 62, 5_000),

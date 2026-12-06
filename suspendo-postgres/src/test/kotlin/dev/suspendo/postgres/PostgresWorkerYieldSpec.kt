@@ -3,6 +3,7 @@ package dev.suspendo.postgres
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TimerRef
 import dev.suspendo.core.WorkflowId
+import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
@@ -133,6 +134,19 @@ class PostgresWorkerYieldSpec : FunSpec({
                 TestPostgres.storedWorkflow(id).status shouldBe "COMPLETED"
                 worker.adoptOnce().shouldBeNull() // terminal header — never re-claimed
             }
+
+        test("adoptOnce rethrows a replay failure that is not a yield") {
+            val id = wfId("wf-adopt-fail")
+            val ref = claimable(id)
+
+            val worker = PostgresWorker(journal("worker-b")) {
+                step("charge") { error("worker exploded") }
+            }
+
+            val failure = shouldThrowExactly<IllegalStateException> { worker.adoptOnce() }
+            failure.message shouldBe "worker exploded"
+            TestPostgres.storedWorkflow(id).status shouldBe "RUNNING" // a failed replay writes no verdict
+        }
     }
 })
 
