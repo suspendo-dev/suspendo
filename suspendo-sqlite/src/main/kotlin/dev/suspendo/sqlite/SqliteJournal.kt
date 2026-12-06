@@ -107,9 +107,11 @@ private val COMPLETE_STEP = """
 """.trimIndent()
 
 /**
- * FAILED upserts unconditionally (matching InMemoryJournal: fail overwrites
- * whatever was recorded) and clears any result payload — a failed row keeps
- * no result and no lease.
+ * FAILED upserts absent, RUNNING, and FAILED rows and clears any result
+ * payload — a failed row keeps no result and no lease. An existing COMPLETED
+ * row is terminal and never overwritten (issue #177): a late failure from a
+ * stale worker cannot erase the recorded result — the WHERE filters the DO
+ * UPDATE branch, the same guard COMPLETE_STEP and MARK_RUNNING carry.
  */
 private val FAIL_STEP = """
     INSERT INTO $TABLE_NAME (workflow_id, step_name, status, error_message, retryable, attempt, updated_at, leased_by, lease_until)
@@ -117,6 +119,7 @@ private val FAIL_STEP = """
     ON CONFLICT (workflow_id, step_name) DO UPDATE
     SET status = '${StepStatus.FAILED.name}', payload = NULL, error_message = ?, retryable = ?, attempt = ?,
         updated_at = ?, leased_by = NULL, lease_until = NULL
+    WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
 /**
@@ -329,7 +332,11 @@ public class SqliteJournal(
         checkNotNull(recorded) { "journal row for $ref disappeared after completion" }
     }
 
-    /** Journals the failure unconditionally; a failed row keeps no result payload or lease. */
+    /**
+     * Journals the failure; a failed row keeps no result payload or lease. An
+     * existing COMPLETED record is terminal and never overwritten (issue #177)
+     * — a failure on it is a no-op, the winner's verdict stands.
+     */
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         write { database ->
             val now = clock.now().toEpochMilli()

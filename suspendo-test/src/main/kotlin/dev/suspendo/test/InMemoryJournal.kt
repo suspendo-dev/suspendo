@@ -58,7 +58,8 @@ import java.util.concurrent.ConcurrentHashMap
  * In-memory [Journal] shipped with the testkit — the transactional
  * unique-insert analogue of the Postgres contract (design notes D3):
  * [complete] never overwrites an already-recorded outcome, [fail] records
- * the latest attempt.
+ * the latest attempt for a step that has not completed (issue #177: a failure
+ * never overwrites a recorded [StepOutcome.Completed]).
  *
  * Deliberately self-contained: the `dev.suspendo.core.InMemoryJournal` lives
  * in suspendo-core's *test* sourceset and is not published, so the testkit
@@ -160,7 +161,14 @@ public class InMemoryJournal(
     }
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
-        entries[ref] = outcome
+        // a failure never overwrites a recorded Completed (issue #177) — the
+        // winner's verdict stands; absent and Failed records take the latest attempt
+        entries.compute(ref) { _, existing ->
+            when (existing) {
+                is StepOutcome.Completed -> existing
+                else -> outcome
+            }
+        }
     }
 
     override suspend fun statusCounts(): Map<StepStatus, Int> = entries.values.groupingBy {

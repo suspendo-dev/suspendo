@@ -87,7 +87,14 @@ public class InMemoryJournal(
     }
 
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
-        entries[ref] = outcome
+        // a failure never overwrites a recorded Completed (issue #177) — the
+        // winner's verdict stands; absent and Failed records take the latest attempt
+        entries.compute(ref) { _, existing ->
+            when (existing) {
+                is StepOutcome.Completed -> existing
+                else -> outcome
+            }
+        }
     }
 
     override suspend fun statusCounts(): Map<StepStatus, Int> = entries.values.groupingBy {
