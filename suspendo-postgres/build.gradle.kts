@@ -36,6 +36,16 @@ dependencies {
     testImplementation(project(":suspendo-test"))
 }
 
+// Tests executed by THIS invocation, kept by the afterSuite hook below;
+// -1 when no test task ran in this invocation (standalone invocation of a
+// downstream task).
+var suiteTestCount = -1L
+
+// The suite size the floor was calibrated against (224 tests with Docker
+// measured 2026-12-06); runs below it are skeleton runs (issue #213). Same
+// constant as the SUSPENDO_REQUIRE_DOCKER minimum-test gate below (#187).
+val minSuiteTests = 150
+
 tasks.withType<Test>().configureEach {
     useJUnitPlatform()
     testLogging {
@@ -51,14 +61,14 @@ tasks.withType<Test>().configureEach {
                         "${result.testCount} tests, ${result.successfulTestCount} passed, " +
                         "${result.failedTestCount} failed, ${result.skippedTestCount} skipped",
                 )
+                suiteTestCount = result.testCount
                 // Second safety net (issue #187): where Docker is required, a
                 // silent skip must fail the build instead of passing green.
                 // ~221 tests run with Docker today; if fewer than 150 ran while
                 // SUSPENDO_REQUIRE_DOCKER is set, the specs did not run.
-                val minTests = 150
-                if (System.getenv("SUSPENDO_REQUIRE_DOCKER") == "true" && result.testCount < minTests) {
+                if (System.getenv("SUSPENDO_REQUIRE_DOCKER") == "true" && result.testCount < minSuiteTests) {
                     throw GradleException(
-                        "SUSPENDO_REQUIRE_DOCKER is set: expected at least $minTests tests, but only " +
+                        "SUSPENDO_REQUIRE_DOCKER is set: expected at least $minSuiteTests tests, but only " +
                             "${result.testCount} ran (${result.successfulTestCount} passed, " +
                             "${result.failedTestCount} failed, ${result.skippedTestCount} skipped)",
                     )
@@ -80,6 +90,16 @@ tasks.named<JacocoCoverageVerification>("jacocoTestCoverageVerification") {
                 minimum = "0.80".toBigDecimal()
             }
         }
+    }
+    // The floor verifies the real suite, so it is enforced where the real
+    // suite runs (CI: SUSPENDO_REQUIRE_DOCKER=true plus the minimum-test gate
+    // above). A skeleton run — e.g. Docker-less, where only the two unit
+    // specs register (12 tests today) — has nothing meaningful to verify;
+    // verified 2026-12-06: its data computes a 0.05 ratio that would fail the
+    // build at the floor (issue #213). A standalone invocation (no test task
+    // in the graph) still verifies the on-disk execution data, unchanged.
+    onlyIf {
+        suiteTestCount < 0 || suiteTestCount >= minSuiteTests
     }
 }
 
