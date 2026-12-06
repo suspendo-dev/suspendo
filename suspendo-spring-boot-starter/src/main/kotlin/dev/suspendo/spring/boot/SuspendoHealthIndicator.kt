@@ -24,6 +24,8 @@ public class SuspendoHealthIndicator(private val suspendoHealth: SuspendoHealth)
         val state = suspendoHealth.check()
         val builder = if (state.up) Health.up() else Health.down()
         state.details.forEach { (key, value) -> builder.withDetail(key, value) }
+        // PIT (issue #203): the surviving mutant is the compiler-generated null-check
+        // intrinsic on the builder — Health.up()/down() are never null, equivalent.
         return builder.build()
     }
 }

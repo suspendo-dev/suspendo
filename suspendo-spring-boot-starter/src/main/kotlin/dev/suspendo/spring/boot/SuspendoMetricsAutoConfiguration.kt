@@ -100,6 +100,9 @@ public class SuspendoMetricsAutoConfiguration {
     public fun suspendoRetentionPruneListener(
         retentionMetrics: ObjectProvider<SuspendoRetentionMetrics>,
     ): SuspendoPruneListener = SuspendoPruneListener { result ->
+        // PIT (issue #203): the surviving null-return mutant is the listener SAM's
+        // coroutine state-machine return — SuspendoRetentionPruner wraps the call
+        // in runCatching and discards the result, equivalent.
         retentionMetrics.ifAvailable?.incrementPruned(result)
     }
 
