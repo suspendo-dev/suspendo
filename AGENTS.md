@@ -19,13 +19,13 @@ One-line pitch: *suspend a step, survive a crash.*
 
 | Artifact | Location |
 |---|---|
-| Code (this repo) | Gradle multi-module — published: `suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-ktor`, `suspendo-spring`, `suspendo-spring-boot-starter`, `suspendo-micrometer`, `suspendo-detekt`; internal: `suspendo-test` (testkit), `suspendo-bench` (JMH) |
+| Code (this repo) | Gradle multi-module — published (9 artifacts): `suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-ktor`, `suspendo-spring`, `suspendo-spring-boot-starter`, `suspendo-micrometer`, `suspendo-detekt`, `suspendo-test` (testkit); internal: `suspendo-bench` (JMH) |
 | Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M8` closed so far); the current wave is in the *Current state* section at the end of this file |
+| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M11` closed; `M12` in flight); the current wave is in the *Current state* section at the end of this file |
 
-Design decisions are numbered (D1–D19) in the docs-site *Design notes*. When a
+Design decisions are numbered (D1–D22) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
 stale design docs are treated as a bug.
 
@@ -48,6 +48,14 @@ The build must stay **green** before every push:
   Kover task** in this repository (Kover was evaluated and rejected — see the
   note in `suspendo-core/build.gradle.kts`); never ask an agent to run
   `koverVerify`, it does not exist.
+- CI policy (owner's rule, 2026-12-06): checks that run on every PR are
+  fast and deterministic — tests, detekt, the coverage floor (about 2–3
+  minutes). **Heavy checks run only on a schedule and as a release gate,
+  never per PR**: mutation testing (PIT), JDK/OS and framework
+  compatibility matrices, flake repeaters, soak runs, published-artifact
+  smoke tests. They live in `.github/workflows/heavy.yml` (nightly, and
+  called by `release.yml` before publishing). A new heavy check goes
+  there; only a fast, deterministic check goes into `ci.yml`.
 
 Note for fresh clones: run `gradle wrapper` once with any local Gradle to
 generate `./gradlew` if it is missing.
@@ -70,7 +78,7 @@ generate `./gradlew` if it is missing.
 
 ## Documentation sync (mandatory)
 
-- Any change to public API, behavior, or a design decision (D1–D19) must update
+- Any change to public API, behavior, or a design decision (D1–D22) must update
   the docs site **in the same change**: clone
   [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs),
   edit the page, push — its Pages deploy is automatic. Reference the docs PR
@@ -213,6 +221,22 @@ Release mechanics (incidents 2026-12-01 tag v0.2.0, 2026-12-04 tag v0.5.0):
   to undo (deletes, leases, publishing config) before merging; the race test
   in #137 caught a real bug in its own first draft only because the issue
   demanded a failing test per invariant.
+- **Test the row the engine writes.** Contract cases that create every row
+  through the adoption path (`claimNext`) never see what `markRunning`
+  writes: #175 (a lease born expired) and #176 (orphaned rows adopted)
+  passed 820 green tests that way.
+- **A body that returned must end in a journalable verdict.** A `FAILED`
+  row is re-executed on replay (D5), so "journal a failure" never stops a
+  re-execution loop (#173).
+- **Every hosted loop must survive a failing iteration.** A loop without
+  failure isolation stops on the first poison item while health stays UP
+  (#174).
+- **Coverage is not behaviour.** 96% line coverage coexisted with three
+  reproduced critical defects; test strength under mutation (0.8.0
+  baseline: core 65%, ktor 43%) is the measure that exposed them.
+- **Doubles drift.** `suspendo-core/src/test` keeps a private in-memory
+  journal with no run headers and no leases; when a real-backend bug is
+  fixed, ask which double let it pass.
 
 ## Worktree mechanics (agent sessions)
 
@@ -358,8 +382,12 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
 - Entry point for a new session: **M1–M11 are CLOSED**; **0.8.0** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.9.0-SNAPSHOT` with a fresh empty `Unreleased`. **The next milestone is
-  not sliced.** Candidate headlines, roughly in value order: versioning
+  `0.9.0-SNAPSHOT`. **M12 — 0.8.1 correctness fixes — is in flight**
+  (#173–#181: defects reproduced in the 2026-12-06 quality audit, each
+  fixed with a failing test first; ships as 0.8.1). It is followed by the
+  pipeline work (honest PR gates; heavy checks nightly and at release
+  only) and test-strength work; the feature candidates are parked until
+  then, roughly in value order: versioning
   tooling (D10's deferred v2), read-only query API and update-with-start
   (D19 deferrals), web console, and the API-consistency backlog #131
   (duration types, typed step results, the binders' fail-fast exception —
