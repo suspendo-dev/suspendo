@@ -20,10 +20,11 @@ import kotlin.time.Duration.Companion.milliseconds
  * failure never cancels its siblings and nothing leaks into the caller's
  * context.
  *
- * TEMPORARY M1 stub: [poll] currently reports "no work" because the claim
- * protocol on [dev.suspendo.core.Journal] has not landed yet (engine, #1).
- * Swapping the real engine in means replacing this class and its construction
- * site inside the [Suspendo] plugin — the plugin DSL and the lifecycle wiring
+ * The plugin constructs it with a poll that always reports "no work": no
+ * adoption loop is wired, so these coroutines adopt nothing — a host that
+ * wants crash recovery runs `PostgresWorker` (`suspendo-postgres`) itself.
+ * Swapping a real claim loop in means replacing the poll construction site
+ * inside the [Suspendo] plugin — the plugin DSL and the lifecycle wiring
  * stay untouched.
  *
  * Error policy: [poll] implementations handle their own work failures (the
@@ -86,8 +87,9 @@ internal class PollingWorkerHost(
 
     private companion object {
         /**
-         * Idle cadence of the temporary poll stub — deliberately modest; the
-         * real claim loop (#1) owns its own cadence and replaces this.
+         * Idle cadence of the always-empty poll — deliberately modest; a
+         * real claim loop (`PostgresWorker`) owns its own cadence and
+         * replaces this.
          */
         val DEFAULT_POLL_INTERVAL: Duration = 100.milliseconds
     }

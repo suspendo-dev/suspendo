@@ -20,8 +20,13 @@ import org.springframework.beans.factory.annotation.Value
  */
 public class SuspendoSettings(
     /**
-     * Number of worker coroutines pulling work; the `suspendo.workers`
-     * property, 4 by default.
+     * Number of placeholder worker coroutines the lifecycle starts — the
+     * hosts start no adoption loop today: these coroutines poll a stub that
+     * always reports "no work", so no orphaned run is adopted by the
+     * lifecycle itself; a host that wants crash recovery runs `PostgresWorker`
+     * (`suspendo-postgres`) itself, as the examples do. `workers` currently
+     * sizes only these placeholder coroutines and the shutdown drain. The
+     * `suspendo.workers` property, 4 by default.
      */
     // @param: use-site target: without it Kotlin also propagates @Value to
     // the backing fields, and Spring's field injection would silently

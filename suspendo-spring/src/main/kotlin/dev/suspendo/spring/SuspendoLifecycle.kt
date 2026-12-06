@@ -42,9 +42,10 @@ import java.util.concurrent.atomic.AtomicBoolean
  */
 public class SuspendoLifecycle(
     /**
-     * The journal the workers poll. Exposed for diagnostics; workers pull
-     * from it once the engine claim protocol lands (slice 2+) — until then
-     * they idle-poll exactly like the ktor plugin's M1 stub.
+     * The journal the workers would poll. Exposed for diagnostics; the wired
+     * poll always reports "no work" (no adoption loop is wired — a host that
+     * wants crash recovery runs `PostgresWorker` itself), so the workers
+     * idle-poll exactly like the ktor plugin's host.
      */
     public val journal: Journal,
     private val settings: SuspendoSettings,
