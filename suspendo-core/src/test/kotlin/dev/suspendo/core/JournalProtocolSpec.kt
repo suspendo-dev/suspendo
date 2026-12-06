@@ -1,6 +1,7 @@
 package dev.suspendo.core
 
 import dev.suspendo.test.AbstractJournalContract
+import dev.suspendo.test.InMemoryJournal
 
 /**
  * The canonical journal contract ([AbstractJournalContract] in suspendo-test)

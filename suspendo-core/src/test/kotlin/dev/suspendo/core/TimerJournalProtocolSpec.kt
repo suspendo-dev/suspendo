@@ -1,6 +1,7 @@
 package dev.suspendo.core
 
 import dev.suspendo.test.AbstractTimerJournalContract
+import dev.suspendo.test.InMemoryJournal
 
 /**
  * The canonical timer journal contract ([AbstractTimerJournalContract] in

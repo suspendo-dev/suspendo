@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import dev.suspendo.test.InMemoryJournal
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
