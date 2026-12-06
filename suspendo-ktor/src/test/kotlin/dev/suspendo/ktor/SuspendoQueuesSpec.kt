@@ -14,6 +14,7 @@ import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
 import io.ktor.server.testing.TestApplication
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlin.time.Duration
@@ -99,6 +100,14 @@ class SuspendoQueuesSpec : FunSpec({
             runBlocking { withTimeout(10.seconds) { done.await() } } shouldBe "sent:welcome"
             runBlocking {
                 journal.lookup(StepRef(okEnqueued.workflowId, "send")) shouldBe StepOutcome.Completed("sent:welcome")
+                // QueuePoller.executeClaimed journals the item outcome only after the
+                // handler returns, and `done` fires inside the handler — wait (bounded)
+                // for both items to reach a terminal state before asserting them
+                // exactly (issue #185).
+                withTimeout(10.seconds) {
+                    val terminal = setOf(QueueItemStatus.COMPLETED, QueueItemStatus.FAILED, QueueItemStatus.DEAD)
+                    while (!journal.listQueueItems("emails").all { it.status in terminal }) delay(10)
+                }
                 journal.listQueueItems("emails").map { it.status } shouldBe listOf(
                     QueueItemStatus.FAILED,
                     QueueItemStatus.COMPLETED,
