@@ -14,6 +14,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **`PostgresJournal` round-trips any `String?` step payload** — a payload Postgres rejects as `jsonb` (not valid JSON, or text containing U+0000) no longer fails the completion *after the body already ran* (the row stayed RUNNING and was re-adopted on every lease expiry, re-executing the step): the write is retried with a lossless wrapper — `{"dev.suspendo.raw.v1":"<base64 of the payload's UTF-8 bytes>"}` — and unwrapped on every read, while payloads Postgres accepts stay stored exactly as before ([#173](https://github.com/suspendo-dev/suspendo/issues/173), D13 amendment).
+- **Poll loops no longer die on the first failing scan** (`suspendo-core`, hosts: `suspendo-spring`, `suspendo-ktor`) — a non-cancellation exception escaping one `pollOnce()` scan is delivered to the scope's `CoroutineExceptionHandler` and the loop keeps scanning on its interval, instead of ending that poller's job for the life of the process ([#174](https://github.com/suspendo-dev/suspendo/issues/174)). Without a handler in the scope the job fails exactly as before; `CancellationException` still cancels the loop. All four public loops (`QueuePoller`, `SchedulePoller`, `SignalPoller`, `TimerPoller`) share one isolated runner, so Spring/Boot hosts (which call `start()` directly for all four) and the Ktor plugin's timer and signal pollers (which use the public `start()`) survive a failed scan; `pollOnce`, `executeClaimed`, and the claim SQL are unchanged.
 
 ## 0.8.0 (2026-12-05)
 

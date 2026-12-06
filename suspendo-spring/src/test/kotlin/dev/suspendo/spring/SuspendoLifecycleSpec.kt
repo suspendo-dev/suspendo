@@ -9,6 +9,8 @@ import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.QueuePoller
+import dev.suspendo.core.QueueSpec
+import dev.suspendo.core.Suspendo
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SchedulePoller
@@ -293,5 +295,113 @@ class SuspendoLifecycleSpec : FunSpec({
         lifecycle.schedulePollerJob?.isCancelled shouldBe true
         lifecycle.signalPollerJob?.isCancelled shouldBe true
         lifecycle.queuePollerJob?.isCancelled shouldBe true
+    }
+
+    test("a failing queue item does not stop the hosted queue poller") {
+        val journal = object : FakeJournal(), QueueJournal {
+            private val items = LinkedHashMap<QueueItemId, QueueItemRecord>()
+            private var nextId = 1L
+            override suspend fun enqueue(
+                queueName: String,
+                payload: String?,
+                deduplicationKey: String?,
+                priority: Int,
+                maxDepth: Long?,
+            ): EnqueueResult {
+                val id = QueueItemId(nextId++)
+                val workflowId = WorkflowId("queue:$queueName:$id")
+                items[id] = QueueItemRecord(
+                    id,
+                    queueName,
+                    deduplicationKey,
+                    workflowId,
+                    payload,
+                    QueueItemStatus.PENDING,
+                    priority = priority,
+                )
+                return EnqueueResult.Accepted(id, workflowId)
+            }
+            @Suppress("LongParameterList") // overrides QueueJournal.claimNextItem
+            override suspend fun claimNextItem(
+                queueName: String,
+                maxConcurrency: Int,
+                workerId: String,
+                leaseDuration: Duration,
+                maxLaunchesPerSecond: Int?,
+            ): QueueItemRecord? {
+                val now = Instant.now()
+                val running = items.values.count { it.queueName == queueName && it.status == QueueItemStatus.RUNNING }
+                val next = if (running >= maxConcurrency) {
+                    null
+                } else {
+                    items.values.firstOrNull { it.queueName == queueName && it.status == QueueItemStatus.PENDING }
+                } ?: return null
+                val claimed = next.copy(
+                    status = QueueItemStatus.RUNNING,
+                    leasedBy = workerId,
+                    leaseUntil = now.plus(leaseDuration),
+                    claimedAt = now,
+                )
+                items[claimed.itemId] = claimed
+                return claimed
+            }
+            override suspend fun completeItem(itemId: QueueItemId) {
+                items[itemId]?.let { items[it.itemId] = it.copy(status = QueueItemStatus.COMPLETED, leasedBy = null, leaseUntil = null) }
+            }
+            override suspend fun failItem(itemId: QueueItemId) {
+                items[itemId]?.let { items[it.itemId] = it.copy(status = QueueItemStatus.FAILED, leasedBy = null, leaseUntil = null) }
+            }
+            override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = error("unused")
+            override suspend fun deadLetterItem(itemId: QueueItemId) = error("unused")
+            override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = error("unused")
+            override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = error("unused")
+            override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = items[itemId]
+            override suspend fun listQueueItems(
+                queueName: String,
+                status: QueueItemStatus?,
+                limit: Int?,
+            ): List<QueueItemRecord> {
+                require(limit == null || limit > 0) { "limit must be positive when given, got $limit" }
+                return items.values
+                    .filter { it.queueName == queueName && (status == null || it.status == status) }
+                    .let { records -> if (limit == null) records else records.take(limit) }
+            }
+            override suspend fun queueDepth(queueName: String): Long = error("unused")
+        }
+        val processed = CopyOnWriteArrayList<String>()
+        val lifecycle = SuspendoLifecycle(
+            journal = journal,
+            settings = SuspendoSettings(workers = 1, drainTimeoutMillis = 1000),
+            pollers = SuspendoPollers(
+                queuePoller = QueuePoller(
+                    journal = journal,
+                    queues = listOf(
+                        QueueSpec<String>("jobs", maxConcurrency = 1) { payload ->
+                            if (payload == "bad") error("boom") else processed.add(payload)
+                        },
+                    ),
+                    scanInterval = Duration.ofMillis(10),
+                ),
+            ),
+        )
+        lifecycle.start()
+        try {
+            Suspendo.enqueue(journal, "jobs", "bad")
+            withTimeout(5.seconds) {
+                while (journal.listQueueItems("jobs", QueueItemStatus.FAILED).isEmpty()) delay(5)
+            }
+            // the failed item's rethrown exception must not end the hosted scan loop
+            lifecycle.queuePollerJob?.isActive shouldBe true
+
+            // a good item enqueued afterwards is still processed by a later scan
+            Suspendo.enqueue(journal, "jobs", "good")
+            withTimeout(5.seconds) {
+                while (journal.listQueueItems("jobs", QueueItemStatus.COMPLETED).isEmpty()) delay(5)
+            }
+            processed shouldBe listOf("good")
+            lifecycle.queuePollerJob?.isActive shouldBe true
+        } finally {
+            lifecycle.stop()
+        }
     }
 })

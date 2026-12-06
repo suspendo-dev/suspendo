@@ -1,12 +1,9 @@
 package dev.suspendo.core
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.time.Duration
-import kotlin.time.toKotlinDuration
 
 /**
  * Journal-backed timer poller (design notes, D4) — the wake-up side of a
@@ -29,9 +26,10 @@ import kotlin.time.toKotlinDuration
  * [Clock.system], tests pass a virtual clock and call [pollOnce] directly or
  * run [start] on a virtual-time scheduler — never a real sleep.
  *
- * A failing [resume] callback propagates and stops the loop (the job
- * completes exceptionally) — restart/backoff policy is worker lifecycle
- * territory (D6), not this class.
+ * A failing [resume] callback or a failed scan is delivered to the scope's
+ * [CoroutineExceptionHandler] and the loop keeps scanning (issue #174) —
+ * without a handler in the scope the job fails. Restart/backoff policy is
+ * worker lifecycle territory (D6), not this class.
  */
 public class TimerPoller(
     private val journal: Journal,
@@ -44,14 +42,12 @@ public class TimerPoller(
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan
      * every [scanInterval]. The sleeps between scans are coroutine delays on
      * the scope's scheduler — with a virtual-time test scheduler they are
-     * virtual. Cancel the returned [Job] to stop the poller.
+     * virtual. A non-cancellation failure of a scan is delivered to [scope]'s
+     * [CoroutineExceptionHandler] and the loop keeps scanning (issue #174);
+     * in a scope without a handler the job fails exactly as before. Cancel the
+     * returned [Job] to stop the poller ([CancellationException] always propagates).
      */
-    public fun start(scope: CoroutineScope): Job = scope.launch {
-        while (isActive) {
-            pollOnce()
-            delay(scanInterval.toKotlinDuration())
-        }
-    }
+    public fun start(scope: CoroutineScope): Job = scope.launchScanLoop(scanInterval) { pollOnce() }
 
     /**
      * One scan: delivers every due timer to [resume] (in the deterministic
