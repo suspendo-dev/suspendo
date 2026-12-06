@@ -150,8 +150,8 @@ open class StepWriteBench {
     fun setUp() {
         harness = BenchJournal.create(backend)
         keyPool = Array(KEY_POOL_SIZE) { index -> "w-$index" }
-        // PostgresJournal stores payloads as jsonb (D7) — the payload must be valid JSON for every
-        // backend to carry the same serialized result.
+        // PostgresJournal stores payloads as jsonb (D7) — the benchmark payload is valid JSON so
+        // every backend carries the same serialized result.
         payload = """{"pad":"${"x".repeat(payloadSize.toInt())}"}"""
     }
 

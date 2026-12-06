@@ -40,6 +40,7 @@ import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
@@ -148,6 +149,9 @@ private val FAIL_STEP = """
 """.trimIndent()
 
 private const val KILLED_ERROR_MESSAGE = "killed by admin"
+
+/** SQLSTATE class of the Postgres data exceptions that mean "not storable as jsonb" (issue #173). */
+private const val SQLSTATE_DATA_EXCEPTION_CLASS = "22"
 
 /**
  * The guarded replay start's primitive (design notes, D20; issue #140): one
@@ -321,9 +325,13 @@ private val RUN_LISTING = """
  * `TimerRecord` the protocol hands over) and their delivery is additionally
  * gated by Postgres `now()` — see [pollDueTimers].
  *
- * Payloads are stored as `jsonb`: they must be valid JSON, Postgres normalizes
- * the formatting (content is preserved), and a failure's detail lives in
- * `error_message`/`retryable` columns instead of the payload.
+ * Payloads are stored as `jsonb`: a payload Postgres accepts is stored as JSON
+ * text (Postgres normalizes the formatting, content is preserved), while any
+ * payload Postgres rejects (not valid JSON, or text containing U+0000) is
+ * stored losslessly as the base64 raw-payload wrapper and unwrapped on every
+ * read — the journal round-trips any `String?` (D13 amendment, issue #173). A
+ * failure's detail lives in `error_message`/`retryable` columns instead of the
+ * payload.
  *
  * Workflow run-header (issue #60 — the minimal D10 v2 run-header pulled
  * forward): the `suspendo_workflows` table records one workflow-level verdict
@@ -394,17 +402,19 @@ public class PostgresJournal(
      * two racing workers observe the same recorded result, and the read-back
      * failing to find a row means the journal is corrupt (loud failure).
      *
+     * A payload Postgres rejects as `jsonb` (not valid JSON, or text containing
+     * U+0000 — issue #173) is retried once as the lossless raw-payload wrapper
+     * ([wrapRawPayload]) inside the same transaction, so the body's result is
+     * never lost to a raw `SQLException`. A payload Postgres accepts is stored
+     * exactly as before.
+     *
      * An existing COMPLETED record is terminal and never overwritten; a
      * FAILED record (or a RUNNING attempt) is superseded by this completion.
      */
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
         val recorded = transaction(dataSource) { connection ->
             connection.prepareStatement(COMPLETE_STEP).use { statement ->
-                statement.setString(1, ref.workflowId.value)
-                statement.setString(2, ref.name)
-                statement.setString(3, outcome.payload)
-                statement.setString(4, outcome.payload)
-                statement.executeUpdate()
+                upsertCompletion(statement, ref, outcome.payload)
             }
             readOutcome(connection, ref)
         }
@@ -425,6 +435,33 @@ public class PostgresJournal(
                 statement.setInt(8, outcome.attempt)
                 statement.executeUpdate()
             }
+        }
+    }
+
+    /**
+     * Binds and executes [COMPLETE_STEP] with [payload]: the direct `jsonb`
+     * cast first, and when Postgres rejects it (any SQLSTATE class 22 data
+     * exception — issue #173), one retry with the raw-payload wrapper. The
+     * savepoint is established **before** the statement — a failed statement
+     * aborts the enclosing transaction, and only a rollback to an earlier
+     * savepoint makes it usable again; a retry that still fails surfaces as
+     * its own `SQLException`.
+     */
+    private fun upsertCompletion(statement: PreparedStatement, ref: StepRef, payload: String?) {
+        statement.setString(1, ref.workflowId.value)
+        statement.setString(2, ref.name)
+        statement.setString(3, payload)
+        statement.setString(4, payload)
+        val savepoint = statement.connection.setSavepoint()
+        try {
+            statement.executeUpdate()
+        } catch (failure: SQLException) {
+            if (!failure.sqlState.orEmpty().startsWith(SQLSTATE_DATA_EXCEPTION_CLASS)) throw failure
+            statement.connection.rollback(savepoint)
+            val wrapped = payload?.let(::wrapRawPayload)
+            statement.setString(3, wrapped)
+            statement.setString(4, wrapped)
+            statement.executeUpdate()
         }
     }
 

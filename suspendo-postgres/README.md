@@ -84,9 +84,11 @@ database transaction at the default READ COMMITTED level.
   duplicate completion never overwrites the recorded outcome.
 - `fail` upserts unconditionally (a failure replaces whatever was recorded,
   clearing any result payload) — matching `InMemoryJournal`.
-- Payloads are `jsonb`: they must be valid JSON; Postgres normalizes their
-  formatting, content is preserved, and round-trips are byte-stable when the
-  payload is written in jsonb-canonical form.
+- Payloads are `jsonb`: a payload Postgres accepts is stored as JSON text
+  (Postgres normalizes its formatting, content is preserved); anything Postgres
+  rejects — not valid JSON, or text containing U+0000 — is stored losslessly as
+  a base64 raw-payload wrapper and unwrapped on every read, so any `String?`
+  round-trips (issue #173).
 
 - `claimNext` / `renewLease` / `renewWorkflowLease` and `PostgresWorker`:
   workers claim due or lease-expired non-COMPLETED rows with `FOR UPDATE SKIP
