@@ -82,8 +82,10 @@ database transaction at the default READ COMMITTED level.
   racing workers can never record different results — the loser's upsert
   branch is filtered out by the `WHERE status <> 'COMPLETED'` guard — and a
   duplicate completion never overwrites the recorded outcome.
-- `fail` upserts unconditionally (a failure replaces whatever was recorded,
-  clearing any result payload) — matching `InMemoryJournal`.
+- `fail` upserts absent, RUNNING, and FAILED rows (a failure replaces whatever
+  was recorded, clearing any result payload) — matching `InMemoryJournal`. An
+  existing COMPLETED row is terminal: a late failure from a stale worker is a
+  no-op and the recorded result stands (issue #177).
 - Payloads are `jsonb`: a payload Postgres accepts is stored as JSON text
   (Postgres normalizes its formatting, content is preserved); anything Postgres
   rejects — not valid JSON, or text containing U+0000 — is stored losslessly as

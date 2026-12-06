@@ -121,6 +121,13 @@ public interface Journal : TimerJournal {
 
     public suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed)
 
+    /**
+     * Records the failure of the step at [ref]. A failure never overwrites an
+     * existing [StepOutcome.Completed] — a completed record is terminal and a
+     * stale worker's late failure is a no-op, the winner's verdict stands
+     * (issue #177); failures on RUNNING, FAILED, or absent records journal as
+     * given.
+     */
     public suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed)
 
     /**

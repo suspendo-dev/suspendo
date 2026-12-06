@@ -119,6 +119,16 @@ public abstract class AbstractJournalContract(
             journal.lookup(ref).shouldBeCompletedWithJson(RETRY_PAYLOAD)
         }
 
+        test("a failure journaled after a completion leaves the completed payload") {
+            // issue #177: a stale worker's late failure must not erase the
+            // recorded result — the winner's verdict stands, mirroring the
+            // side-effect journal's guarded failSideEffect
+            val ref = newRef("charge")
+            journal.complete(ref, StepOutcome.Completed(COMPACT_PAYLOAD))
+            journal.fail(ref, StepOutcome.Failed("late failure from a stale worker", retryable = true))
+            journal.lookup(ref).shouldBeCompletedWithJson(COMPACT_PAYLOAD)
+        }
+
         test("steps are unique per workflow, not globally") {
             val ref = newRef("charge")
             val other = newRef("charge")
