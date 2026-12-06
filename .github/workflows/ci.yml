@@ -18,6 +18,11 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    # Ubuntu runners have Docker, so this job demands the Postgres specs really
+    # ran: without the variable a Docker-less environment skips them silently
+    # (the build-side guard lands with the Docker-guard issue #187).
+    env:
+      SUSPENDO_REQUIRE_DOCKER: "true"
     steps:
       # Actions are pinned to release commit SHAs and bumped by hand from the
       # release tag; the nightly run audits the pins (heavy.yml, action-pin-audit).
