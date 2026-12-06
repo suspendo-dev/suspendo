@@ -1,14 +1,11 @@
 package dev.suspendo.core
 
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.time.Duration
 import java.util.UUID
-import kotlin.time.toKotlinDuration
 
 /**
  * Journal-backed durable queue poller (design notes, D18) — mirrors [SchedulePoller]'s
@@ -60,14 +57,13 @@ public class QueuePoller(
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan every
-     * [scanInterval]. Cancel the returned [Job] to stop the poller.
+     * [scanInterval]. A non-cancellation failure of a scan is delivered to [scope]'s
+     * [CoroutineExceptionHandler] and the loop keeps scanning (issue #174) — one
+     * failing queue item or a database blip never stops the poller. In a scope
+     * without a handler the job fails exactly as before. Cancel the returned [Job]
+     * to stop the poller ([CancellationException] always propagates).
      */
-    public fun start(scope: CoroutineScope): Job = scope.launch {
-        while (isActive) {
-            pollOnce()
-            delay(scanInterval.toKotlinDuration())
-        }
-    }
+    public fun start(scope: CoroutineScope): Job = scope.launchScanLoop(scanInterval) { pollOnce() }
 
     /**
      * One scan across all registered [queues]: drains claimable items up to each queue's

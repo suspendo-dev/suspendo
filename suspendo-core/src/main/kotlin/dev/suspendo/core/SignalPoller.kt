@@ -1,12 +1,9 @@
 package dev.suspendo.core
 
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.isActive
-import kotlinx.coroutines.launch
 import java.time.Duration
-import kotlin.time.toKotlinDuration
 
 /**
  * Journal-backed signal wakeup poller (design notes, D17) — mirrors [TimerPoller]
@@ -41,14 +38,13 @@ public class SignalPoller(
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan every
-     * [scanInterval]. Cancel the returned [Job] to stop the poller.
+     * [scanInterval]. A non-cancellation failure of a scan is delivered to [scope]'s
+     * [CoroutineExceptionHandler] and the loop keeps scanning (issue #174) — one
+     * failed scan or a database blip never stops the poller. In a scope without a
+     * handler the job fails exactly as before. Cancel the returned [Job] to stop
+     * the poller ([CancellationException] always propagates).
      */
-    public fun start(scope: CoroutineScope): Job = scope.launch {
-        while (isActive) {
-            pollOnce()
-            delay(scanInterval.toKotlinDuration())
-        }
-    }
+    public fun start(scope: CoroutineScope): Job = scope.launchScanLoop(scanInterval) { pollOnce() }
 
     /**
      * One scan: delivers every ready signal wait to [resume] in deterministic

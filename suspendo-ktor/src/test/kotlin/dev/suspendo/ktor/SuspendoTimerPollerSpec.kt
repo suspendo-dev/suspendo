@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.TimerRecord
@@ -9,6 +10,7 @@ import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.comparables.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
@@ -17,7 +19,9 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
 
 /**
@@ -160,6 +164,43 @@ class SuspendoTimerPollerSpec : FunSpec({
             runBlocking { withTimeout(10.seconds) { resumed.await() } }
             val job = app.application.attributes[SuspendoTimerPollerJobKey]
             job.isActive shouldBe true
+        } finally {
+            runBlocking { app.stop() }
+        }
+    }
+
+    test("one failed scan does not stop later timer wake-ups") {
+        val inner = InMemoryJournal()
+        val scans = AtomicInteger()
+        val timerJournal = object : Journal by inner {
+            override suspend fun pollDueTimers(now: Instant): List<TimerRecord> {
+                if (scans.incrementAndGet() == 1) error("scan blip")
+                return inner.pollDueTimers(now)
+            }
+        }
+        timerJournal.scheduleTimer(
+            TimerRecord(TimerRef(WorkflowId("wf-after-blip"), "remind"), Instant.now(), TimerStatus.SCHEDULED),
+        )
+        val resumed = CompletableDeferred<TimerRecord>()
+        val app = TestApplication {
+            application {
+                install(Suspendo) {
+                    journal = timerJournal
+                    timers {
+                        scanInterval = 50.milliseconds
+                        resume = { timer -> resumed.complete(timer) }
+                    }
+                }
+            }
+        }
+        try {
+            runBlocking { app.start() }
+
+            // scan 1 failed (the blip); a later scan still delivers the due timer
+            runBlocking { withTimeout(10.seconds) { resumed.await() } }
+            val job = app.application.attributes[SuspendoTimerPollerJobKey]
+            job.isActive shouldBe true
+            scans.get() shouldBeGreaterThan 1
         } finally {
             runBlocking { app.stop() }
         }
