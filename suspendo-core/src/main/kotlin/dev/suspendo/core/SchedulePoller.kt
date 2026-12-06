@@ -69,9 +69,17 @@ public class SchedulePoller(
     /**
      * Claims and executes all unclaimed historical ticks of [scheduleId] inside the bounded
      * inclusive window `[from, to]` via [ScheduleJournal.backfillSchedule] (design notes, D16).
+     *
+     * Every claimed tick executes even when earlier ones fail (issue #178): non-cancellation
+     * failures are collected across the whole window, and once all ticks have run the first
+     * failure is rethrown with the later ones attached as suppressed exceptions — no claimed
+     * tick is lost to a failed neighbour. A [CancellationException] still aborts the backfill
+     * immediately without collecting anything.
      */
     // LongParameterList: bounds carries a safe default so callers omit it for standard windows.
-    @Suppress("LongParameterList")
+    // TooGenericExceptionCaught/SwallowedException: the aggregation rule must classify any
+    // tick failure — cancellation is separated from collection below (issue #178).
+    @Suppress("LongParameterList", "TooGenericExceptionCaught", "SwallowedException")
     public suspend fun backfill(
         scheduleId: ScheduleId,
         from: Instant,
@@ -79,8 +87,20 @@ public class SchedulePoller(
         bounds: BackfillBounds = BackfillBounds.DEFAULT,
     ): List<ClaimedSchedule> {
         val claimed = scheduleJournal.backfillSchedule(scheduleId, from, to, bounds)
+        val failures = mutableListOf<Throwable>()
         for (tick in claimed) {
-            executeClaimed(tick)
+            try {
+                executeClaimed(tick)
+            } catch (cause: CancellationException) {
+                throw cause
+            } catch (cause: Throwable) {
+                failures.add(cause)
+            }
+        }
+        if (failures.isNotEmpty()) {
+            val first = failures.first()
+            failures.drop(1).forEach(first::addSuppressed)
+            throw first
         }
         return claimed
     }
