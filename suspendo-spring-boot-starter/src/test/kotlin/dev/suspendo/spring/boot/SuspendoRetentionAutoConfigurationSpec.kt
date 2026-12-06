@@ -64,6 +64,20 @@ class SuspendoRetentionAutoConfigurationSpec : FunSpec({
             .run { ctx -> ctx.containsBean("suspendoRetentionPruner") shouldBe false }
     }
 
+    test("the retention enabled flag binds through the configuration-properties bean") {
+        // the `suspendo.retention.enabled` conditional reads the environment; this
+        // pins the bound `SuspendoProperties.Retention.enabled` value itself
+        val journal = InMemoryJournal()
+        runner.withBean("journal", Journal::class.java, Supplier { journal })
+            .withPropertyValues(
+                "suspendo.retention.enabled=true",
+                "suspendo.retention.retention-millis=$RETENTION_MILLIS",
+            )
+            .run { ctx -> ctx.getBean(SuspendoProperties::class.java).retention.enabled shouldBe true }
+        runner.withBean("journal", Journal::class.java, Supplier { journal })
+            .run { ctx -> ctx.getBean(SuspendoProperties::class.java).retention.enabled shouldBe false }
+    }
+
     test("suspendo.retention.enabled=true schedules the pruner and the loop drains a backlog") {
         val clock = VirtualClock()
         val journal = InMemoryJournal(clock = clock)

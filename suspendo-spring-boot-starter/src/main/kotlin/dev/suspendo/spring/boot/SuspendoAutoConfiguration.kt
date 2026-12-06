@@ -84,6 +84,9 @@ public class SuspendoAutoConfiguration {
         properties: SuspendoProperties,
     ): SchedulePoller = SchedulePoller(
         journal = journal,
+        // PIT (issue #203): the compiler-generated null-check intrinsics after these
+        // property reads survive mutation testing as equivalent mutants — the values
+        // cannot be null. Same for the signal/queue poller and retention pruner beans.
         scanInterval = Duration.ofMillis(properties.schedules.scanIntervalMillis),
         handlers = handlers.handlers,
     )
@@ -104,6 +107,11 @@ public class SuspendoAutoConfiguration {
         journal = journal,
         scanInterval = Duration.ofMillis(properties.signals.scanIntervalMillis),
         resume = { wait ->
+            // PIT (issue #203): the surviving mutants of this lambda are the coroutine
+            // state-machine intrinsics (the throwOnFailure prologue, the Unit-as-null
+            // return, the COROUTINE_SUSPENDED marker check) — equivalent in practice.
+            // The behavioural failure paths below (log-and-continue, cancellation
+            // rethrow) are pinned by SuspendoSignalPollerSpec.
             runCatching { resumer.resume(wait) }.onFailure { cause ->
                 if (cause is CancellationException) throw cause
                 log.error("Suspendo signal resumption failed for ${wait.ref}", cause)
@@ -200,6 +208,10 @@ public class SuspendoAutoConfiguration {
         // real claim loop in means replacing this lambda only — identical to
         // the stub in SuspendoSpringConfig and the ktor plugin; implementing
         // or removing `workers` is the open decision tracked in issue #181.
+        // PIT (issue #203): this stub's surviving state-machine mutants (the
+        // throwOnFailure prologue, the null-vs-marker return) are equivalent in
+        // context — the host discards the marker and nothing starts the stub in
+        // a failed state through the autoconfiguration.
         poll = { false },
         pollers = pollers,
     )
