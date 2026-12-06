@@ -23,7 +23,7 @@ One-line pitch: *suspend a step, survive a crash.*
 | Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M11` closed; `M12` in flight); the current wave is in the *Current state* section at the end of this file |
+| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M13` closed; `M14` open, design-first); the current wave is in the *Current state* section at the end of this file |
 
 Design decisions are numbered (D1–D22) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-06 — 0.8.0 released with queue controls, M11 closed+released, next milestone unsliced)
+## Current state (2026-12-07 — 0.8.1 released, M12/M13 closed+released, M14 open design-first)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -429,6 +429,50 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   coordinates — keeping the promise #21's README made; `events-pipeline`
   0.7.0 → 0.8.0), next-cycle PR #171 (`0.9.0-SNAPSHOT` + fresh
   `Unreleased`).
+- **M12 — 0.8.1 correctness fixes: DONE, released in 0.8.1** (milestone #12
+  closed, 10/10). Ten defects reproduced in the 2026-12-06 quality audit,
+  each fixed with a failing-first regression test on every backend it
+  touches: payload round-trip on every Postgres payload column (#173/#191 —
+  PRs #189/#194, the lossless raw wrapper + transaction-level retry, D13
+  amendment), poll-loop scan isolation (#174, PR #190 — the shared
+  `launchScanLoop`), SQLite lease expiry (#175, PR #192), the SQLite
+  terminal-run claim anti-join (#176, PR #195 — the #60 twin), `fail` never
+  overwriting COMPLETED (#177, PR #193), backfill executing every claimed
+  tick (#178, PR #197), the heartbeat surviving a failed renewal (#179, PR
+  #200), a yielded adoption being a sleeping run (#180, PR #211), the
+  `workers` docs truth (#181, PR #198), and the retention events series
+  (#222, PR #229). Every fix carried its docs in the same change.
+- **M13 — honest pipeline & test strength: DONE** (milestone #13 closed).
+  Docs pipeline: PR build gate + nightly + per-ref concurrency + API
+  reference from the latest release tag (PRs #92/#96/#100), required `build`
+  check on docs main. Library: heavy checks nightly + release gate (#196 —
+  JDK/OS matrix, per-module PIT timeouts and floors, flake repeater,
+  action-pin audit; the gate blocks `publish`), mutation floors measured and
+  re-measured with recorded reasoning (starter 62 via #207/#208 — 6 real
+  gaps killed, equivalents argued; postgres 63 → 65 via #225/#228/#233 — the
+  broken 5 s timeout fixed, ~315 survivors classified: 20 robust kills, the
+  rest argued), coverage floor skips skeleton runs (#213, PR #224), the
+  Docker-less Postgres build demands Docker in CI (#187/#206, PR #212),
+  `Suspendo.VERSION` generated from the build (#209, PR #221), worker
+  journal subclasses honoured (#205, PR #220), JDK 25 entry excludes detekt
+  (PR #231 — the in-process invoker cannot leave the daemon JVM), detektTest
+  wired for postgres (PR #226). Examples: the CI builds every example
+  against its pin AND against library main (examples #23 — it caught two
+  real drifts on day one), required `ci-ok`, nightly. Dependabot: patch-only
+  for the library's Gradle dependencies; actions bumped BY HAND from release
+  tags (Dependabot's first SHA-pin proposal was an untagged commit — docs
+  #95 closed, the audit script `.github/scripts/action-pins.mjs` runs
+  nightly).
+- **0.8.1 release train: DONE** (2026-12-06). Release PR #232 (CHANGELOG —
+  the correctness release, version 0.8.1), tag `v0.8.1` on fd27857, gated
+  release run green (heavy gate first — the confirmation run 47691168224
+  proved all floors honestly pass before the tag was cut), repo1 verified
+  **9/9 artifacts**, [GitHub
+  Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.8.1)
+  published, examples pin flip examples #32 (`events-pipeline` +
+  `queue-worker` → 0.8.1), docs sweep docs #104 (coordinates across five
+  pages; historical shipped-in mentions kept), next-cycle PR #234
+  (`0.9.0-SNAPSHOT` + fresh `Unreleased`).
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -438,21 +482,21 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M11 are CLOSED**; **0.8.0** is the
+- Entry point for a new session: **M1–M13 are CLOSED**; **0.8.1** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.9.0-SNAPSHOT`. **M12 — 0.8.1 correctness fixes — is in flight**
-  (#173–#181: defects reproduced in the 2026-12-06 quality audit, each
-  fixed with a failing test first; ships as 0.8.1). It is followed by the
-  pipeline work (honest PR gates; heavy checks nightly and at release
-  only) and test-strength work; the feature candidates are parked until
-  then, roughly in value order: versioning
-  tooling (D10's deferred v2), read-only query API and update-with-start
-  (D19 deferrals), web console, and the API-consistency backlog #131
-  (duration types, typed step results, the binders' fail-fast exception —
-  needs a design note before slicing; grew a third item in the 0.8.0
-  window). Announcement publish is the owner's call — the draft in
+  `0.9.0-SNAPSHOT`. **M14 — queue lifecycle & durable-wait ergonomics — is
+  open, design-first**: #216 (the queue terminal contract — runs never
+  finalize their header, yielded items hold slots; decision required
+  in-thread before any PR), #223 (stale-writer fencing after a kill — same
+  contract), #230 (SQLite README table list), plus the backlog: the medium
+  review findings, the examples pin sweep, `actions/setup-java` v4 → v5 (a
+  major upgrade task per *Dependencies*). Feature candidates stay parked,
+  roughly in value order: versioning tooling (D10's deferred v2), read-only
+  query API and update-with-start (D19 deferrals), web console, and the
+  API-consistency backlog #131 (needs a design note before slicing).
+  Announcement publish is the owner's call — the draft in
   docs/announcement.md is 0.5.0-era and needs a refresh first (#126-style).
-  Release mechanics are stable: same playbook as 0.5.0–0.8.0 (release PR →
+  Release mechanics are stable: same playbook as 0.5.0–0.8.1 (release PR →
   tag → repo1 → GitHub Release → examples pin flip BEFORE the next-cycle
   PR → docs sweep); next train publishes the same 9 artifacts unless
   modules change.
