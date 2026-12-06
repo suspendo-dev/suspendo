@@ -128,12 +128,26 @@ private val FAIL_STEP = """
  * atomic, the analogue of `FOR UPDATE SKIP LOCKED` (issue #25). NULL sorts
  * first in SQLite ASC order, so unleased rows claim before leased ones, then
  * by `updated_at` — the stalest work first.
+ *
+ * The `NOT EXISTS` anti-join (issue #176, the SQLite twin of the Postgres #60
+ * fix) excludes every step row whose run-header is terminal — COMPLETED or
+ * FAILED (one PK probe per candidate on `suspendo_workflows`, so the scan
+ * stays on the `suspendo_step_journal_due` index): an orphaned row a replayed
+ * body no longer calls cannot loop claim → lease expiry → re-claim. Rows
+ * without a header — journals written before the table existed, or direct
+ * journal usage — are headerless and stay claimable (the pre-#60 semantics,
+ * unchanged).
  */
-private val CLAIM_CANDIDATE = """
-    SELECT workflow_id, step_name, attempt
-    FROM $TABLE_NAME
-    WHERE status <> '${StepStatus.COMPLETED.name}' AND (lease_until IS NULL OR lease_until <= ?)
-    ORDER BY lease_until ASC, updated_at ASC
+internal val CLAIM_CANDIDATE = """
+    SELECT s.workflow_id, s.step_name, s.attempt
+    FROM $TABLE_NAME s
+    WHERE s.status <> '${StepStatus.COMPLETED.name}' AND (s.lease_until IS NULL OR s.lease_until <= ?)
+      AND NOT EXISTS (
+          SELECT 1 FROM $WORKFLOW_TABLE_NAME w
+          WHERE w.workflow_id = s.workflow_id
+            AND w.status IN ('${StepStatus.COMPLETED.name}', '${StepStatus.FAILED.name}')
+      )
+    ORDER BY s.lease_until ASC, s.updated_at ASC
     LIMIT 1
 """.trimIndent()
 
