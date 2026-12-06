@@ -28,6 +28,20 @@ import kotlin.time.Duration
  * claimable (retry-by-readoption, the D5 contract); a run only stops being
  * adopted when its header is finalized — admin `kill`, or an explicit host
  * call to [PostgresJournal.markWorkflowFailed].
+ *
+ * Journal execution rule (issue #205): the journal you pass is the journal
+ * that executes — the worker never substitutes its own instance. A
+ * [PostgresJournal] subclass is honoured verbatim: its overrides run in the
+ * claim, heartbeat-renewal, and replay paths. A subclass whose
+ * [leaseDuration][PostgresJournal.leaseDuration] differs from
+ * [LeasePolicy.leaseDuration] fails fast at construction with
+ * [IllegalArgumentException] — the worker will not pay for the policy's
+ * duration guarantee by silently rebuilding the subclass into a plain journal
+ * that drops the overrides; pass the policy's duration to the journal or drop
+ * the subclass. A plain (non-subclass) journal keeps the rebuild: given a
+ * differing policy duration, the worker executes a plain `PostgresJournal`
+ * carrying [LeasePolicy.leaseDuration], so engine-written step leases match
+ * the policy.
  */
 public class PostgresWorker(
     private val journal: PostgresJournal,
@@ -35,11 +49,33 @@ public class PostgresWorker(
     private val awaitInterval: suspend (Duration) -> Unit = { delay(it) },
     private val workflow: suspend WorkflowContext.() -> Unit,
 ) {
+    // The subclass seam issue #200 opened (an override visible to the
+    // consumer — e.g. the heartbeat spec's failure-injecting
+    // `renewWorkflowLease`): the worker executes the journal it was given,
+    // verbatim (issue #205).
+    private val journalIsSubclassed: Boolean = journal.javaClass != PostgresJournal::class.java
+
+    init {
+        // The rebuild below exists to guarantee policy.leaseDuration on the
+        // execution path; for a subclassed journal that guarantee must not be
+        // paid for by silently dropping the subclass's overrides (issue #205).
+        if (journalIsSubclassed && journal.leaseDuration != policy.leaseDuration) {
+            throw IllegalArgumentException(
+                "journal is a PostgresJournal subclass with leaseDuration ${journal.leaseDuration}; " +
+                    "PostgresWorker(policy.leaseDuration=${policy.leaseDuration}) would silently rebuild it — " +
+                    "pass the policy's duration to the journal or drop the subclass",
+            )
+        }
+    }
+
     private val executionJournal: PostgresJournal =
-        if (journal.leaseDuration == policy.leaseDuration) {
-            journal
-        } else {
+        if (!journalIsSubclassed && journal.leaseDuration != policy.leaseDuration) {
+            // Plain journal + differing policy duration: today's rebuild stays
+            // (no behaviour change for non-subclass users). A subclassed
+            // journal never lands here — the init block fails fast first.
             PostgresJournal(journal.dataSource, journal.workerId, policy.leaseDuration)
+        } else {
+            journal
         }
 
     /**
