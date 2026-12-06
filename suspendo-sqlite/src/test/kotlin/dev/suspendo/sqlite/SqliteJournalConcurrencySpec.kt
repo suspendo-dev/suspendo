@@ -34,7 +34,7 @@ class SqliteJournalConcurrencySpec : FunSpec({
 
     test("two writers racing on one claimable row — exactly one wins") {
         val ref = StepRef(WorkflowId("wf-race-claim"), "charge")
-        writerA.markRunning(ref)
+        writerA.fail(ref, StepOutcome.Failed("seed", retryable = false, attempt = 1)) // a claimable row (no lease)
         val claims = runBlocking {
             listOf(writerA, writerB).map { writer -> async(Dispatchers.IO) { writer.claimNext() } }
                 .map { it.await() }
@@ -50,7 +50,7 @@ class SqliteJournalConcurrencySpec : FunSpec({
             StepRef(WorkflowId("wf-race-two"), "a"),
             StepRef(WorkflowId("wf-race-two"), "b"),
         )
-        refs.forEach { writerA.markRunning(it) }
+        refs.forEach { writerA.fail(it, StepOutcome.Failed("seed", retryable = false, attempt = 1)) } // claimable (no lease)
         val claims = runBlocking {
             listOf(writerA, writerB).map { writer -> async(Dispatchers.IO) { writer.claimNext() } }
                 .map { it.await() }

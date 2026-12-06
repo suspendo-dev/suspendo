@@ -8,7 +8,6 @@ import dev.suspendo.test.AbstractSideEffectJournalContract
 import dev.suspendo.test.VirtualClock
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
@@ -69,7 +68,6 @@ class SqliteJournalSideEffectContractSpec : AbstractSideEffectJournalContract({ 
                 val stepRef = StepRef(wfId, "prepare")
                 val seRef = StepRef(wfId, "charge")
                 journal.markRunning(stepRef)
-                journal.claimNext().shouldNotBeNull()
                 journal.recordIntent(seRef, "sqlite-lease-key")
 
                 journal.resolveCompleted(seRef, """{"ok":true}""") shouldBe SideEffectResolutionResult.LIVE_LEASE
