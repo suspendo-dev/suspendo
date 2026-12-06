@@ -35,6 +35,7 @@ stale design docs are treated as a bug.
 ./gradlew build                     # compile + Kotest tests + detekt (strict) + per-module coverage gate
 ./gradlew build jacocoTestReport     # what CI runs (adds the XML coverage reports)
 ./gradlew :suspendo-core:test       # one module's tests only
+./gradlew :suspendo-core:pitest     # mutation testing of one module — slow; nightly and release gate only
 ```
 
 The build must stay **green** before every push:
@@ -53,9 +54,25 @@ The build must stay **green** before every push:
   minutes). **Heavy checks run only on a schedule and as a release gate,
   never per PR**: mutation testing (PIT), JDK/OS and framework
   compatibility matrices, flake repeaters, soak runs, published-artifact
-  smoke tests. They live in `.github/workflows/heavy.yml` (nightly, and
-  called by `release.yml` before publishing). A new heavy check goes
-  there; only a fast, deterministic check goes into `ci.yml`.
+  smoke tests. They live in `.github/workflows/heavy.yml` (nightly at 03:00
+  UTC, on manual dispatch, and called by `release.yml` before publishing). A
+  new heavy check goes there; only a fast, deterministic check goes into
+  `ci.yml`.
+- Heavy checks, what gates what: the **required** entries are the ubuntu/JDK
+  21 build and every module's mutation floor. The **report-only** entries are
+  the experimental builds (ubuntu/JDK 25, Windows — no Docker there, so the
+  Postgres specs are skipped on purpose) and the flake repeater (three
+  modules' suites, five runs each). The orchestrator reads the latest
+  *Heavy checks* run every cycle: a failed required entry is a bug in the
+  code or the tests and gets an issue immediately; a failed report-only entry
+  gets a test issue in the current test-strength milestone.
+- Mutation testing: `./gradlew :<module>:pitest` (not part of `build`). The
+  plugin and the per-module test-strength floors live in one place, the
+  `mutationTargets` map in the root `build.gradle.kts`. A failed floor means
+  tests were removed or behaviour changed without a test noticing — fix the
+  tests or the code, **never lower a floor to make a run green**; raise one
+  when tests improve. `suspendo-test` has no floor (its contract classes are
+  exercised by the backends' specs).
 
 Note for fresh clones: run `gradle wrapper` once with any local Gradle to
 generate `./gradlew` if it is missing.
@@ -116,13 +133,16 @@ generate `./gradlew` if it is missing.
 
 - root `build.gradle.kts`, `settings.gradle.kts` (add a module only if your
   issue says so, then note it in the PR)
-- `.github/` workflows and templates, `config/detekt/detekt.yml`
+- `.github/` workflows and templates, `.github/dependabot.yml`,
+  `config/detekt/detekt.yml`
 - `AGENTS.md`, this section, milestone/label administration
 
 ### Release secrets
 
 The release workflow (`.github/workflows/release.yml`, trigger: tags `v*`)
-reads these repository secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
+first runs the heavy checks against the tag — the release gate, about 30
+minutes before anything is published — and then reads these repository
+secrets and passes them to Gradle as `ORG_GRADLE_PROJECT_…`
 properties (vanniktech publishing convention). They live in
 **Settings → Secrets and variables → Actions** — never commit the values:
 
@@ -156,6 +176,18 @@ approval required, force-push and deletion disabled. The orchestrator retains
 an admin bypass for internal hotfixes and internal PR merges — use it
 sparingly and never for external contributions.
 
+**Dependabot PRs** (`app/dependabot`) are automation, not external
+contributions, and the orchestrator merges them — under two conditions: the
+configuration (`.github/dependabot.yml`) only lets **patch** updates through
+for the library's dependencies (minor and major upgrades are deliberate tasks
+with an issue, a changelog reading and the heavy checks — a Kotlin or Spring
+Boot line changes what users get), and the diff must show nothing but version
+strings (a SHA pin with its version comment for actions). Read the upstream
+release notes of the bump before merging; anything beyond a version string in
+the diff means it is not a plain patch — stop and file an issue instead. The
+docs and examples repositories accept minor updates of tooling and actions
+(major versions ignored there too), same review.
+
 Merging mechanics: `gh pr merge <N> --squash --admin` — do **NOT** pass
 `--delete-branch` in the same call: when the merge is rejected (e.g. "head
 branch out of date"), gh still deletes the head branch, which closes the PR
@@ -169,7 +201,12 @@ Release mechanics (incidents 2026-12-01 tag v0.2.0, 2026-12-04 tag v0.5.0):
 - A tag's workflow run executes the release.yml **from the tag's commit** —
   fixes merged to main after the tag was cut do not apply to that run. Cut
   the tag only from a main HEAD that already contains every CI fix you rely
-  on.
+  on. This includes `heavy.yml` and the mutation floors in the root build
+  file: a tag cut before a floor fix re-runs the gate with the old numbers.
+- The gate can block a release: a failed required entry (ubuntu/JDK 21 build
+  or a mutation floor) means `publish` never starts. Fix the cause on main,
+  move the tag (delete and re-cut it — nothing was published), and watch the
+  new run; never publish around the gate by dispatching the job by hand.
 - `signingInMemoryKeyId` must be the **8-hex short form** (`C1D39519`):
   the signatory rejects the 16-hex short id ("must be in a valid form").
   The canonical id forms live in `zcode-hub/tmp/release-keys2/keyid.txt`

@@ -1,0 +1,32 @@
+# Dependabot keeps dependencies and workflow actions current. It proposes
+# PATCH updates only, one grouped pull request per ecosystem per week: a patch
+# is merged by the orchestrator on green CI (AGENTS.md, "Dependencies"). A
+# minor or major upgrade (a Kotlin or Spring Boot line, a new action major)
+# changes what users get or how the build behaves, so it is a deliberate task
+# with an issue, a changelog reading and the heavy checks — never a drive-by.
+version: 2
+updates:
+  - package-ecosystem: gradle
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      gradle:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 2
+    groups:
+      actions:
+        patterns: ["*"]
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
