@@ -123,8 +123,16 @@ subprojects {
     }
 }
 
-// Mutation testing (PIT, pitest.org) — per module: the package whose classes
-// are mutated and the test-strength floor in percent (`null`: report only).
+// One line per module: the package whose classes are mutated, the
+// test-strength floor in percent (`null`: report only) and the PIT
+// per-mutation timeout in milliseconds.
+data class MutationTarget(
+    val packageName: String,
+    val strengthFloor: Int?,
+    val timeoutMillis: Int,
+)
+
+// Mutation testing (PIT, pitest.org) — see `MutationTarget` for the columns.
 // `./gradlew pitest` is NOT part of `check`: it runs on the nightly schedule
 // and as the release gate (.github/workflows/heavy.yml; AGENTS.md, "CI
 // policy"). The floors were measured on 2026-12-06 (0.8.0 plus the 0.8.1
@@ -138,16 +146,42 @@ subprojects {
 // needs a fresh measurement with its reasoning recorded here. `suspendo-test`
 // has no floor — its contract classes are exercised by the backends' specs, so
 // the mutation score attributed to the module alone is low by construction.
+//
+// The timeout is the wall-clock budget for ONE mutant's test run. The
+// container-backed module gets a much bigger one than the in-memory 5 s
+// (#202): every PIT minion JVM is a fresh process, so `suspendo-postgres`
+// starts its Testcontainers Postgres from scratch — on a cold runner that
+// includes pulling the image — and 5 s turned the first mutant of every
+// minion into a false TIMED_OUT (40 of them in the nightly that failed at
+// 67 % against the unchanged 74 % floor). 120 s covers the CI cold start
+// (image pull plus first container boot, ~85 s at worst on a runner) with
+// margin; measured ladders in genuinely cold runs: 5 s → 40 false
+// TIMED_OUT, 20 s → 43, 150 s → 18 (run cancelled), 450 s → 26 (the false
+// cold-start verdicts are gone at 450 s — what remains there is the
+// unbounded set below, which times out at 5 s just the same).
+//
+// That unbounded set is why the budget is not bigger: the module carries
+// mutants whose covering tests never terminate (loop-condition mutants of
+// `PostgresWorker.run`/heartbeat that spin forever; unbounded-wait and
+// connection-leak mutants in the journal/queue stores). PIT's timeout
+// verdict is correct for them and counts toward the score, but each one
+// burns the full budget once per run — at 450 s that alone is ~1.6 h of
+// wall clock on the two CI threads and blows `heavy.yml`'s 90-minute job
+// cap; at 120 s it is ~26 min. Test-hardening them (bounded waits, close
+// fixes) shrinks the burn and is test work, not build work.
+// `suspendo-sqlite` starts no containers, but its file-backed specs are
+// slow on shared runners too (18 TIMED_OUT in the same nightly), so it
+// carries the same value; the in-memory modules keep 5 s.
 val mutationTargets = mapOf(
-    "suspendo-core" to ("dev.suspendo.core" to 60),
-    "suspendo-ktor" to ("dev.suspendo.ktor" to 38),
-    "suspendo-postgres" to ("dev.suspendo.postgres" to 74),
-    "suspendo-sqlite" to ("dev.suspendo.sqlite" to 64),
-    "suspendo-spring" to ("dev.suspendo.spring" to 55),
-    "suspendo-spring-boot-starter" to ("dev.suspendo.spring.boot" to 62),
-    "suspendo-micrometer" to ("dev.suspendo.micrometer" to 74),
-    "suspendo-detekt" to ("dev.suspendo.detekt" to 74),
-    "suspendo-test" to ("dev.suspendo.test" to null),
+    "suspendo-core" to MutationTarget("dev.suspendo.core", 60, 5_000),
+    "suspendo-ktor" to MutationTarget("dev.suspendo.ktor", 38, 5_000),
+    "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 74, 120_000),
+    "suspendo-sqlite" to MutationTarget("dev.suspendo.sqlite", 64, 120_000),
+    "suspendo-spring" to MutationTarget("dev.suspendo.spring", 55, 5_000),
+    "suspendo-spring-boot-starter" to MutationTarget("dev.suspendo.spring.boot", 62, 5_000),
+    "suspendo-micrometer" to MutationTarget("dev.suspendo.micrometer", 74, 5_000),
+    "suspendo-detekt" to MutationTarget("dev.suspendo.detekt", 74, 5_000),
+    "suspendo-test" to MutationTarget("dev.suspendo.test", null, 5_000),
 )
 
 subprojects {
@@ -159,17 +193,17 @@ subprojects {
         extensions.configure<PitestPluginExtension> {
             pitestVersion.set("1.30.2")
             junit5PluginVersion.set("1.2.3")
-            targetClasses.set(listOf("${target.first}.*"))
+            targetClasses.set(listOf("${target.packageName}.*"))
             targetTests.set(listOf("dev.suspendo.*"))
             outputFormats.set(setOf("XML", "HTML"))
             mutators.set(setOf("DEFAULTS"))
             threads.set(maxOf(2, Runtime.getRuntime().availableProcessors() / 2))
-            timeoutConstInMillis.set(5_000)
+            timeoutConstInMillis.set(target.timeoutMillis)
             timestampedReports.set(false)
             exportLineCoverage.set(false)
             verbose.set(false)
             failWhenNoMutations.set(false)
-            target.second?.let { testStrengthThreshold.set(it) }
+            target.strengthFloor?.let { testStrengthThreshold.set(it) }
         }
     }
 }
