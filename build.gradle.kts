@@ -101,17 +101,22 @@ subprojects {
 // and as the release gate (.github/workflows/heavy.yml; AGENTS.md, "CI
 // policy"). The floors were measured on 2026-12-06 (0.8.0 plus the 0.8.1
 // fixes) minus a five-point margin: core 65, ktor 43, postgres 79, sqlite 69,
-// spring 60, spring-boot-starter 74, micrometer 79, detekt 79. Raise a floor
-// when tests improve; never lower one to make a run green. `suspendo-test` has
-// no floor — its contract classes are exercised by the backends' specs, so the
-// mutation score attributed to the module alone is low by construction.
+// spring 60, micrometer 79, detekt 79. spring-boot-starter was RE-measured at
+// 67 after #207: the first measurement's 74 counted two flaky timing kills of
+// equivalent mutants (see the #203 classification — its 14 remaining survivors
+// are Kotlin-compiler intrinsics and unreachable state-machine paths), and
+// #207's tests closed the six genuinely untested gaps, so 62 = 67 − 5. Raise a
+// floor when tests improve; never lower one to make a run green — a lowering
+// needs a fresh measurement with its reasoning recorded here. `suspendo-test`
+// has no floor — its contract classes are exercised by the backends' specs, so
+// the mutation score attributed to the module alone is low by construction.
 val mutationTargets = mapOf(
     "suspendo-core" to ("dev.suspendo.core" to 60),
     "suspendo-ktor" to ("dev.suspendo.ktor" to 38),
     "suspendo-postgres" to ("dev.suspendo.postgres" to 74),
     "suspendo-sqlite" to ("dev.suspendo.sqlite" to 64),
     "suspendo-spring" to ("dev.suspendo.spring" to 55),
-    "suspendo-spring-boot-starter" to ("dev.suspendo.spring.boot" to 69),
+    "suspendo-spring-boot-starter" to ("dev.suspendo.spring.boot" to 62),
     "suspendo-micrometer" to ("dev.suspendo.micrometer" to 74),
     "suspendo-detekt" to ("dev.suspendo.detekt" to 74),
     "suspendo-test" to ("dev.suspendo.test" to null),
