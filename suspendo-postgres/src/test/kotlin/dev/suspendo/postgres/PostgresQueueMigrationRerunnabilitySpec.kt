@@ -74,6 +74,37 @@ class PostgresQueueMigrationRerunnabilitySpec : FunSpec({
                 }
             }
         }
+
+        test("V11 applies cleanly a second time and converges to one fence column") {
+            TestPostgres.withConnection { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_fence_rerun CASCADE")
+                    statement.execute("CREATE SCHEMA suspendo_fence_rerun")
+                    statement.execute("SET search_path TO suspendo_fence_rerun")
+
+                    // V11's prerequisite: the run header (created by V1)
+                    apply(statement, "db/V1__create_step_journal.sql")
+
+                    // first apply: the fence column lands with the DEFAULT 0
+                    apply(statement, "db/V11__run_fence.sql")
+
+                    // second apply: a replayed chain must be a clean no-op
+                    apply(statement, "db/V11__run_fence.sql")
+
+                    // the converged schema: one fence column on the run header
+                    statement.executeQuery(
+                        "SELECT count(*) FROM information_schema.columns " +
+                            "WHERE table_schema = 'suspendo_fence_rerun' AND table_name = 'suspendo_workflows' " +
+                            "AND column_name = 'fence'",
+                    ).use { rs ->
+                        check(rs.next())
+                        rs.getInt(1) shouldBe 1
+                    }
+
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_fence_rerun CASCADE")
+                }
+            }
+        }
     }
 })
 
