@@ -109,8 +109,13 @@ public class InMemoryJournal(
     /**
      * The run-header rows: verdict plus the instant of the last verdict write —
      * the age the [RetentionOps] cutoff is judged against (design notes, D20).
+     * Concurrent for the queue claim's lock-free header read (issue #242): the
+     * claim holds the queue store's lock and must not take [scheduleLock] under
+     * it — the prune path takes the two locks in the opposite order. Writes stay
+     * under [scheduleLock] as before; a reader sees either the old or the new
+     * verdict, never a torn one.
      */
-    private val workflowHeaders = HashMap<WorkflowId, InMemoryRunHeader>()
+    private val workflowHeaders = ConcurrentHashMap<WorkflowId, InMemoryRunHeader>()
 
     private val signalStore = InMemorySignalStore { workflowId ->
         synchronized(scheduleLock) {
@@ -118,7 +123,7 @@ public class InMemoryJournal(
         }
     }
 
-    private val queueStore = InMemoryQueueStore(clock)
+    private val queueStore = InMemoryQueueStore(clock) { workflowId -> workflowHeaders[workflowId]?.status }
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = entries[ref]
 
@@ -636,6 +641,26 @@ public class InMemoryJournal(
             for (workflowId in workflowIds) {
                 workflowHeaders[workflowId]?.let { header ->
                     workflowHeaders[workflowId] = header.copy(fence = header.fence + delta)
+                }
+            }
+        }
+    }
+
+    /**
+     * Test seam for the shared queue lifecycle contract (issue #242): flips
+     * [workflowIds]' stored header back to `RUNNING` — the in-memory analogue
+     * of `AdminWriteOps.retry`'s header reopen (retry reopens the header so
+     * the queue claim's terminal-header anti-join admits the run's item
+     * again). This journal carries no
+     * [dev.suspendo.core.AdminWriteOps] capability (the documented posture for
+     * lease-less backends), so the contract drives the reopen through this
+     * seam; the fence is untouched.
+     */
+    internal suspend fun reopenWorkflowHeaders(workflowIds: Collection<WorkflowId>) {
+        synchronized(scheduleLock) {
+            for (workflowId in workflowIds) {
+                workflowHeaders[workflowId]?.let { header ->
+                    workflowHeaders[workflowId] = header.copy(status = StepStatus.RUNNING, updatedAt = clock.now())
                 }
             }
         }

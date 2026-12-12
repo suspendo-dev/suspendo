@@ -97,6 +97,16 @@ internal const val BUMP_WORKFLOW_FENCE_SQL =
     "UPDATE $WORKFLOW_TABLE_NAME SET fence = fence + ? WHERE workflow_id = ?"
 
 /**
+ * The shared queue lifecycle contract's reopen seam (issue #242): flips one
+ * run header back to `RUNNING` — the in-SQL analogue of `AdminWriteOps.retry`'s
+ * header reopen (SQLite carries no admin surface, so the contract drives the
+ * reopen through this seam; the fence is untouched, mirroring the in-memory
+ * seam).
+ */
+internal const val REOPEN_WORKFLOW_HEADER_SQL =
+    "UPDATE $WORKFLOW_TABLE_NAME SET status = ?, updated_at = ? WHERE workflow_id = ?"
+
+/**
  * Transactional SQL operations backing [SqliteJournal]'s
  * [dev.suspendo.core.RetentionOps] capability (design notes, D20) — the same
  * statement order and guards as `PostgresRetentionStore`, with the cutoff

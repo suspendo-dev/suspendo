@@ -6,12 +6,22 @@ import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
+import dev.suspendo.core.StepStatus
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.queueWorkflowId
 import java.time.Duration
 
-/** Thread-safe in-memory store backing [InMemoryJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
-internal class InMemoryQueueStore(private val clock: Clock) {
+/**
+ * Thread-safe in-memory store backing [InMemoryJournal]'s [dev.suspendo.core.QueueJournal]
+ * capability (D18). [headerStatus] reads the owning journal's run-header verdict for the
+ * claim's terminal-header anti-join (issue #242) — a plain map read, deliberately taken
+ * without the journal's header lock: the claim holds this store's lock, and the journal's
+ * prune path takes the two locks in the opposite order.
+ */
+internal class InMemoryQueueStore(
+    private val clock: Clock,
+    private val headerStatus: (WorkflowId) -> StepStatus?,
+) {
 
     private val lock = Any()
     private var nextId = 1L
@@ -123,13 +133,19 @@ internal class InMemoryQueueStore(private val clock: Clock) {
      * with first-occurrence tie-breaking (`maxWithOrNull` keeps the earliest of
      * equals) yields the full `priority DESC, updated_at ASC, fresh-before-retried,
      * item_id ASC` order, degenerating to the exact pre-D22 FIFO order for all-zero
-     * priorities.
+     * priorities. The expired-RUNNING branch skips candidates whose run-header is
+     * terminal (issue #242 — the in-memory twin of the SQL anti-join): a killed
+     * run's item stays unclaimable forever; headerless rows stay claimable
+     * (pre-#60 semantics). The PENDING branch is deliberately unguarded — a
+     * PENDING item under a FAILED header is the failure policy's capped-retry
+     * state and the operator requeue's state, both legitimate claims.
      */
     private fun findCandidate(queueName: String, now: java.time.Instant): QueueItemRecord? {
         val expired = items.values.firstOrNull { item ->
             item.queueName == queueName &&
                 item.status == QueueItemStatus.RUNNING &&
-                (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now))
+                (item.leaseUntil == null || !item.leaseUntil!!.isAfter(now)) &&
+                !headerIsTerminal(item.workflowId)
         }
         if (expired != null) return expired
         return items.values
@@ -140,6 +156,10 @@ internal class InMemoryQueueStore(private val clock: Clock) {
             }
             .maxWithOrNull(compareBy { it.priority })
     }
+
+    /** True when [workflowId]'s run-header verdict is terminal — the #242 claim guard. */
+    private fun headerIsTerminal(workflowId: WorkflowId): Boolean =
+        headerStatus(workflowId).let { it == StepStatus.COMPLETED || it == StepStatus.FAILED }
 
     fun finishItem(itemId: QueueItemId, status: QueueItemStatus) {
         synchronized(lock) {

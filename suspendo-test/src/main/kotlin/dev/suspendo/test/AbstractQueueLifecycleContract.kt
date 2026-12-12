@@ -38,14 +38,24 @@ import java.util.UUID
  * `QueuePoller` passes to the workflow invocations — the same clock the
  * journal's lease gates read on the embedded backends), [advanceTime] (the
  * backend way to move every queue gate and the engine clock forward without a
- * real sleep), and [ageHeaders] (the D20 aging seam — the backend way to make
- * header writes older than a duration as judged by the backend's own clock).
+ * real sleep), [ageHeaders] (the D20 aging seam — the backend way to make
+ * header writes older than a duration as judged by the backend's own clock),
+ * [finalizeRun] (the operator's kill — the real `AdminWriteOps.kill` where the
+ * backend carries one, otherwise the header-verdict seam), and [reopenRun]
+ * (the operator's retry — the real `AdminWriteOps.retry` where the backend
+ * carries one, otherwise the header-reopen seam).
  */
+// LongParameterList: the contract's seam list — newJournal plus the four
+// backend-supplied seams (the clock, lease aging, header aging, and since
+// issue #242 the kill/retry pair the backend drives for the shared cases).
+@Suppress("LongParameterList")
 public abstract class AbstractQueueLifecycleContract(
     private val newJournal: () -> Journal?,
     private val pollerClock: () -> Clock = { Clock.system },
     private val advanceTime: suspend (Duration) -> Unit = { kotlinx.coroutines.delay(it.toMillis()) },
     private val ageHeaders: suspend (Collection<WorkflowId>, Duration) -> Unit,
+    private val finalizeRun: suspend (Journal, WorkflowId) -> Unit,
+    private val reopenRun: suspend (Journal, WorkflowId) -> Unit,
 ) : FunSpec() {
 
     init {
@@ -293,6 +303,60 @@ public abstract class AbstractQueueLifecycleContract(
                 items.listQueueItems(q, QueueItemStatus.FAILED).shouldBeEmpty()
                 items.listQueueItems(q, QueueItemStatus.DEAD).shouldBeEmpty()
                 items.getQueueItem(r1.itemId).shouldNotBeNull().attempts shouldBe 0
+            }
+
+            test("a killed queue run's item is never re-claimed once its lease expires (issue #242)") {
+                val journal = checkNotNull(newJournal())
+                val items = journal as QueueJournal
+                val q = "life-kill-${UUID.randomUUID()}"
+                val r1 = Suspendo.enqueue(journal, q, "killed").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                // The crashed-worker analogue: item claimed (RUNNING, live lease), the run's
+                // header comes into existence, the worker disappears mid-run.
+                items
+                    .claimNextItem(q, maxConcurrency = 1, workerId = "crashed-w", leaseDuration = Duration.ofSeconds(30))
+                    .shouldNotBeNull()
+                Suspendo.workflow(r1.workflowId, journal, pollerClock()) { step("start") { "started" } }
+                finalizeRun(journal, r1.workflowId) // the kill: header FAILED, the item row stays RUNNING
+
+                // Past the lease the item would be adoptable — but for the terminal header.
+                advanceTime(Duration.ofSeconds(31))
+                items.claimNextItem(q, maxConcurrency = 1, workerId = "w", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+                items.listQueueItems(q, QueueItemStatus.RUNNING).map { it.itemId } shouldBe listOf(r1.itemId)
+            }
+
+            test("kill then retry requeues the item and the replay completes (issue #242)") {
+                val journal = checkNotNull(newJournal())
+                val items = journal as QueueJournal
+                val q = "life-killretry-${UUID.randomUUID()}"
+                val r1 = Suspendo.enqueue(journal, q, "flaky").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                items
+                    .claimNextItem(q, maxConcurrency = 1, workerId = "crashed-w", leaseDuration = Duration.ofSeconds(30))
+                    .shouldNotBeNull()
+                Suspendo.workflow(r1.workflowId, journal, pollerClock()) { step("start") { "started" } }
+                finalizeRun(journal, r1.workflowId)
+                advanceTime(Duration.ofSeconds(31))
+
+                // The kill holds: the item is unclaimable until the operator's retry.
+                items.claimNextItem(q, maxConcurrency = 1, workerId = "w", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+                reopenRun(journal, r1.workflowId)
+
+                // The retry's lever is the only way back: the item re-claims and the replay
+                // completes item and header together (the completed step skips).
+                val poller = QueuePoller(
+                    journal = journal,
+                    queues = listOf(
+                        QueueSpec<String>(q, maxConcurrency = 1) { payload ->
+                            step("start") { payload.uppercase() }
+                            step("finish") { "done" }
+                        },
+                    ),
+                    clock = pollerClock(),
+                )
+                poller.pollOnce().map { it.itemId } shouldBe listOf(r1.itemId)
+                items.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
+                items.listQueueItems(q, QueueItemStatus.RUNNING).shouldBeEmpty()
             }
         }
     }

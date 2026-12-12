@@ -5,6 +5,7 @@ import dev.suspendo.core.QueueItemId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
+import dev.suspendo.core.StepStatus
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.core.queueWorkflowId
 import java.sql.Connection
@@ -69,17 +70,44 @@ private val COUNT_ACTIVE_RUNNING = """
     WHERE queue_name = ? AND status = '${QueueItemStatus.RUNNING.name}' AND lease_until > ?
 """.trimIndent()
 
-private val SELECT_EXPIRED_RUNNING = """
-    SELECT item_id
-    FROM $QUEUE_ITEMS_TABLE_NAME
-    WHERE queue_name = ?
-      AND status = '${QueueItemStatus.RUNNING.name}'
-      AND (lease_until IS NULL OR lease_until <= ?)
-    ORDER BY item_id ASC
+/**
+ * The expired-lease adoption half of the claim. The `NOT EXISTS` anti-join
+ * (issue #242 — the queue analogue of the stepped claim's #60/#176 guard,
+ * [CLAIM_CANDIDATE] being its stepped twin) excludes every candidate whose
+ * run-header is terminal — COMPLETED or FAILED (one PK probe per candidate,
+ * so the scan stays on the `suspendo_queue_items_running` index): a killed
+ * queue run's item stays RUNNING with an expiring lease, and without the
+ * guard a fresh invocation would adopt it, re-execute the handler, and undo
+ * the kill at the invocation boundary. Only `AdminWriteOps.retry` reopens the
+ * header and with it the item. Rows without a header are headerless and stay
+ * claimable (pre-#60 first-run semantics, unchanged).
+ */
+internal val SELECT_EXPIRED_RUNNING = """
+    SELECT q.item_id
+    FROM $QUEUE_ITEMS_TABLE_NAME q
+    WHERE q.queue_name = ?
+      AND q.status = '${QueueItemStatus.RUNNING.name}'
+      AND (q.lease_until IS NULL OR q.lease_until <= ?)
+      AND NOT EXISTS (
+          SELECT 1 FROM $WORKFLOW_TABLE_NAME w
+          WHERE w.workflow_id = q.workflow_id
+            AND w.status IN ('${StepStatus.COMPLETED.name}', '${StepStatus.FAILED.name}')
+      )
+    ORDER BY q.item_id ASC
     LIMIT 1
 """.trimIndent()
 
-private val SELECT_NEXT_PENDING = """
+/**
+ * The next-pending half of the claim — deliberately WITHOUT the terminal-header
+ * anti-join (issue #242): a PENDING item under a FAILED header is a legitimate
+ * claimable state. The #216 boundary writes the header FAILED on every
+ * failure-policy branch (including the capped branch that requeues the item
+ * PENDING), and the #122 requeue resumes a terminal-header run without
+ * touching the header. A killed run's item is RUNNING and can never reach
+ * PENDING on its own, so the [SELECT_EXPIRED_RUNNING] guard is what keeps it
+ * unclaimable.
+ */
+internal val SELECT_NEXT_PENDING = """
     SELECT item_id
     FROM $QUEUE_ITEMS_TABLE_NAME
     WHERE queue_name = ? AND status = '${QueueItemStatus.PENDING.name}'
