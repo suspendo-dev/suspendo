@@ -219,6 +219,21 @@ internal class InMemoryQueueStore(
     }
 
     /**
+     * Dead-letters the item only when it is currently PENDING (issue #245) — the
+     * kill seam's best-effort verdict for the parked item derived from the
+     * workflow id (the #216 derivation): a parked item left PENDING under a
+     * terminal header would re-claim through the unguarded next-pending arm.
+     * Unknown ids and any non-PENDING status are the tolerated no-ops.
+     */
+    fun deadLetterPendingItem(itemId: QueueItemId) {
+        synchronized(lock) {
+            val existing = items[itemId] ?: return
+            if (existing.status != QueueItemStatus.PENDING) return
+            items[itemId] = existing.copy(status = QueueItemStatus.DEAD, leasedBy = null, leaseUntil = null)
+        }
+    }
+
+    /**
      * Returns a terminal FAILED/DEAD item to PENDING with attempts reset to 0 and its
      * lease cleared (issue #122). The item is re-inserted at the back of the store,
      * mirroring the SQL backends' `updated_at` tail-of-FIFO claim order: a requeued

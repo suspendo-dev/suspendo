@@ -1,6 +1,5 @@
 package dev.suspendo.test
 
-import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
@@ -12,15 +11,15 @@ import java.time.Instant
  * cadence) and the queue lease gates, so the whole lifecycle matrix advances
  * without a single real sleep; header aging uses the journal's D20 seam. The
  * testkit journal carries no `AdminWriteOps`, so the kill/retry seams are the
- * journal's header-verdict write and the reopen seam (the run-fence contract's
- * posture).
+ * journal's kill and reopen seams — the header/item verdict pair the real
+ * admin writes commit on Postgres (the run-fence contract's posture).
  */
 class InMemoryQueueLifecycleContractSpec : AbstractQueueLifecycleContract(
     newJournal = { InMemoryJournal(clock).also { holder.latest = it } },
     pollerClock = { clock },
     advanceTime = { clock.advanceBy(it) },
     ageHeaders = { ids, olderThan -> runBlocking { checkNotNull(holder.latest).ageWorkflowHeaders(ids, olderThan) } },
-    finalizeRun = { journal, workflowId -> (journal as QueueJournal).markWorkflowFailed(workflowId) },
+    finalizeRun = { journal, workflowId -> (journal as InMemoryJournal).killWorkflowRuns(listOf(workflowId)) },
     reopenRun = { journal, workflowId -> (journal as InMemoryJournal).reopenWorkflowHeaders(listOf(workflowId)) },
 ) {
     companion object {

@@ -1056,6 +1056,7 @@ public open class PostgresJournal(
             }
             upsertAdminWorkflowHeader(connection, workflowId, plan.headerStatus)
             if (plan.requeueOriginatingQueueItem) requeueOriginatingQueueItem(connection, workflowId)
+            if (plan.deadLetterPendingQueueItem) deadLetterOriginatingQueueItem(connection, workflowId)
             AdminWriteResult.ACCEPTED
         }
 
@@ -1117,6 +1118,23 @@ public open class PostgresJournal(
         }
     }
 
+    /**
+     * Issue #245, best-effort by contract: a queue workflow id whose item is
+     * currently [dev.suspendo.core.QueueItemStatus.PENDING] — the parked item,
+     * the fuel of the zombie park loop — is dead-lettered inside the kill's
+     * transaction, so the deliberately unguarded next-pending claim arm never
+     * re-claims a killed run's item. No item (non-queue id, unknown id) and any
+     * non-PENDING status are the tolerated no-ops: a RUNNING item stays
+     * untouched (that is #244's closed case — the adoption arm refuses it under
+     * the terminal header), and the operator's [AdminWriteOps.retry] requeue arm
+     * (the #216 derivation) remains the undo that re-admits the DEAD item.
+     */
+    private fun deadLetterOriginatingQueueItem(connection: Connection, workflowId: WorkflowId) {
+        queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+            PostgresQueueStore.deadLetterPendingItem(connection, itemId)
+        }
+    }
+
     /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER_KEPT_FENCE]). */
     private fun upsertWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
         connection.upsertWorkflowHeaderRow(workflowId, status)
@@ -1140,21 +1158,35 @@ public open class PostgresJournal(
 
 /**
  * One admin write's what-to-apply: the step-row update statement, the
- * run-header verdict it writes, and whether a queue-origin run requeues its
- * originating item (issue #216 — retry yes, kill no).
+ * run-header verdict it writes, and which best-effort queue-item verdict joins
+ * the same transaction — retry requeues its originating item (issue #216),
+ * kill dead-letters it when it is currently parked PENDING (issue #245; a
+ * parked item left PENDING would re-claim through the unguarded next-pending
+ * arm and replay the killed run as a zombie park loop).
  */
 private data class AdminWritePlan(
     val updateSql: String,
     val headerStatus: String,
     val requeueOriginatingQueueItem: Boolean,
+    val deadLetterPendingQueueItem: Boolean,
 )
 
 /** The step-row lease lock's scan result: how many rows locked, and whether any lease is unexpired. */
 private data class LeaseScan(val rows: Int, val hasLiveLease: Boolean)
 
-private val RETRY_RUN_PLAN = AdminWritePlan(RETRY_RUN, StepStatus.RUNNING.name, requeueOriginatingQueueItem = true)
+private val RETRY_RUN_PLAN = AdminWritePlan(
+    RETRY_RUN,
+    StepStatus.RUNNING.name,
+    requeueOriginatingQueueItem = true,
+    deadLetterPendingQueueItem = false,
+)
 
-private val KILL_RUN_PLAN = AdminWritePlan(KILL_RUN, StepStatus.FAILED.name, requeueOriginatingQueueItem = false)
+private val KILL_RUN_PLAN = AdminWritePlan(
+    KILL_RUN,
+    StepStatus.FAILED.name,
+    requeueOriginatingQueueItem = false,
+    deadLetterPendingQueueItem = true,
+)
 
 /**
  * Writes [status] as the run-header verdict inside the caller's transaction

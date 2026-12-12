@@ -41,14 +41,18 @@ import java.util.UUID
  * real sleep), [ageHeaders] (the D20 aging seam — the backend way to make
  * header writes older than a duration as judged by the backend's own clock),
  * [finalizeRun] (the operator's kill — the real `AdminWriteOps.kill` where the
- * backend carries one, otherwise the header-verdict seam), and [reopenRun]
- * (the operator's retry — the real `AdminWriteOps.retry` where the backend
- * carries one, otherwise the header-reopen seam).
+ * backend carries one, otherwise the kill seam: the header verdict plus the
+ * parked-item dead-letter derivation, issue #245), and [reopenRun] (the
+ * operator's retry — the real `AdminWriteOps.retry` where the backend carries
+ * one, otherwise the reopen seam: the header reopen plus the derived item's
+ * FAILED/DEAD requeue, the #216 requeue arm).
  */
 // LongParameterList: the contract's seam list — newJournal plus the four
 // backend-supplied seams (the clock, lease aging, header aging, and since
 // issue #242 the kill/retry pair the backend drives for the shared cases).
-@Suppress("LongParameterList")
+// LargeClass: the shared cases are one flat spec body per backend matrix —
+// splitting them would scatter the queue terminal contract's scenarios.
+@Suppress("LongParameterList", "LargeClass")
 public abstract class AbstractQueueLifecycleContract(
     private val newJournal: () -> Journal?,
     private val pollerClock: () -> Clock = { Clock.system },
@@ -357,6 +361,77 @@ public abstract class AbstractQueueLifecycleContract(
                 poller.pollOnce().map { it.itemId } shouldBe listOf(r1.itemId)
                 items.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
                 items.listQueueItems(q, QueueItemStatus.RUNNING).shouldBeEmpty()
+            }
+
+            test("a run killed while its item is parked dead-letters the parked item (issue #245)") {
+                val journal = checkNotNull(newJournal())
+                val items = journal as QueueJournal
+                val q = "life-killpark-${UUID.randomUUID()}"
+                val r1 = Suspendo.enqueue(journal, q, "waiter").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val poller = QueuePoller(
+                    journal = journal,
+                    queues = listOf(
+                        QueueSpec<String>(q, maxConcurrency = 1) {
+                            step("before-wait") { "started" }
+                            delayUntil("wait", Duration.ofHours(1))
+                        },
+                    ),
+                    clock = pollerClock(),
+                )
+
+                // The handler yields at the timer; the item parks PENDING under
+                // the still-RUNNING header, the park cadence its only gate.
+                poller.pollOnce()
+                items.listQueueItems(q, QueueItemStatus.PENDING).map { it.itemId } shouldBe listOf(r1.itemId)
+
+                // The park cadence expires (the #186 aging): the parked item is
+                // re-claimable again — exactly the zombie loop a kill must not leave.
+                advanceTime(Duration.ofSeconds(2))
+                finalizeRun(journal, r1.workflowId) // the kill
+
+                // The kill dead-letters the parked item: terminal, unclaimable from
+                // either claim arm, visible in the operator surface.
+                items.listQueueItems(q, QueueItemStatus.DEAD).map { it.itemId } shouldBe listOf(r1.itemId)
+                items.claimNextItem(q, maxConcurrency = 1, workerId = "w", leaseDuration = Duration.ofSeconds(30))
+                    .shouldBeNull()
+            }
+
+            test("retry after a parked-kill requeues the dead item and the replay completes (issue #245)") {
+                val journal = checkNotNull(newJournal())
+                val items = journal as QueueJournal
+                val q = "life-killparkretry-${UUID.randomUUID()}"
+                val r1 = Suspendo.enqueue(journal, q, "waiter").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                val poller = QueuePoller(
+                    journal = journal,
+                    queues = listOf(
+                        QueueSpec<String>(q, maxConcurrency = 1) {
+                            step("before-wait") { "started" }
+                            delayUntil("wait", Duration.ofMillis(300))
+                            step("after-wait") { "done" }
+                        },
+                    ),
+                    clock = pollerClock(),
+                )
+
+                // The handler yields at the timer; the item parks PENDING.
+                poller.pollOnce()
+                items.listQueueItems(q, QueueItemStatus.PENDING).map { it.itemId } shouldBe listOf(r1.itemId)
+
+                // The park cadence expires (and the wait's timer comes due); the
+                // kill dead-letters the parked item.
+                advanceTime(Duration.ofSeconds(2))
+                finalizeRun(journal, r1.workflowId)
+                items.listQueueItems(q, QueueItemStatus.DEAD).map { it.itemId } shouldBe listOf(r1.itemId)
+
+                // The operator's undo: the retry's requeue arm re-admits the DEAD item.
+                reopenRun(journal, r1.workflowId)
+                items.listQueueItems(q, QueueItemStatus.PENDING).map { it.itemId } shouldBe listOf(r1.itemId)
+
+                // The replay consumes the fired timer, runs past the wait, and
+                // closes item and header together.
+                poller.pollOnce().map { it.itemId } shouldBe listOf(r1.itemId)
+                items.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
+                journal.lookup(StepRef(r1.workflowId, "after-wait")) shouldBe StepOutcome.Completed("done")
             }
         }
     }
