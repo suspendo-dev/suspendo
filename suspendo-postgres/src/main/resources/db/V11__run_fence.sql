@@ -17,4 +17,4 @@
 -- the existing claim-scan arm that refuses them.
 
 ALTER TABLE suspendo_workflows
-    ADD COLUMN fence bigint NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS fence bigint NOT NULL DEFAULT 0;
