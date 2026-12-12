@@ -134,7 +134,7 @@ private val SELECT_QUEUE_ITEM_BY_ID = """
 private val FINISH_QUEUE_ITEM = """
     UPDATE $QUEUE_ITEMS_TABLE_NAME
     SET status = ?, leased_by = NULL, lease_until = NULL, updated_at = ?
-    WHERE item_id = ?
+    WHERE item_id = ? AND status IN ('PENDING', 'RUNNING')
 """.trimIndent()
 
 private val RETRY_QUEUE_ITEM = """
@@ -315,6 +315,7 @@ internal object SqliteQueueStore {
         return connection.leaseCandidate(candidateId, workerId, nowMs, nowMs + leaseDuration.toMillis())
     }
 
+    /** Writes a consumer verdict; a no-op on an already-terminal item (issue #243 finding 1). */
     fun Connection.finishItem(itemId: QueueItemId, status: QueueItemStatus, nowMs: Long) {
         prepareStatement(FINISH_QUEUE_ITEM).use { stmt ->
             stmt.setString(1, status.name)

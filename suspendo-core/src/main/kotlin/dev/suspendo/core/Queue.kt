@@ -325,10 +325,19 @@ public interface QueueJournal {
         maxLaunchesPerSecond: Int? = null,
     ): QueueItemRecord?
 
-    /** Marks [itemId] [QueueItemStatus.COMPLETED] and releases its concurrency slot. */
+    /**
+     * Marks [itemId] [QueueItemStatus.COMPLETED] and releases its concurrency slot.
+     * A no-op when the item is already terminal (`COMPLETED`, `FAILED`, `DEAD`): a
+     * stale consumer verdict never overwrites a terminal verdict (issue #243) —
+     * mirroring the guard every other queue-item verdict write carries.
+     */
     public suspend fun completeItem(itemId: QueueItemId)
 
-    /** Marks [itemId] [QueueItemStatus.FAILED] and releases its concurrency slot. */
+    /**
+     * Marks [itemId] [QueueItemStatus.FAILED] and releases its concurrency slot.
+     * A no-op when the item is already terminal (`COMPLETED`, `FAILED`, `DEAD`),
+     * per the same guard as [completeItem] (issue #243).
+     */
     public suspend fun failItem(itemId: QueueItemId)
 
     /**

@@ -105,7 +105,7 @@ private val LEASE_QUEUE_ITEM = """
 private val FINISH_QUEUE_ITEM = """
     UPDATE $QUEUE_ITEMS_TABLE_NAME
     SET status = ?, leased_by = NULL, lease_until = NULL, updated_at = now()
-    WHERE item_id = ?
+    WHERE item_id = ? AND status IN ('PENDING', 'RUNNING')
 """.trimIndent()
 
 private val RETRY_QUEUE_ITEM = """
@@ -356,6 +356,7 @@ internal object PostgresQueueStore {
         stmt.executeQuery().use { rs -> if (rs.next()) rs.toQueueItemRecord() else null }
     }
 
+    /** Writes a consumer verdict; a no-op on an already-terminal item (issue #243 finding 1). */
     fun finishItem(connection: Connection, itemId: QueueItemId, status: QueueItemStatus) {
         connection.prepareStatement(FINISH_QUEUE_ITEM).use { stmt ->
             stmt.setString(1, status.name)
