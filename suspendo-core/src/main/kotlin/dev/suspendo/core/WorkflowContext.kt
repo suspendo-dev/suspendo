@@ -86,7 +86,11 @@ public class WorkflowContext internal constructor(
      *       failure (above). An outer `withTimeout` cancelling the whole
      *       workflow counts as external: it reaches the engine as a
      *       [kotlinx.coroutines.TimeoutCancellationException], but only after this coroutine is
-     *       already cancelled, which is how the two are told apart.
+     *       already cancelled, which is how the two are told apart. A
+     *       [kotlinx.coroutines.TimeoutCancellationException] from a `withTimeout`
+     *       **inside** the body is neither: it is an ordinary body failure — journaled
+     *       with its own message under the step's retry policy, never reported as the
+     *       engine's (possibly infinite) window (issue #243 finding 4).
      *
      * Retry attempt counting is scoped to one workflow invocation in M1
      * (cross-restart retry budgets belong to recovery, design notes D5).
@@ -555,23 +559,26 @@ private suspend fun executeStepWithRetries(
         // writes below keep re-touching and comparing the fence.
         guard.admitStepWrite { journal.markRunning(ref) }
         guard.endAtMarkRunning()
-        val result = runAttempt(timeout, block)
-        if (result.isSuccess) {
-            val payload = result.getOrNull()
-            guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(payload)) }
-            return payload
-        }
-        val failure = result.exceptionOrNull() ?: error("failed step result without exception")
-        val effectiveFailure = classifyFailure(failure, ref, timeout)
-        if (effectiveFailure == null) {
-            // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
-            throw failure
-        }
-        val willRetry = attempt < retry.maxAttempts
-        guard.admitStepWrite { journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt)) }
-        causes += effectiveFailure
-        if (willRetry) {
-            delayFn(retry.delayAfter(attempt))
+        when (val result = runAttempt(timeout, block)) {
+            is AttemptOutcome.Completed -> {
+                guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(result.payload)) }
+                return result.payload
+            }
+            is AttemptOutcome.Failed -> {
+                val effectiveFailure = classifyFailure(result.failure, ref, timeout, result.kind)
+                if (effectiveFailure == null) {
+                    // a cancelled step is unfinished, a yielded step is asleep — neither is failed or retried
+                    throw result.failure
+                }
+                val willRetry = attempt < retry.maxAttempts
+                guard.admitStepWrite {
+                    journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt))
+                }
+                causes += effectiveFailure
+                if (willRetry) {
+                    delayFn(retry.delayAfter(attempt))
+                }
+            }
         }
     }
     throw exhaustedException(ref, causes)

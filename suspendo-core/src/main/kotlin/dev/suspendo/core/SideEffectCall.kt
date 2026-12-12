@@ -98,18 +98,20 @@ private suspend fun dispatchIntent(
             )
         }
         val result = runAttempt(call.timeout) { block(persistedKey) }
-        if (result.isSuccess) {
-            val payload = result.getOrNull()
-            // Guarded completion (D20): user code ran since the intent was
-            // registered — a prune committing under it aborts this write, and
-            // the surviving INTENT_RECORDED row stays the D12 evidence.
-            guard.access { call.journal.completeSideEffect(call.ref, payload) }
-            return payload
-        }
-        val failure = result.exceptionOrNull() ?: error("failed side effect result without exception")
-        causes += handleAttemptFailure(call, persistedKey, failure)
-        if (attempt < call.retry.maxAttempts) {
-            call.delayFn(call.retry.delayAfter(attempt))
+        when (result) {
+            is AttemptOutcome.Completed -> {
+                // Guarded completion (D20): user code ran since the intent was
+                // registered — a prune committing under it aborts this write, and
+                // the surviving INTENT_RECORDED row stays the D12 evidence.
+                guard.access { call.journal.completeSideEffect(call.ref, result.payload) }
+                return result.payload
+            }
+            is AttemptOutcome.Failed -> {
+                causes += handleAttemptFailure(call, persistedKey, result.failure, result.kind)
+                if (attempt < call.retry.maxAttempts) {
+                    call.delayFn(call.retry.delayAfter(attempt))
+                }
+            }
         }
     }
     throw exhaustedException(call.ref, causes)
@@ -121,12 +123,16 @@ private suspend fun dispatchIntent(
  * under [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION], or returns the effective
  * failure for retry accounting under [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY].
  */
+// LongParameterList: private classifier threading the call's knobs plus the attempt's
+// failure kind — one caller, named arguments at the call site.
+@Suppress("LongParameterList")
 private suspend fun handleAttemptFailure(
     call: SideEffectCall,
     persistedKey: String,
     failure: Throwable,
+    kind: AttemptOutcome.FailureKind,
 ): Throwable {
-    val effectiveFailure = classifyFailure(failure, call.ref, call.timeout) ?: throw failure
+    val effectiveFailure = classifyFailure(failure, call.ref, call.timeout, kind) ?: throw failure
     if (call.onUnknownOutcome == SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION) {
         throw SideEffectOutcomeUnknownException(call.ref.workflowId, call.ref.name, persistedKey, cause = effectiveFailure)
     }
@@ -135,26 +141,53 @@ private suspend fun handleAttemptFailure(
 
 /**
  * The engine's verdict on a failed attempt (design notes, D11): a
- * [StepTimedOutException] when the engine's own timeout fired; `null` when
- * the failure must propagate unchanged — an external cancellation of the
- * run (host shutdown, admin kill) or a durable-sleep yield; the failure
- * itself for anything thrown by the body.
+ * [StepTimedOutException] when the attempt's own engine timeout fired
+ * ([FailureKind.ENGINE_TIMEOUT]); `null` when the failure must propagate
+ * unchanged — an external cancellation of the run (host shutdown, admin
+ * kill) or a durable-sleep yield; the failure itself for anything thrown by
+ * the body — including a [TimeoutCancellationException] an inner user
+ * `withTimeout` created ([FailureKind.BODY_TIMEOUT]): a body failure under
+ * the step's own retry policy, never the engine's timeout and never the
+ * run's cancellation (issue #243 finding 4).
  */
-internal suspend fun classifyFailure(failure: Throwable, ref: StepRef, timeout: KotlinDuration): Throwable? {
-    if (failure is TimeoutCancellationException && coroutineContext.isActive) {
-        return StepTimedOutException(ref.workflowId, ref.name, timeout)
+// LongParameterList: the classification verdict needs the failure, the step
+// identity (for the timeout exception), the window (for its message), and the
+// attempt's failure kind — mirrors the pre-#243 signature's shape.
+@Suppress("LongParameterList")
+internal fun classifyFailure(
+    failure: Throwable,
+    ref: StepRef,
+    timeout: KotlinDuration,
+    kind: AttemptOutcome.FailureKind,
+): Throwable? = when (kind) {
+    AttemptOutcome.FailureKind.ENGINE_TIMEOUT -> StepTimedOutException(ref.workflowId, ref.name, timeout)
+    AttemptOutcome.FailureKind.BODY_TIMEOUT -> failure
+    AttemptOutcome.FailureKind.BODY_FAILURE -> when {
+        failure is CancellationException || failure is WorkflowYieldedException -> null
+        else -> failure
     }
-    if (failure is CancellationException || failure is WorkflowYieldedException) return null
-    return failure
 }
 
 /**
- * Runs one attempt of [block] under [timeout] and reports its outcome as a
- * [Result], carrying the block's own failure across `withTimeout`'s coroutine
- * boundary as a value so kotlinx stack-trace recovery never clones it (D8).
+ * Runs one attempt of [block] under [timeout] and reports its outcome as an
+ * [AttemptOutcome], carrying the block's own failure across `withTimeout`'s
+ * coroutine boundary as a value so kotlinx stack-trace recovery never clones
+ * it (D8).
+ *
+ * The timeout's ownership is decided by the arrival path (issue #243
+ * finding 4, probe-verified): the engine's timeout fires by cancelling the
+ * attempt's own `TimeoutCoroutine`, which then THROWS its
+ * [TimeoutCancellationException] across the `withTimeout` boundary — the
+ * block's swallowed completion is discarded — while a TCE thrown by an inner
+ * user `withTimeout` inside the body arrives block-captured as an ordinary
+ * value. So a TCE crossing the boundary (while this coroutine is still
+ * active, keeping an externally-cancelled run external) is
+ * [FailureKind.ENGINE_TIMEOUT]; a TCE captured from the body is
+ * [FailureKind.BODY_TIMEOUT]; every other captured throwable stays
+ * [FailureKind.BODY_FAILURE] with the ordinary cancellation rules of D9.
  */
 @Suppress("TooGenericExceptionCaught")
-internal suspend fun runAttempt(timeout: KotlinDuration, block: suspend () -> String?): Result<String?> =
+internal suspend fun runAttempt(timeout: KotlinDuration, block: suspend () -> String?): AttemptOutcome =
     try {
         when (val captured = withTimeout(timeout) {
             try {
@@ -163,12 +196,47 @@ internal suspend fun runAttempt(timeout: KotlinDuration, block: suspend () -> St
                 CapturedStepResult.Failure(original)
             }
         }) {
-            is CapturedStepResult.Success -> Result.success(captured.payload)
-            is CapturedStepResult.Failure -> Result.failure(captured.original)
+            is CapturedStepResult.Success -> AttemptOutcome.Completed(captured.payload)
+            is CapturedStepResult.Failure -> AttemptOutcome.Failed(
+                captured.original,
+                if (captured.original is TimeoutCancellationException) {
+                    AttemptOutcome.FailureKind.BODY_TIMEOUT
+                } else {
+                    AttemptOutcome.FailureKind.BODY_FAILURE
+                },
+            )
         }
+    } catch (boundary: TimeoutCancellationException) {
+        val kind = if (coroutineContext.isActive) {
+            AttemptOutcome.FailureKind.ENGINE_TIMEOUT
+        } else {
+            AttemptOutcome.FailureKind.BODY_FAILURE
+        }
+        AttemptOutcome.Failed(boundary, kind)
     } catch (boundary: Throwable) {
-        Result.failure(boundary)
+        AttemptOutcome.Failed(boundary, AttemptOutcome.FailureKind.BODY_FAILURE)
     }
+
+/** One attempt's outcome, with the engine timeout kept apart from body failures (issue #243 finding 4). */
+internal sealed interface AttemptOutcome {
+    /** Whose failure a failed attempt carries — decided by the exception's arrival path. */
+    enum class FailureKind {
+        /** The attempt's own `withTimeout` fired — becomes a [StepTimedOutException]. */
+        ENGINE_TIMEOUT,
+
+        /** A `TimeoutCancellationException` an inner user `withTimeout` threw inside the body — an ordinary body failure. */
+        BODY_TIMEOUT,
+
+        /** Any other body throwable, under the ordinary D9 cancellation rules. */
+        BODY_FAILURE,
+    }
+
+    /** The body completed with [payload] (possibly null). */
+    data class Completed(val payload: String?) : AttemptOutcome
+
+    /** The attempt failed: [failure] with the [kind] decide the classification. */
+    data class Failed(val failure: Throwable, val kind: FailureKind) : AttemptOutcome
+}
 
 internal fun exhaustedException(ref: StepRef, causes: List<Throwable>): Throwable =
     if (causes.size == 1) {
