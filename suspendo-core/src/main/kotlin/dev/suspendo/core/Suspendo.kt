@@ -464,18 +464,24 @@ public object Suspendo {
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
         delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
-    ): R? = awaitEnqueuedQueueItem(
-        journal = journal,
-        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
-        queueName = queueName,
-        resultStepName = resultStepName,
-        resultSerializer = resultSerializer,
-        codec = codec,
-        pollInterval = pollInterval,
-        timeout = null,
-        clock = clock,
-        delayFn = delay,
-    )
+    ): R? {
+        // The await knobs are validated before the enqueue side effect (issue #243
+        // finding 5): an invalid call must not persist an item row it then abandons.
+        validatedQueueJournal(journal)
+        validateAwaitArgs(queueName, resultStepName, pollInterval, timeout = null)
+        return awaitEnqueuedQueueItem(
+            journal = journal,
+            enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
+            queueName = queueName,
+            resultStepName = resultStepName,
+            resultSerializer = resultSerializer,
+            codec = codec,
+            pollInterval = pollInterval,
+            timeout = null,
+            clock = clock,
+            delayFn = delay,
+        )
+    }
 
     /**
      * Bounded variant of [enqueueAndAwait] (design notes, D18; the `awaitSignalOrNull`
@@ -548,18 +554,23 @@ public object Suspendo {
         pollInterval: Duration = Duration.ofMillis(DEFAULT_AWAIT_POLL_INTERVAL_MILLIS),
         clock: Clock = Clock.system,
         delay: suspend (Duration) -> Unit = { coroutineDelay(it.toKotlinDuration()) },
-    ): R? = awaitEnqueuedQueueItem(
-        journal = journal,
-        enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
-        queueName = queueName,
-        resultStepName = resultStepName,
-        resultSerializer = resultSerializer,
-        codec = codec,
-        pollInterval = pollInterval,
-        timeout = timeout,
-        clock = clock,
-        delayFn = delay,
-    )
+    ): R? {
+        // Same pre-enqueue validation as [enqueueAndAwait] (issue #243 finding 5).
+        validatedQueueJournal(journal)
+        validateAwaitArgs(queueName, resultStepName, pollInterval, timeout)
+        return awaitEnqueuedQueueItem(
+            journal = journal,
+            enqueued = enqueue(journal, queueName, payload, serializer, deduplicationKey, priority, maxDepth, codec),
+            queueName = queueName,
+            resultStepName = resultStepName,
+            resultSerializer = resultSerializer,
+            codec = codec,
+            pollInterval = pollInterval,
+            timeout = timeout,
+            clock = clock,
+            delayFn = delay,
+        )
+    }
 
     /**
      * Deletes at most [batchSize] prunable terminal-run history from [journal]
