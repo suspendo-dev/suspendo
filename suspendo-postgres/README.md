@@ -34,6 +34,42 @@ adds `suspendo_signals` (with partial unique idempotency index and partial FIFO
 deadline indexes); consumption claims the earliest `PENDING` signal atomically
 via `FOR UPDATE SKIP LOCKED` and gates wait deadlines by Postgres `now()`.
 
+For durable queues (`Suspendo.enqueue` / `QueuePoller`, design notes D18),
+also apply `src/main/resources/db/V5__create_queue_items.sql`
+(`QUEUES_DDL_RESOURCE`). It adds `suspendo_queue_items` with its
+deduplication and FIFO claim indexes, item leases gated by Postgres `now()`.
+
+For the queue failure policy (`QueueSpec(maxFailures > 0)`,
+`QueueJournal.retryItem` / `deadLetterItem`, design notes D18, issue #106),
+also apply `src/main/resources/db/V6__queue_item_failure_policy.sql`
+(`QUEUE_FAILURE_POLICY_DDL_RESOURCE`). It adds the `attempts` retry counter
+and the terminal `DEAD` dead-letter state.
+
+For updates with result (`WorkflowContext.awaitUpdate`, `Suspendo.sendUpdate`,
+`UpdateHandle.reply`, design notes D19), also apply
+`src/main/resources/db/V7__update_replies.sql`
+(`UPDATE_REPLIES_DDL_RESOURCE`). An update row is a signal row: it adds the
+`reply_payload`, `replied_at` and `expires_at` columns to `suspendo_signals`.
+
+For journal retention (`Suspendo.prune` / `Suspendo.countPrunable`, design
+notes D20), also apply `src/main/resources/db/V8__retention_indexes.sql`
+(`RETENTION_DDL_RESOURCE`). It adds the `suspendo_workflows_prunable` and
+`suspendo_signals_workflow` indexes the prune path scans by.
+
+For outbound workflow events (`WorkflowContext.publishEvent` /
+`Suspendo.pollEvent`, design notes D21), also apply
+`src/main/resources/db/V9__workflow_events.sql` (`EVENTS_DDL_RESOURCE`). It
+adds `suspendo_workflow_events`, one row per `(workflow_id, event_name)` —
+the primary key is the upsert target, latest write wins.
+
+For queue controls (`Suspendo.enqueue(priority)`,
+`QueueSpec(maxLaunchesPerSecond)`, `QueueJournal.enqueue(maxDepth)`, design
+notes D22, issue #167), also apply
+`src/main/resources/db/V10__queue_controls.sql`
+(`QUEUE_CONTROLS_DDL_RESOURCE`). No new table — the `priority` and
+`claimed_at` columns on `suspendo_queue_items` plus the index swap behind
+priority dispatch, DB-clock rate limits and bounded-depth rejection.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`
