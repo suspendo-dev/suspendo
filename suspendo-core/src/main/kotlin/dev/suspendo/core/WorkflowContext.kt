@@ -53,7 +53,12 @@ public class WorkflowContext internal constructor(
      *     is returned and [block] is **never run**.
      *  2. No record (or a *failed* record, which is not terminal) → the step
      *     runs up to `[retry].maxAttempts` times: [Journal.markRunning] is
-     *     journaled before each attempt, then [block] runs.
+     *     journaled before each attempt, then [block] runs. Every journaled
+     *     write here (`markRunning`, the completion, the failure) is
+     *     fence-checked (issue #223): an admin kill or retry that committed
+     *     under this invocation aborts it with [WorkflowFenceChangedException]
+     *     before the write lands — the admin verdict stands; the legitimate
+     *     path back is a fresh adoption (the next claim, after a retry).
      *     - Success → the payload is journaled as `Completed` (superseding any
      *       earlier `Failed` attempt) and returned.
      *     - [block] throws → a `Failed(message, retryable, attempt)` record is
@@ -506,11 +511,14 @@ public class WorkflowContext internal constructor(
      * loops and pollers finalize a run **outside** any journaled access, in the
      * gap between the invocation's last guarded touch and the verdict write; a
      * prune committing inside that gap must not be overridden by the verdict.
-     * When this invocation observed the run's history (a touch found the
-     * header), [write] is admitted only if a fresh touch still finds it — a
-     * pruned header aborts with [WorkflowHistoryPrunedException] and [write]
-     * never runs, so the verdict cannot resurrect a header over emptied
-     * journal. An invocation that never observed a header (a first run, or a
+     * When this invocation anchored a fence at its first touch, [write] is
+     * admitted only if a fresh touch still finds the header **and** its admin
+     * fence is unchanged — a pruned header aborts with
+     * [WorkflowHistoryPrunedException] and a moved fence (an [AdminWriteOps]
+     * kill or retry committed under the invocation, issue #223) aborts with
+     * [WorkflowFenceChangedException], [write] never running, so the verdict
+     * cannot resurrect a header over emptied journal or overwrite the admin
+     * verdict. An invocation that never anchored a fence (a first run, or a
      * headerless legacy run the prune never selects) writes unconditionally —
      * creating a header is the documented issue #60 finalization semantics.
      *
@@ -538,18 +546,19 @@ private suspend fun executeStepWithRetries(
 ): String? {
     val causes = mutableListOf<Throwable>()
     for (attempt in 1..retry.maxAttempts) {
-        // The guarded write (D20): the touch preceding this call is what makes
-        // the first markRunning safe — a prune that committed under the parked
-        // replay aborts here, before the header-resurrecting upsert. The first
-        // successful markRunning flips the header to the prune-excluded RUNNING
-        // and ends the guard for the rest of the invocation, including the
-        // backoff re-entries below.
-        guard.access { journal.markRunning(ref) }
+        // The guarded write (D20 + issue #223): the touch preceding this call
+        // is what makes the first markRunning safe — a prune that committed
+        // under the parked replay aborts here, before the header-resurrecting
+        // upsert, and a fence that moved (an admin kill or retry) aborts the
+        // stale writer. The first successful markRunning flips the header to
+        // the prune-excluded RUNNING and ends the guard for reads; the step
+        // writes below keep re-touching and comparing the fence.
+        guard.admitStepWrite { journal.markRunning(ref) }
         guard.endAtMarkRunning()
         val result = runAttempt(timeout, block)
         if (result.isSuccess) {
             val payload = result.getOrNull()
-            guard.access { journal.complete(ref, StepOutcome.Completed(payload)) }
+            guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(payload)) }
             return payload
         }
         val failure = result.exceptionOrNull() ?: error("failed step result without exception")
@@ -559,7 +568,7 @@ private suspend fun executeStepWithRetries(
             throw failure
         }
         val willRetry = attempt < retry.maxAttempts
-        guard.access { journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt)) }
+        guard.admitStepWrite { journal.fail(ref, StepOutcome.Failed(effectiveFailure.message, retryable = willRetry, attempt = attempt)) }
         causes += effectiveFailure
         if (willRetry) {
             delayFn(retry.delayAfter(attempt))
@@ -569,24 +578,37 @@ private suspend fun executeStepWithRetries(
 }
 
 /**
- * The guarded replay start (design notes, D20; issue #140): a retention prune
- * serializes against `AdminWriteOps.retry` but not against a **run start** — a
- * direct re-invocation of a terminal id reads its history through lock-free
- * `lookup`s and only later writes its first `markRunning`, and a prune winning
- * that window leaves a live header over an emptied journal (the next replay
- * re-executes completed steps). The guard closes the window: until the
- * invocation's first [Journal.markRunning] flips the header to the
+ * The guarded replay start (design notes, D20; issues #140 and #223): a
+ * retention prune serializes against `AdminWriteOps.retry` but not against a
+ * **run start** — a direct re-invocation of a terminal id reads its history
+ * through lock-free `lookup`s and only later writes its first `markRunning`,
+ * and a prune winning that window leaves a live header over an emptied journal
+ * (the next replay re-executes completed steps). The guard closes the window:
+ * until the invocation's first [Journal.markRunning] flips the header to the
  * prune-excluded `RUNNING`, every journaled access is admitted through
  * [access], which touches the header ([Journal.touchWorkflowHeader]) first.
  *
- * Verdicts (D20): a touch finding the header (`true`) means fresh or freshened
- * — continue, and the history is now *observed*; a touch finding no header
- * before anything was observed means a first run (or a headerless legacy run,
- * which the prune never selects) — continue, and the negative verdict is sticky
- * (nothing can be pruned out from under reads that observe absence, so an
- * ordinary first run pays exactly one touch); a touch finding no header after
- * observation means the journal was pruned mid-replay — the invocation aborts
- * with [WorkflowHistoryPrunedException] and never writes.
+ * Verdicts (D20): a touch finding the header (a [WorkflowHeaderTouch]) means
+ * fresh or freshened — continue, and the history is now *observed*; a touch
+ * finding no header before anything was observed means a first run (or a
+ * headerless legacy run, which the prune never selects) — continue, and the
+ * negative verdict is sticky (nothing can be pruned out from under reads that
+ * observe absence, so an ordinary first run pays exactly one read touch); a
+ * touch finding no header after observation means the journal was pruned
+ * mid-replay — the invocation aborts with [WorkflowHistoryPrunedException] and
+ * never writes.
+ *
+ * The admin fence (issue #223, D20's second race): the touch carries the
+ * header's monotone `fence`, and the guard anchors it at the invocation's
+ * first touch — the header's current fence, or `0` when that touch found no
+ * header (a run no admin write has ever addressed must still carry `0`).
+ * Every journaled **step write** ([markRunning], [complete], [fail]) is
+ * admitted through [admitStepWrite], which re-touches and compares — a header
+ * that changed hands (an [AdminWriteOps] kill or retry committed under the
+ * invocation, the stale writer a lease expiry leaves behind) aborts with
+ * [WorkflowFenceChangedException] and the admin verdict stands. Reads are
+ * never fence-checked: a stale read cannot resurrect anything, and the
+ * killing write has not happened until a step write would record over it.
  */
 internal class ReplayGuard(private val journal: Journal, private val workflowId: WorkflowId) {
 
@@ -594,47 +616,99 @@ internal class ReplayGuard(private val journal: Journal, private val workflowId:
     private var historyObserved = false
 
     /**
-     * True once the guard no longer admits accesses with a touch: either the
-     * first successful [Journal.markRunning] committed (the header is now
-     * RUNNING — prune-excluded), or the invocation's first touch found no
-     * header (a first run — the sticky negative verdict).
+     * True once the guard no longer admits **read** accesses with a touch:
+     * either the first successful [Journal.markRunning] committed (the header
+     * is now RUNNING — prune-excluded), or the invocation's first touch found
+     * no header (a first run — the sticky negative verdict). Step writes are
+     * never exempt — each re-touches and compares the fence (issue #223).
      */
     private var ended = false
+
+    /**
+     * True once a touch anchored the fence — at the invocation's first touch.
+     * A first touch finding no header anchors `0` (below) and never re-adopts:
+     * any header appearing afterwards must still carry the anchor, so a kill
+     * that created a bumped header under a first run is caught too.
+     */
+    private var fenceAnchored = false
+
+    /** The fence this invocation anchored at ([Journal.touchWorkflowHeader], issue #223). */
+    private var observedFence = 0L
 
     /** Admits one journaled access — [block] — behind the touch verdict (D20). */
     suspend fun <T> access(block: suspend () -> T): T {
         if (ended) return block()
-        if (journal.touchWorkflowHeader(workflowId)) {
+        val touch = journal.touchWorkflowHeader(workflowId)
+        if (touch != null) {
             historyObserved = true
+            if (!fenceAnchored) {
+                fenceAnchored = true
+                observedFence = touch.fence
+            }
         } else if (historyObserved) {
             // The header this invocation watched was pruned mid-replay: the
             // history its reads still trust is gone — abort, never write (D20).
             throw WorkflowHistoryPrunedException(workflowId)
         } else {
             // A first run (or headerless legacy run): sticky negative verdict,
-            // an ordinary first run pays exactly one touch.
+            // an ordinary first run pays exactly one read touch — and anchors
+            // the fence at 0: no admin write has ever addressed this header.
+            fenceAnchored = true
             ended = true
         }
         return block()
     }
 
     /**
+     * Admits one journaled **step write** — [block] — behind the fence check
+     * (issue #223): re-touches the header and aborts with
+     * [WorkflowFenceChangedException] when its fence no longer matches the
+     * anchored one — an [AdminWriteOps] kill or retry committed under this
+     * invocation, and the admin verdict stands. Every step write pays the
+     * touch; the guard never ends for writes.
+     */
+    suspend fun <T> admitStepWrite(block: suspend () -> T): T {
+        val touch = journal.touchWorkflowHeader(workflowId)
+        when {
+            touch == null && historyObserved ->
+                // Pruned mid-replay (D20): same verdict as a guarded read.
+                throw WorkflowHistoryPrunedException(workflowId)
+            touch != null && touch.fence != observedFence ->
+                // The header changed hands since this invocation first saw it
+                // (issue #223): the admin verdict stands, never write over it.
+                throw WorkflowFenceChangedException(workflowId)
+        }
+        return block()
+    }
+
+    /**
      * The first successful [Journal.markRunning] makes the header RUNNING and
-     * ends the guard (D20) — called by the step driver right after the guarded
-     * write commits; idempotent for the retry backoff re-entries.
+     * ends the guard for reads (D20) — called by the step driver right after
+     * the guarded write commits; idempotent for the retry backoff re-entries.
+     * Step writes keep re-touching (issue #223).
      */
     fun endAtMarkRunning() {
         ended = true
     }
 
     /**
-     * Guarded finalization (D20): admits the host's terminal verdict [write]
-     * behind the same touch rule — observed history requires a header to still
-     * be there, otherwise the verdict must not resurrect it.
+     * Guarded finalization (D20 + #223): admits the host's terminal verdict
+     * [write] behind the same touch rule — observed history requires a header
+     * to still be there (otherwise the verdict must not resurrect it), and a
+     * header whose fence moved since the anchor aborts instead of writing the
+     * verdict over the admin's. An invocation that never anchored a fence (a
+     * body with no journaled access before the verdict) writes
+     * unconditionally — creating a header is the documented issue #60
+     * finalization semantics.
      */
     suspend fun admitFinalization(write: suspend () -> Unit) {
-        if (historyObserved && !journal.touchWorkflowHeader(workflowId)) {
-            throw WorkflowHistoryPrunedException(workflowId)
+        if (fenceAnchored) {
+            val touch = journal.touchWorkflowHeader(workflowId)
+            if (touch == null) {
+                if (historyObserved) throw WorkflowHistoryPrunedException(workflowId)
+            } else if (touch.fence != observedFence) {
+                throw WorkflowFenceChangedException(workflowId)
+            }
         }
         write()
     }

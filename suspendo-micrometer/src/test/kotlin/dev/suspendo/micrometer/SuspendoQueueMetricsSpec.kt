@@ -7,6 +7,7 @@ import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrow
@@ -26,7 +27,7 @@ private class BareJournal : Journal {
     override suspend fun lookup(ref: StepRef): StepOutcome? = null
 
     override suspend fun markRunning(ref: StepRef) = Unit
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
 

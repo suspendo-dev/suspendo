@@ -70,6 +70,15 @@ notes D22, issue #167), also apply
 `claimed_at` columns on `suspendo_queue_items` plus the index swap behind
 priority dispatch, DB-clock rate limits and bounded-depth rejection.
 
+For the admin fence (issue #223 — a killed run stays dead), apply
+`src/main/resources/db/V11__run_fence.sql` (`RUN_FENCE_DDL_RESOURCE`) after
+V10. No new table — one additive column, `suspendo_workflows.fence bigint
+NOT NULL DEFAULT 0`: every admin write (`kill`, `retry`) bumps it in its own
+transaction, and the engine's guarded access fences off any writer that saw
+the run before the write. Never rerun the migration — `ADD COLUMN ...
+DEFAULT 0` backfills existing rows at 0, and fencing begins at the first
+admin write after the upgrade.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`

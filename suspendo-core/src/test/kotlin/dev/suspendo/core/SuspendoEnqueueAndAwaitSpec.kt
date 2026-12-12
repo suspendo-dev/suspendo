@@ -28,7 +28,7 @@ class SuspendoEnqueueAndAwaitSpec : FunSpec({
             override suspend fun markRunning(ref: StepRef) = Unit
             override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
             override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
-            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
         }
         shouldThrow<UnsupportedOperationException> {
             Suspendo.enqueueAndAwait<String, Unit>(bareJournal, "emails", "x")

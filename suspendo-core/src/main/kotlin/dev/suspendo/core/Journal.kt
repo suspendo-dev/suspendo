@@ -134,26 +134,46 @@ public interface Journal : TimerJournal {
      * Freshens the run-header row of [workflowId] — one statement rewriting the
      * header's `updated_at` to this backend's own clock (Postgres `now()`, the
      * embedded journals' injected [Clock]) **without changing its status** — and
-     * returns whether a header row was found (the `executeUpdate() == 1`
-     * semantics: `true` means the header exists and is now fresh, `false` means
-     * no header row exists for the id).
+     * returns the touch verdict: a [WorkflowHeaderTouch] carrying the header's
+     * admin fence when a header row was found (the `executeUpdate() == 1`
+     * semantics — the header exists and is now fresh), `null` when no header row
+     * exists for the id.
      *
      * This is the guarded replay start's primitive (design notes, D20; issue
-     * #140). Between an invocation's first journaled access and its first
+     * #140) **and the admin fence's handle** (issue #223): the fence value rides
+     * the same statement as the touch — one atomic read — so the engine can
+     * record the fence an invocation observed at its first touch and compare it
+     * at every subsequent journaled step write; a mismatch (an
+     * [AdminWriteOps] kill or retry committed under the invocation) aborts with
+     * [WorkflowFenceChangedException] and the admin verdict stands.
+     *
+     * Between an invocation's first journaled access and its first
      * [markRunning] — the write that makes the header the prune-excluded
      * RUNNING — the engine touches the header before every journaled access, so
      * a retention prune (D20) can never commit under a replay that has already
      * read the history: any touch committing after a prune transaction's start
      * defeats that prune's `updated_at <= cutoff` re-check, and a touch arriving
-     * after it commits finds no header row at all (`false`), which is how the
+     * after it commits finds no header row at all (`null`), which is how the
      * engine detects the amputation and aborts with
      * [WorkflowHistoryPrunedException] instead of writing over emptied history.
      * Every touch also resets the retention clock: a run kept alive by repeated
      * re-invocations stays unprunable while it keeps being re-invoked (accepted
      * and documented in D20). On `Journal` itself, deliberately not behind a
      * capability interface — replay safety is not optional, so every backend
-     * implements it (a headerless backend simply answers `false`, the safe
+     * implements it (a headerless backend simply answers `null`, the safe
      * first-run verdict).
      */
-    public suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean
+    public suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch?
 }
+
+/**
+ * The guarded touch's found-header verdict (design notes, D20; issue #223):
+ * the run-header row exists and its monotone admin fence is [fence] — `0`
+ * until the first [AdminWriteOps] write (a kill or a retry) bumps it, one
+ * bump per admin write. `null` from [Journal.touchWorkflowHeader] is the
+ * no-header verdict (a first run, or a pruned run). The fence value is read
+ * by the same statement that freshens the header — one atomic observation,
+ * the anchor every journaled step write compares against.
+ */
+@JvmInline
+public value class WorkflowHeaderTouch(public val fence: Long)

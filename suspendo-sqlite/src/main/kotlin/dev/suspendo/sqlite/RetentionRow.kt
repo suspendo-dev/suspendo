@@ -89,6 +89,14 @@ internal const val AGE_WORKFLOW_HEADER_SQL =
     "UPDATE $WORKFLOW_TABLE_NAME SET updated_at = ? WHERE workflow_id = ?"
 
 /**
+ * The shared run-fence contract's bump seam (issue #223): advances one run
+ * header's monotone `fence` — the in-SQL analogue of one admin write's bump
+ * (the Postgres upsert's conflict arm).
+ */
+internal const val BUMP_WORKFLOW_FENCE_SQL =
+    "UPDATE $WORKFLOW_TABLE_NAME SET fence = fence + ? WHERE workflow_id = ?"
+
+/**
  * Transactional SQL operations backing [SqliteJournal]'s
  * [dev.suspendo.core.RetentionOps] capability (design notes, D20) — the same
  * statement order and guards as `PostgresRetentionStore`, with the cutoff

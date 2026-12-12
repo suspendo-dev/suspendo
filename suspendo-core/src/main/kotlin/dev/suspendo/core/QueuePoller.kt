@@ -18,7 +18,9 @@ import java.util.UUID
  * finalizes the run header — [QueueJournal.markWorkflowCompleted] on handler
  * success, [QueueJournal.markWorkflowFailed] on every failure-policy branch —
  * and **never** on a yield, because a parked run is not terminal. The
- * finalization is unconditional at the boundary (issue #60 semantics), so a
+ * finalization is fence-checked (issue #223 — a killed run stays dead): an
+ * admin write that committed under the execution skips the header verdict.
+ * Otherwise it is unconditional at the boundary (issue #60 semantics), so a
  * queue run whose handler used no steps gets a header too: every finished
  * queue run becomes terminal and therefore retention-prunable, and the
  * step-journal, timer, signal, and event rows of queue runs no longer
@@ -121,13 +123,25 @@ public class QueuePoller(
      * #106); a yield parks the item PENDING via [QueueJournal.parkItem] with the attempt
      * budget untouched. Then, outside any journaled access and only for the non-yield
      * verdicts, the run header — [QueueJournal.markWorkflowCompleted] on success,
-     * [QueueJournal.markWorkflowFailed] on failure; never on a parked run. The failure is
+     * [QueueJournal.markWorkflowFailed] on failure; never on a parked run. The header
+     * verdict is fence-checked (issue #223 — the run-level analogue of the engine's
+     * guarded step writes): the fence is observed through
+     * [Journal.touchWorkflowHeader] before the handler runs and re-checked at the
+     * boundary, and a mismatch — an admin write committed under this execution — skips
+     * the header verdict, so a killed run's FAILED verdict is never overwritten by the
+     * stale completion of the handler it killed. The item verdict always commits: the
+     * fence arbitrates the run header only. The failure is
      * rethrown in every failure branch so the calling scan aborts — the retried item
      * is re-claimed by a later scan, never hot-looped inside one (a parked item cannot
      * hot-loop the scan either: its [QueueSpec.yieldRetryDelay] gate keeps it
      * unclaimable until the next scan).
      */
     public suspend fun <T> executeClaimed(spec: QueueSpec<T>, item: QueueItemRecord) {
+        // The fence observation at the execution boundary (issue #223): a
+        // headerless run anchors at 0 — no admin write has ever addressed it —
+        // so a kill that creates a bumped header under a step-less handler is
+        // caught by the boundary comparison below.
+        val observedFence = journal.touchWorkflowHeader(item.workflowId)?.fence ?: 0L
         val outcome = runCatching {
             @Suppress("UNCHECKED_CAST")
             val payload: T = if (item.payload == null) {
@@ -142,7 +156,7 @@ public class QueuePoller(
         outcome.fold(
             onSuccess = {
                 queueJournal.completeItem(item.itemId)
-                queueJournal.markWorkflowCompleted(item.workflowId)
+                admitBoundaryVerdict(observedFence, item.workflowId) { queueJournal.markWorkflowCompleted(item.workflowId) }
             },
             onFailure = { cause ->
                 when (cause) {
@@ -150,12 +164,25 @@ public class QueuePoller(
                     is CancellationException -> throw cause
                     else -> {
                         journalFailurePolicyOutcome(spec, item)
-                        queueJournal.markWorkflowFailed(item.workflowId)
+                        admitBoundaryVerdict(observedFence, item.workflowId) { queueJournal.markWorkflowFailed(item.workflowId) }
                         throw cause
                     }
                 }
             },
         )
+    }
+
+    /**
+     * The boundary half of the admin fence (issue #223): re-touches the run
+     * header and admits [write] — the [QueueJournal] verdict upsert — only when
+     * the fence still matches the observation taken before the handler ran; a
+     * mismatch (an admin kill or retry committed under this execution) skips
+     * the write, the admin verdict stands. A headerless run compares against 0,
+     * matching the pre-execution observation rule.
+     */
+    private suspend fun admitBoundaryVerdict(observedFence: Long, workflowId: WorkflowId, write: suspend () -> Unit) {
+        val currentFence = journal.touchWorkflowHeader(workflowId)?.fence ?: 0L
+        if (currentFence == observedFence) write()
     }
 
     /** Applies [spec]'s failure policy to a failed execution of [item] (issue #106). */

@@ -5,6 +5,7 @@ import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrowExactly
@@ -19,7 +20,7 @@ private class FixedCountsJournal(private val counts: Map<StepStatus, Int>) : Jou
     override suspend fun lookup(ref: StepRef): StepOutcome? = null
 
     override suspend fun markRunning(ref: StepRef) = Unit
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
 
@@ -83,7 +84,7 @@ class SuspendoMetricsSpec : FunSpec({
 
             override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) { /* not needed here */ }
 
-            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+            override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
         }
 
         val failure = shouldThrowExactly<IllegalArgumentException> {

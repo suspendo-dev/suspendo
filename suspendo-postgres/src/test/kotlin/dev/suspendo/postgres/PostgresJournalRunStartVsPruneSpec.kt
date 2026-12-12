@@ -6,6 +6,7 @@ import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.WorkflowContext
 import dev.suspendo.core.WorkflowHistoryPrunedException
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.AbstractRetentionJournalContract.Companion.PRUNE_RETENTION
 import dev.suspendo.test.AbstractRunStartVsPruneContract
@@ -117,7 +118,7 @@ private class ParkedBeforeTouch(
 
     private var touchCount = 0
 
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? {
         touchCount++
         if (touchCount == 2) {
             parked.complete(Unit)

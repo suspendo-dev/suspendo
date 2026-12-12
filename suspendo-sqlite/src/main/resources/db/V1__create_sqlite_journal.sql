@@ -68,7 +68,16 @@ CREATE INDEX IF NOT EXISTS suspendo_side_effect_unknown
 CREATE TABLE IF NOT EXISTS suspendo_workflows (
     workflow_id TEXT    NOT NULL PRIMARY KEY,
     status      TEXT    NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED')),
-    updated_at  INTEGER NOT NULL
+    updated_at  INTEGER NOT NULL,
+    -- The admin fence (issue #223, the SQLite analogue of the Postgres
+    -- db/V11__run_fence.sql column): a monotone counter every admin write
+    -- bumps — provisioned here for fresh databases and added in place to
+    -- journal files created before #223 by the open-time upgrade. Journals
+    -- written before #223 take the DEFAULT 0 and fencing begins at the first
+    -- admin write after the upgrade. SQLite runs no admin writes (no
+    -- AdminWriteOps capability) — the column stays 0 and every guarded
+    -- step write compares equal, the same anchor-and-compare shape.
+    fence       INTEGER NOT NULL DEFAULT 0
 );
 
 -- Retention index (design notes D20, the SQLite analogue of the Postgres

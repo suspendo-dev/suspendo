@@ -36,6 +36,7 @@ internal data class StoredTimer(
 internal data class StoredWorkflow(
     val status: String,
     val updatedAt: OffsetDateTime?,
+    val fence: Long,
 )
 
 /**
@@ -67,7 +68,7 @@ internal object TestPostgres {
             withDatabaseName("suspendo")
             withUsername("suspendo")
             withPassword("suspendo")
-            // validates the real V1..V10 DDL resources shipped in main sources
+            // validates the real V1..V11 DDL resources shipped in main sources
             withInitScripts(
                 JOURNAL_DDL_RESOURCE,
                 SIDE_EFFECT_JOURNAL_DDL_RESOURCE,
@@ -79,6 +80,7 @@ internal object TestPostgres {
                 RETENTION_DDL_RESOURCE,
                 EVENTS_DDL_RESOURCE,
                 QUEUE_CONTROLS_DDL_RESOURCE,
+                RUN_FENCE_DDL_RESOURCE,
             )
             start()
         }
@@ -177,13 +179,14 @@ internal object TestPostgres {
     /** The run-header row for [workflowId], read straight from the table (issue #60). */
     internal fun storedWorkflow(workflowId: WorkflowId): StoredWorkflow = withConnection { connection ->
         connection.prepareStatement(
-            "SELECT status, updated_at FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
+            "SELECT status, updated_at, fence FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
         ).use { statement ->
             statement.setString(1, workflowId.value)
             statement.executeQuery().use { rows ->
                 check(rows.next()) { "no run-header row for $workflowId" }
                 StoredWorkflow(
                     status = rows.getString("status"),
+                    fence = rows.getLong("fence"),
                     updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
                 )
             }
@@ -193,13 +196,14 @@ internal object TestPostgres {
     /** The run-header row for [workflowId], or `null` when the run has been pruned (D20). */
     internal fun findWorkflow(workflowId: WorkflowId): StoredWorkflow? = withConnection { connection ->
         connection.prepareStatement(
-            "SELECT status, updated_at FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
+            "SELECT status, updated_at, fence FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?",
         ).use { statement ->
             statement.setString(1, workflowId.value)
             statement.executeQuery().use { rows ->
                 if (rows.next()) {
                     StoredWorkflow(
                         status = rows.getString("status"),
+                    fence = rows.getLong("fence"),
                         updatedAt = rows.getObject("updated_at", OffsetDateTime::class.java),
                     )
                 } else {
