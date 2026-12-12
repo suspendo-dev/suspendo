@@ -164,6 +164,7 @@ internal class InMemoryQueueStore(
     fun finishItem(itemId: QueueItemId, status: QueueItemStatus) {
         synchronized(lock) {
             val existing = items[itemId] ?: return
+            if (existing.status != QueueItemStatus.PENDING && existing.status != QueueItemStatus.RUNNING) return
             items[itemId] = existing.copy(status = status, leasedBy = null, leaseUntil = null)
         }
     }

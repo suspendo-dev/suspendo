@@ -153,7 +153,11 @@ public class SchedulePoller(
      * guarded finalization (D20; issue #140): success finalizes COMPLETED; a
      * yielded tick (asleep), a cancelled tick (unfinished), or a pruned-tick
      * abort (final — no further writes) rethrows without a verdict; any other
-     * failure finalizes FAILED and rethrows the original cause.
+     * failure finalizes FAILED and rethrows the original cause. The FAILED
+     * verdict is reserved for handler failures (issue #243 finding 2): the
+     * success-verdict write runs outside the handler's catch, so a verdict
+     * write that itself fails surfaces as its own failure instead of being
+     * reclassified as a failed tick.
      */
     // TooGenericExceptionCaught: the tick's failure policy must classify any run
     // failure — the specific kinds are separated in the when below.
@@ -164,7 +168,6 @@ public class SchedulePoller(
     ) {
         try {
             handler(tick.scheduledAt)
-            finalizeRun { scheduleJournal.finishScheduledRun(tick.workflowId, completed = true) }
         } catch (cause: Throwable) {
             when (cause) {
                 is WorkflowHistoryPrunedException, is WorkflowYieldedException, is CancellationException -> throw cause
@@ -174,5 +177,6 @@ public class SchedulePoller(
                 }
             }
         }
+        finalizeRun { scheduleJournal.finishScheduledRun(tick.workflowId, completed = true) }
     }
 }

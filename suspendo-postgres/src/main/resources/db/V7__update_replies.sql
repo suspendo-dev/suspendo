@@ -16,15 +16,19 @@
 --    row is terminal: the claim and wakeup scans skip it (never dropped silently,
 --    never consumed late). Signals written by sendSignal keep expires_at NULL and
 --    are unaffected.
+--
+-- Every statement is rerunnable (issue #243 finding 8): the module never
+-- auto-migrates, so replaying this file against a schema that already carries
+-- the columns is a clean no-op.
 
 ALTER TABLE suspendo_signal_waits
-    ADD COLUMN reply_payload jsonb NULL;
+    ADD COLUMN IF NOT EXISTS reply_payload jsonb NULL;
 
 ALTER TABLE suspendo_signal_waits
-    ADD COLUMN replied_at timestamptz NULL;
+    ADD COLUMN IF NOT EXISTS replied_at timestamptz NULL;
 
 ALTER TABLE suspendo_signals
-    ADD COLUMN expires_at timestamptz NULL;
+    ADD COLUMN IF NOT EXISTS expires_at timestamptz NULL;
 
 -- Producer-side dedup/lookup index on the new column (NULL expires_at unaffected —
 -- partial index mirrors the D17 pattern).

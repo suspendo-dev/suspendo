@@ -12,12 +12,16 @@
 -- expired-lease adoption). It is never cleared: the trailing one-second launch
 -- window counts the rows themselves, so the budget is global across workers on one
 -- journal database and survives restarts.
+--
+-- Every statement is rerunnable (issue #243 finding 8): the module never
+-- auto-migrates, so replaying this file against a schema that already carries
+-- the columns and indexes is a clean no-op.
 
 ALTER TABLE suspendo_queue_items
-    ADD COLUMN priority int NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS priority int NOT NULL DEFAULT 0;
 
 ALTER TABLE suspendo_queue_items
-    ADD COLUMN claimed_at timestamptz NULL;
+    ADD COLUMN IF NOT EXISTS claimed_at timestamptz NULL;
 
 -- Prioritized claim index: the D22 claim order (priority DESC, updated_at ASC,
 -- item_id ASC) for prioritized queues, degenerating to the exact pre-D22

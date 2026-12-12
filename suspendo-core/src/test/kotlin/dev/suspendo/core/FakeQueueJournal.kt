@@ -119,12 +119,22 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
             item.queueName == queueName && item.claimedAt?.isAfter(now.minusMillis(1_000L)) == true
         } >= maxLaunchesPerSecond
 
+    // Terminal-guarded like the real backends (issue #243): a stale verdict never
+    // moves an already-terminal item.
     override suspend fun completeItem(itemId: QueueItemId) {
-        items[itemId]?.let { items[itemId] = it.copy(status = QueueItemStatus.COMPLETED, leasedBy = null, leaseUntil = null) }
+        items[itemId]?.let {
+            if (it.status == QueueItemStatus.PENDING || it.status == QueueItemStatus.RUNNING) {
+                items[itemId] = it.copy(status = QueueItemStatus.COMPLETED, leasedBy = null, leaseUntil = null)
+            }
+        }
     }
 
     override suspend fun failItem(itemId: QueueItemId) {
-        items[itemId]?.let { items[itemId] = it.copy(status = QueueItemStatus.FAILED, leasedBy = null, leaseUntil = null) }
+        items[itemId]?.let {
+            if (it.status == QueueItemStatus.PENDING || it.status == QueueItemStatus.RUNNING) {
+                items[itemId] = it.copy(status = QueueItemStatus.FAILED, leasedBy = null, leaseUntil = null)
+            }
+        }
     }
 
     // Mirrors the real backends: the retried item re-enters PENDING at the BACK of the

@@ -52,6 +52,25 @@ class SuspendoEnqueueAndAwaitSpec : FunSpec({
         shouldThrow<IllegalArgumentException> { Suspendo.enqueueAndAwait<String, String>(journal, "q", "x") }
     }
 
+    test("await-knob validation happens before the enqueue side effect (issue #243 finding 5)") {
+        val journal = FakeQueueJournal()
+
+        shouldThrow<IllegalArgumentException> {
+            Suspendo.enqueueAndAwait<String, Unit>(journal, "orders", "x", resultStepName = " ")
+        }
+        journal.listQueueItems("orders") shouldBe emptyList()
+
+        shouldThrow<IllegalArgumentException> {
+            Suspendo.enqueueAndAwaitOrNull<String, Unit>(journal, "orders", "x", timeout = Duration.ofMillis(-1))
+        }
+        journal.listQueueItems("orders") shouldBe emptyList()
+
+        shouldThrow<IllegalArgumentException> {
+            Suspendo.enqueueAndAwait<String, Unit>(journal, "orders", "x", pollInterval = Duration.ZERO)
+        }
+        journal.listQueueItems("orders") shouldBe emptyList()
+    }
+
     test("COMPLETED item resolves immediately with the decoded result step payload (dedup composes)") {
         val journal = FakeQueueJournal()
         val first = Suspendo.enqueue(journal, "orders", "p-1", deduplicationKey = "order-1")

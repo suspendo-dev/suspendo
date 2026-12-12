@@ -251,6 +251,32 @@ public abstract class AbstractQueueControlsContract(
                 record.claimedAt.shouldBeNull()
             }
 
+            test("a stale completeItem does not resurrect a DEAD item (issue #243 finding 1)") {
+                val journal = checkNotNull(newJournal())
+                val q = "stale-complete-${UUID.randomUUID()}"
+                val item = journal.enqueue(q, """{"s":1}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+
+                // an admin dead-letters the RUNNING item under the (stale) consumer
+                val claimed = journal.claimNextItem(q, maxConcurrency = 1, workerId = "w1", leaseDuration = Duration.ofSeconds(30))
+                claimed.shouldNotBeNull()
+                journal.deadLetterItem(claimed.itemId)
+
+                // the stale consumer verdict must not overwrite the terminal verdict
+                journal.completeItem(item.itemId)
+                journal.getQueueItem(item.itemId).shouldNotBeNull().status shouldBe QueueItemStatus.DEAD
+            }
+
+            test("a stale failItem does not un-complete a COMPLETED item (issue #243 finding 1)") {
+                val journal = checkNotNull(newJournal())
+                val q = "stale-fail-${UUID.randomUUID()}"
+                val item = journal.enqueue(q, """{"s":2}""").shouldBeInstanceOf<EnqueueResult.Accepted>()
+                journal.completeItem(item.itemId)
+
+                // the stale verdict must not move the terminal item to FAILED
+                journal.failItem(item.itemId)
+                journal.getQueueItem(item.itemId).shouldNotBeNull().status shouldBe QueueItemStatus.COMPLETED
+            }
+
             test("enqueueAndAwait raises QueueItemRefusedException on a refused enqueue; a duplicate still awaits") {
                 val journal = checkNotNull(newJournal())
                 val q = "await-refused-${UUID.randomUUID()}"
