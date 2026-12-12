@@ -28,7 +28,9 @@ import java.util.UUID
  * the `suspendo_workflows` run-header, and the resumed run's first step execution
  * (`Journal.markRunning`) re-opens both the failed step row and the FAILED run-header —
  * including a run killed after dead-lettering, whose killed (non-retryable) step rows the
- * same upsert clears. The second and third tests pin exactly that.
+ * same upsert clears. Since #216 the poller's invocation boundary also finalizes the
+ * header when the resumed run finishes, so a requeued-then-successful run closes item
+ * and header together — the second and third tests pin exactly that.
  */
 class PostgresQueueRequeueSpec : FunSpec({
 
@@ -126,12 +128,13 @@ class PostgresQueueRequeueSpec : FunSpec({
             journal.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
             stepARuns shouldBe 1 // completed step skipped on the resumed run
 
-            // the FAILED header is re-opened by Journal.markRunning only when a step actually
-            // re-executes. Here the resumed run's only step was already completed, so nothing
-            // re-opened it — and that is safe: the queue dispatch path never reads the header
-            // (it gates PostgresWorker's claimNext adoption only). When the failing step itself
-            // re-executes (the common shape), the header heals to RUNNING with the resumed run.
-            TestPostgres.storedWorkflow(workflowId).status shouldBe "FAILED"
+            // the successful resumed run finalizes the header at the poller's invocation
+            // boundary (issue #216) — even though no step re-executed here (the only step
+            // was already completed and skipped), the finished queue run ends with a
+            // terminal header and is therefore retention-prunable. Pre-#216 this run
+            // leaked: the header stayed FAILED forever because the queue path never
+            // finalized a header itself.
+            TestPostgres.storedWorkflow(workflowId).status shouldBe "COMPLETED"
         }
 
         test("a run killed after DEAD resumes on requeue — the killed step row is re-executed") {
@@ -185,8 +188,9 @@ class PostgresQueueRequeueSpec : FunSpec({
             journal.lookup(StepRef(workflowId, "b")) shouldBe StepOutcome.Completed("\"b-done\"")
 
             // the resumed run re-executed the killed step: its markRunning upsert re-opened the
-            // FAILED header to RUNNING (the queue path never finalizes a header itself)
-            TestPostgres.storedWorkflow(workflowId).status shouldBe "RUNNING"
+            // FAILED header to RUNNING mid-replay, and the successful invocation boundary
+            // finalized it COMPLETED (issue #216) — item and header close together
+            TestPostgres.storedWorkflow(workflowId).status shouldBe "COMPLETED"
         }
     }
 })

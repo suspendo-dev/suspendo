@@ -169,6 +169,25 @@ internal class InMemoryQueueStore(private val clock: Clock) {
         }
     }
 
+    /**
+     * Parks a RUNNING item to PENDING with its attempt budget untouched (issue
+     * #216) — [retryItem] minus the increment: a durable wait is not a
+     * failure. Same clock-gated re-claim and back-of-store (tail-of-FIFO)
+     * mechanics.
+     */
+    fun parkItem(itemId: QueueItemId, retryDelay: Duration) {
+        synchronized(lock) {
+            val existing = items[itemId] ?: return
+            if (existing.status != QueueItemStatus.RUNNING) return
+            items.remove(itemId)
+            items[itemId] = existing.copy(
+                status = QueueItemStatus.PENDING,
+                leasedBy = null,
+                leaseUntil = clock.now().plus(retryDelay),
+            )
+        }
+    }
+
     /** Transitions a PENDING or RUNNING item to terminal DEAD (issue #106). */
     fun deadLetterItem(itemId: QueueItemId) {
         synchronized(lock) {

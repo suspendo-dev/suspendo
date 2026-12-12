@@ -344,15 +344,15 @@ public class InMemoryJournal(
         }
     }
 
-    /** Finalizes [workflowId]'s run-header to `COMPLETED` (mirrors `PostgresJournal.markWorkflowCompleted`). */
-    public suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
+    /** Finalizes [workflowId]'s run-header to `COMPLETED` (issue #216 boundary verdict; upsert — creates it when absent). */
+    override suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
             workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.COMPLETED, clock.now())
         }
     }
 
-    /** Finalizes [workflowId]'s run-header to `FAILED` (mirrors `PostgresJournal.markWorkflowFailed`). */
-    public suspend fun markWorkflowFailed(workflowId: WorkflowId) {
+    /** Finalizes [workflowId]'s run-header to `FAILED` (issue #216 failure verdict; upsert — creates it when absent). */
+    override suspend fun markWorkflowFailed(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
             workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.FAILED, clock.now())
         }
@@ -451,6 +451,16 @@ public class InMemoryJournal(
     override suspend fun retryItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
         require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
         queueStore.retryItem(itemId, retryDelay)
+    }
+
+    /**
+     * Parks [itemId] to PENDING with its attempt budget untouched (issue #216)
+     * — the yield-park twin of [retryItem]; the concurrency slot releases
+     * immediately.
+     */
+    override suspend fun parkItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        queueStore.parkItem(itemId, retryDelay)
     }
 
     override suspend fun deadLetterItem(itemId: QueueItemId) {

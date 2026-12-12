@@ -8,6 +8,7 @@ import dev.suspendo.core.IntentRegistration
 import dev.suspendo.core.Journal
 import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueItemId
+import dev.suspendo.core.queueItemIdFromWorkflowId
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
@@ -202,6 +203,13 @@ private val CLAIM_NEXT = """
 private val LOCK_WORKFLOW_LEASES = """
     SELECT COALESCE(lease_until > now(), false) AS live_lease
     FROM $TABLE_NAME
+    WHERE workflow_id = ?
+    FOR UPDATE
+""".trimIndent()
+
+/** The admin-write fallback lock (issue #216): the header row of a step-less run. */
+private val LOCK_WORKFLOW_HEADER = """
+    SELECT workflow_id FROM $WORKFLOW_TABLE_NAME
     WHERE workflow_id = ?
     FOR UPDATE
 """.trimIndent()
@@ -488,7 +496,7 @@ public open class PostgresJournal(
      * upstream between deploys) stay in the journal as recorded and are never
      * claimed again. Idempotent; an unknown workflow id creates its header.
      */
-    public suspend fun markWorkflowCompleted(workflowId: WorkflowId): Unit =
+    public override suspend fun markWorkflowCompleted(workflowId: WorkflowId): Unit =
         markWorkflow(workflowId, StepStatus.COMPLETED.name)
 
     /**
@@ -504,7 +512,7 @@ public open class PostgresJournal(
      * step rows; a host logs the failure's cause at its own call site.
      * Idempotent; an unknown workflow id creates its header.
      */
-    public suspend fun markWorkflowFailed(workflowId: WorkflowId): Unit =
+    public override suspend fun markWorkflowFailed(workflowId: WorkflowId): Unit =
         markWorkflow(workflowId, StepStatus.FAILED.name)
 
     /** Writes [status] as the run-header verdict for [workflowId]; one transaction ([UPSERT_WORKFLOW_HEADER]). */
@@ -698,12 +706,20 @@ public open class PostgresJournal(
      * Clears any expired lease and marks failed steps retryable so a worker
      * can adopt [workflowId]; the run-header (issue #60) is reopened to
      * RUNNING in the same transaction — a retried run is claimable again even
-     * if a previous kill had finalized its header. Refuses with
+     * if a previous kill had finalized its header. When [workflowId] is a
+     * queue workflow id (`queue:<name>:<itemId>`, D18), the originating item
+     * is derived (parsed from the end — queue names may contain colons) and
+     * requeued PENDING in the same transaction (issue #216): otherwise the
+     * reopened steps would have no worker left to claim them — the item stays
+     * terminal and the retried run dies silently. The derivation is
+     * best-effort and NOT_FOUND-tolerant: a queue-shaped id with no matching
+     * item (or a non-queue id) still retries, and a PENDING/RUNNING/COMPLETED
+     * item is left unchanged ([RequeueResult.NOT_TERMINAL]). Refuses with
      * [AdminWriteResult.LIVE_LEASE] if a worker currently holds an unexpired
-     * lease.
+     * lease — a live execution is never yanked.
      */
     override suspend fun retry(workflowId: WorkflowId): AdminWriteResult =
-        runAdminWrite(workflowId, RETRY_RUN, StepStatus.RUNNING.name)
+        runAdminWrite(workflowId, RETRY_RUN_PLAN)
 
     /**
      * Marks non-completed steps of [workflowId] as non-retryable failures and
@@ -714,7 +730,7 @@ public open class PostgresJournal(
      * lease.
      */
     override suspend fun kill(workflowId: WorkflowId): AdminWriteResult =
-        runAdminWrite(workflowId, KILL_RUN, StepStatus.FAILED.name)
+        runAdminWrite(workflowId, KILL_RUN_PLAN)
 
     /** Returns the recorded side-effect row for [ref], or `null` if no intent was written (D12). */
     override suspend fun lookupSideEffect(ref: StepRef): SideEffectRecord? = withContext(Dispatchers.IO) {
@@ -873,6 +889,19 @@ public open class PostgresJournal(
         }
     }
 
+    /**
+     * Parks a RUNNING item to PENDING with its attempt budget untouched and a
+     * DB-clock re-claim gate (issue #216) — the yield-park twin of
+     * [retryItem]; the slot releases immediately (a PENDING row is not counted
+     * by the claim gate's `COUNT_ACTIVE_RUNNING`).
+     */
+    override suspend fun parkItem(itemId: QueueItemId, retryDelay: java.time.Duration) {
+        require(!retryDelay.isNegative) { "retryDelay must not be negative, got $retryDelay" }
+        transaction(dataSource) { connection ->
+            PostgresQueueStore.parkItem(connection, itemId, retryDelay)
+        }
+    }
+
     override suspend fun deadLetterItem(itemId: QueueItemId) {
         transaction(dataSource) { connection ->
             PostgresQueueStore.deadLetterItem(connection, itemId)
@@ -989,42 +1018,99 @@ public open class PostgresJournal(
         }
     }
 
-    private suspend fun runAdminWrite(
-        workflowId: WorkflowId,
-        updateSql: String,
-        headerStatus: String,
-    ): AdminWriteResult =
+    private suspend fun runAdminWrite(workflowId: WorkflowId, plan: AdminWritePlan): AdminWriteResult =
         transaction(dataSource) { connection ->
-            var rowCount = 0
-            var hasLiveLease = false
-            connection.prepareStatement(LOCK_WORKFLOW_LEASES).use { statement ->
+            classifyAdminWriteRefusal(connection, workflowId)?.let { return@transaction it }
+            connection.prepareStatement(plan.updateSql).use { statement ->
                 statement.setString(1, workflowId.value)
-                statement.executeQuery().use { rows ->
-                    while (rows.next()) {
-                        rowCount++
-                        if (rows.getBoolean("live_lease")) hasLiveLease = true
-                    }
-                }
+                statement.executeUpdate()
             }
-            when {
-                rowCount == 0 -> AdminWriteResult.NOT_FOUND
-                hasLiveLease -> AdminWriteResult.LIVE_LEASE
-                else -> {
-                    connection.prepareStatement(updateSql).use { statement ->
-                        statement.setString(1, workflowId.value)
-                        statement.executeUpdate()
-                    }
-                    upsertWorkflowHeader(connection, workflowId, headerStatus)
-                    AdminWriteResult.ACCEPTED
-                }
-            }
+            upsertWorkflowHeader(connection, workflowId, plan.headerStatus)
+            if (plan.requeueOriginatingQueueItem) requeueOriginatingQueueItem(connection, workflowId)
+            AdminWriteResult.ACCEPTED
         }
+
+    /**
+     * The admin-write refusal, or `null` when the run may be mutated: locks the
+     * run's step-row leases (`FOR UPDATE`, the retry-vs-prune serialization
+     * order), refusing [AdminWriteResult.LIVE_LEASE] while an unexpired lease
+     * is held and [AdminWriteResult.NOT_FOUND] when no step rows exist — with
+     * the issue-#216 header fallback: a queue run whose handler used no steps
+     * has no step rows to lock, but its boundary-written header makes it a
+     * real, admin-addressable run, so the header row is locked before deciding
+     * NOT_FOUND. A truly unknown id has neither.
+     */
+    private fun classifyAdminWriteRefusal(connection: Connection, workflowId: WorkflowId): AdminWriteResult? {
+        val leases = lockStepLeases(connection, workflowId)
+        val headerFound = leases.rows > 0 || lockWorkflowHeader(connection, workflowId)
+        return when {
+            !headerFound -> AdminWriteResult.NOT_FOUND
+            leases.hasLiveLease -> AdminWriteResult.LIVE_LEASE
+            else -> null
+        }
+    }
+
+    /** Locks the run's step-row leases under `FOR UPDATE` and reports their count and liveness. */
+    private fun lockStepLeases(connection: Connection, workflowId: WorkflowId): LeaseScan =
+        connection.prepareStatement(LOCK_WORKFLOW_LEASES).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.executeQuery().use { resultSet -> scanLeaseRows(resultSet) }
+        }
+
+    /** Folds the lease-lock result set into its row count and liveness verdict. */
+    private fun scanLeaseRows(resultSet: java.sql.ResultSet): LeaseScan {
+        var rows = 0
+        var hasLiveLease = false
+        while (resultSet.next()) {
+            rows++
+            if (resultSet.getBoolean("live_lease")) hasLiveLease = true
+        }
+        return LeaseScan(rows, hasLiveLease)
+    }
+
+    /** Locks the run-header row under `FOR UPDATE`; `true` when it exists (the issue-#216 fallback). */
+    private fun lockWorkflowHeader(connection: Connection, workflowId: WorkflowId): Boolean =
+        connection.prepareStatement(LOCK_WORKFLOW_HEADER).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.executeQuery().use { rows -> rows.next() }
+        }
+
+    /**
+     * Issue #216, best-effort by contract: a queue workflow id requeues its
+     * originating item so the reopened steps get a worker again; NOT_FOUND (no
+     * such item) and NOT_TERMINAL (item already pending/live/completed) are
+     * the tolerated no-ops, and a non-queue id parses to null — never a
+     * failure.
+     */
+    private fun requeueOriginatingQueueItem(connection: Connection, workflowId: WorkflowId) {
+        queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+            PostgresQueueStore.requeueItem(connection, itemId)
+        }
+    }
 
     /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
     private fun upsertWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
         connection.upsertWorkflowHeaderRow(workflowId, status)
     }
 }
+
+/**
+ * One admin write's what-to-apply: the step-row update statement, the
+ * run-header verdict it writes, and whether a queue-origin run requeues its
+ * originating item (issue #216 — retry yes, kill no).
+ */
+private data class AdminWritePlan(
+    val updateSql: String,
+    val headerStatus: String,
+    val requeueOriginatingQueueItem: Boolean,
+)
+
+/** The step-row lease lock's scan result: how many rows locked, and whether any lease is unexpired. */
+private data class LeaseScan(val rows: Int, val hasLiveLease: Boolean)
+
+private val RETRY_RUN_PLAN = AdminWritePlan(RETRY_RUN, StepStatus.RUNNING.name, requeueOriginatingQueueItem = true)
+
+private val KILL_RUN_PLAN = AdminWritePlan(KILL_RUN, StepStatus.FAILED.name, requeueOriginatingQueueItem = false)
 
 /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
 internal fun Connection.upsertWorkflowHeaderRow(workflowId: WorkflowId, status: String) {

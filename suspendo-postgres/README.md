@@ -139,6 +139,16 @@ database transaction at the default READ COMMITTED level.
   `Suspendo.workflow` (skipping COMPLETED steps, re-executing RUNNING/FAILED
   steps), and renew the lease on a bounded heartbeat while in flight.
 
+- Queues (issue #216): `QueuePoller` owns the terminal contract at its
+  invocation boundary — the run-header verdict (`markWorkflowCompleted` /
+  `markWorkflowFailed`, unconditional upserts in `suspendo_workflows`) is
+  written after the item verdict, never on a yield — so every finished queue
+  run is retention-prunable, a handler ending in a durable wait parks its
+  item PENDING (`parkItem`, no attempt increment, no slot) until the wait
+  resolves, and admin `retry` of a `queue:<name>:<itemId>` run requeues the
+  originating item in the same transaction so the reopened steps get a
+  worker again (`kill` deliberately does not).
+
 ## Tests
 
 - Unit tests (`JournalRowMappingSpec`, `LeasePolicySpec`) run everywhere, no

@@ -10,21 +10,48 @@ import java.time.Instant
  */
 internal open class FakeQueueJournal : Journal, QueueJournal {
     val steps = mutableMapOf<StepRef, StepOutcome>()
+
+    /**
+     * The run-header rows the fake carries (issue #216): the first
+     * [markRunning] creates/reopens it RUNNING and the boundary verdicts
+     * finalize it — the same lifecycle the SQL backends keep in
+     * `suspendo_workflows`. Spec-visible so the lifecycle matrix can assert
+     * header states.
+     */
+    val headers = mutableMapOf<WorkflowId, StepStatus>()
     private var nextId = 1L
     private val items = LinkedHashMap<QueueItemId, QueueItemRecord>()
     private val dedup = mutableMapOf<Pair<String, String>, QueueItemId>()
+    private val timers = mutableMapOf<TimerRef, TimerRecord>()
 
     override suspend fun lookup(ref: StepRef): StepOutcome? = steps[ref]
 
-    // No run headers exist in this fake: the guarded replay start's touch answers
-    // "no header" — the safe first-run verdict (design notes, D20; issue #140).
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
-    override suspend fun markRunning(ref: StepRef) = Unit
+    // The guarded replay start (D20, issue #140): the fake answers with real
+    // header existence — a stepped run leaves a RUNNING header, so re-runs
+    // observe it, and a headerless first run pays the sticky negative verdict.
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean =
+        headers.containsKey(workflowId)
+
+    override suspend fun markRunning(ref: StepRef) {
+        headers[ref.workflowId] = StepStatus.RUNNING
+    }
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
         steps.putIfAbsent(ref, outcome)
     }
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) {
         steps[ref] = outcome
+    }
+
+    // The durable-sleep half (D4): enough of the timer protocol for the queue
+    // lifecycle specs to yield a handler on a journaled timer.
+    override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
+    override suspend fun scheduleTimer(record: TimerRecord) {
+        timers[record.ref] = record
+    }
+    override suspend fun pollDueTimers(now: Instant): List<TimerRecord> =
+        timers.values.filter { it.status == TimerStatus.SCHEDULED && !now.isBefore(it.dueAt) }
+    override suspend fun markTimerFired(ref: TimerRef) {
+        timers.compute(ref) { _, existing -> existing?.copy(status = TimerStatus.FIRED) }
     }
 
     override suspend fun enqueue(
@@ -64,7 +91,11 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
             null
         } else {
             items.values
-                .filter { it.queueName == queueName && it.status == QueueItemStatus.PENDING }
+                .filter { item ->
+                    item.queueName == queueName &&
+                        item.status == QueueItemStatus.PENDING &&
+                        (item.leaseUntil == null || !item.leaseUntil.isAfter(now))
+                }
                 .maxWithOrNull(compareBy { it.priority })
         } ?: return null
         val claimed = next.copy(
@@ -103,9 +134,30 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         items[itemId] = existing.copy(
             status = QueueItemStatus.PENDING,
             leasedBy = null,
-            leaseUntil = null,
+            leaseUntil = Instant.now().plus(retryDelay),
             attempts = existing.attempts + 1,
         )
+    }
+
+    // The yield-park twin (issue #216): same mechanics minus the attempt increment.
+    override suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration) {
+        val existing = items[itemId] ?: return
+        if (existing.status != QueueItemStatus.RUNNING) return
+        items.remove(itemId)
+        items[itemId] = existing.copy(
+            status = QueueItemStatus.PENDING,
+            leasedBy = null,
+            leaseUntil = Instant.now().plus(retryDelay),
+        )
+    }
+
+    // The boundary verdict writes (issue #216): unconditional upserts — an
+    // unknown workflow id creates its header, the documented #60 semantics.
+    override suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
+        headers[workflowId] = StepStatus.COMPLETED
+    }
+    override suspend fun markWorkflowFailed(workflowId: WorkflowId) {
+        headers[workflowId] = StepStatus.FAILED
     }
 
     override suspend fun deadLetterItem(itemId: QueueItemId) {
