@@ -40,6 +40,7 @@ import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowEventRecord
+import dev.suspendo.core.queueItemIdFromWorkflowId
 import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
@@ -1043,21 +1044,50 @@ public class SqliteJournal(
 
     /**
      * Test seam for the shared queue lifecycle contract (issue #242): flips
-     * [workflowIds]' stored header back to `RUNNING` — the SQLite analogue of
-     * `AdminWriteOps.retry`'s header reopen (retry reopens the header so the
-     * queue claim's terminal-header anti-join admits the run's item again).
-     * SQLite carries no [dev.suspendo.core.AdminWriteOps] capability (no
-     * leases-refusing admin surface), so the contract drives the reopen
-     * through this seam; the fence is untouched, mirroring the testkit seam.
+     * [workflowIds]' stored header back to `RUNNING` and requeues each id's
+     * derived originating queue item (the #216 id parse) — the SQLite analogue
+     * of `AdminWriteOps.retry`'s two queue halves, header reopen plus the
+     * FAILED/DEAD requeue arm (retry reopens the header so the queue claim's
+     * terminal-header anti-join admits the run's item again, and the #245
+     * dead-lettered parked item re-enters PENDING). SQLite carries no
+     * [dev.suspendo.core.AdminWriteOps] capability (no leases-refusing admin
+     * surface), so the contract drives the retry through this seam; the fence
+     * is untouched, mirroring the testkit seam. The requeue is best-effort: a
+     * RUNNING item (the #242 crashed-worker case) is refused and left unchanged.
      */
     internal suspend fun reopenWorkflowHeaders(workflowIds: Collection<WorkflowId>) {
         write { database ->
-            database.prepareStatement(REOPEN_WORKFLOW_HEADER_SQL).use { statement ->
-                for (workflowId in workflowIds) {
+            val nowMs = clock.now().toEpochMilli()
+            for (workflowId in workflowIds) {
+                database.prepareStatement(REOPEN_WORKFLOW_HEADER_SQL).use { statement ->
                     statement.setString(1, StepStatus.RUNNING.name)
-                    statement.setLong(2, clock.now().toEpochMilli())
+                    statement.setLong(2, nowMs)
                     statement.setString(3, workflowId.value)
                     statement.executeUpdate()
+                }
+                queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+                    with(SqliteQueueStore) { database.requeueItem(itemId, nowMs) }
+                }
+            }
+        }
+    }
+
+    /**
+     * Test seam for the shared queue lifecycle contract (issue #245): the kill
+     * analogue — the header-verdict write plus the parked-item derivation (the
+     * #216 id parse) and its PENDING-only dead-letter, in one `BEGIN IMMEDIATE`
+     * transaction, mirroring what the real `AdminWriteOps.kill` commits on
+     * Postgres. SQLite carries no [dev.suspendo.core.AdminWriteOps] capability
+     * (no leases-refusing admin surface), so the contract drives the kill
+     * through this seam; the fence is untouched, mirroring the testkit seam.
+     */
+    internal suspend fun killWorkflowRuns(workflowIds: Collection<WorkflowId>) {
+        write { database ->
+            val nowMs = clock.now().toEpochMilli()
+            for (workflowId in workflowIds) {
+                database.finishScheduledRunRow(workflowId, StepStatus.FAILED, nowMs)
+                queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+                    with(SqliteQueueStore) { database.deadLetterPendingItem(itemId, nowMs) }
                 }
             }
         }

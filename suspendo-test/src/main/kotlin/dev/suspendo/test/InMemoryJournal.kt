@@ -51,6 +51,7 @@ import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowEventRecord
 import dev.suspendo.core.WorkflowId
+import dev.suspendo.core.queueItemIdFromWorkflowId
 import dev.suspendo.core.scheduleWorkflowId
 import java.time.Instant
 import java.util.concurrent.ConcurrentHashMap
@@ -648,19 +649,51 @@ public class InMemoryJournal(
 
     /**
      * Test seam for the shared queue lifecycle contract (issue #242): flips
-     * [workflowIds]' stored header back to `RUNNING` — the in-memory analogue
-     * of `AdminWriteOps.retry`'s header reopen (retry reopens the header so
-     * the queue claim's terminal-header anti-join admits the run's item
-     * again). This journal carries no
-     * [dev.suspendo.core.AdminWriteOps] capability (the documented posture for
-     * lease-less backends), so the contract drives the reopen through this
-     * seam; the fence is untouched.
+     * [workflowIds]' stored header back to `RUNNING` and requeues each id's
+     * derived originating queue item (the #216 id parse) — the in-memory
+     * analogue of `AdminWriteOps.retry`'s two queue halves, header reopen plus
+     * the FAILED/DEAD requeue arm (retry reopens the header so the queue
+     * claim's terminal-header anti-join admits the run's item again, and the
+     * #245 dead-lettered parked item re-enters PENDING). This journal carries
+     * no [dev.suspendo.core.AdminWriteOps] capability (the documented posture
+     * for lease-less backends), so the contract drives the retry through this
+     * seam; the fence is untouched. The requeue is best-effort: a RUNNING item
+     * (the #242 crashed-worker case) is refused and left unchanged.
      */
     internal suspend fun reopenWorkflowHeaders(workflowIds: Collection<WorkflowId>) {
         synchronized(scheduleLock) {
             for (workflowId in workflowIds) {
                 workflowHeaders[workflowId]?.let { header ->
                     workflowHeaders[workflowId] = header.copy(status = StepStatus.RUNNING, updatedAt = clock.now())
+                }
+                queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+                    queueStore.requeueItem(itemId)
+                }
+            }
+        }
+    }
+
+    /**
+     * Test seam for the shared queue lifecycle contract (issue #245): the kill
+     * analogue — the header-verdict write plus the parked-item derivation (the
+     * #216 id parse) and its PENDING-only dead-letter, under the header lock
+     * like every header write (the store lock is taken inside, the same order
+     * the prune path uses), mirroring what the real `AdminWriteOps.kill`
+     * commits on Postgres. This journal carries no
+     * [dev.suspendo.core.AdminWriteOps] capability (the documented posture for
+     * lease-less backends), so the contract drives the kill through this seam;
+     * the fence is untouched.
+     */
+    internal suspend fun killWorkflowRuns(workflowIds: Collection<WorkflowId>) {
+        synchronized(scheduleLock) {
+            for (workflowId in workflowIds) {
+                workflowHeaders[workflowId] = InMemoryRunHeader(
+                    StepStatus.FAILED,
+                    clock.now(),
+                    workflowHeaders[workflowId]?.fence ?: 0,
+                )
+                queueItemIdFromWorkflowId(workflowId)?.let { itemId ->
+                    queueStore.deadLetterPendingItem(itemId)
                 }
             }
         }

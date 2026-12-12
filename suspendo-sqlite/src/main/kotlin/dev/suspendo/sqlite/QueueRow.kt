@@ -167,6 +167,20 @@ private val DEAD_LETTER_QUEUE_ITEM = """
     WHERE item_id = ? AND status IN ('PENDING', 'RUNNING')
 """.trimIndent()
 
+/**
+ * The kill path's dead-letter (issue #245): [DEAD_LETTER_QUEUE_ITEM]'s verdict
+ * narrowed to the currently-PENDING item — the parked item a kill derives from
+ * the workflow id (the #216 derivation) — so a killed run's parked item can
+ * never re-claim through the unguarded next-pending arm. A RUNNING item stays
+ * untouched: the terminal-header anti-join already fences its expired-lease
+ * adoption (issue #242), and a live worker's invocation keeps its verdicts.
+ */
+private val KILL_DEAD_LETTER_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.DEAD.name}', leased_by = NULL, lease_until = NULL, updated_at = ?
+    WHERE item_id = ? AND status = '${QueueItemStatus.PENDING.name}'
+""".trimIndent()
+
 private val LIST_QUEUE_ITEMS = """
     SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, leased_by, lease_until, enqueued_at, attempts, priority, claimed_at
     FROM $QUEUE_ITEMS_TABLE_NAME
@@ -351,6 +365,21 @@ internal object SqliteQueueStore {
     /** Transitions a PENDING or RUNNING item to terminal DEAD (issue #106). */
     fun Connection.deadLetterItem(itemId: QueueItemId, nowMs: Long) {
         prepareStatement(DEAD_LETTER_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, nowMs)
+            stmt.setLong(2, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * Dead-letters the item only when it is currently PENDING (issue #245) — the
+     * kill seam's best-effort verdict for the parked item derived from the
+     * workflow id. Unknown ids and any non-PENDING status match no row and are
+     * the tolerated no-ops; the guarded UPDATE commits in the caller's
+     * single-writer transaction together with the header verdict.
+     */
+    fun Connection.deadLetterPendingItem(itemId: QueueItemId, nowMs: Long) {
+        prepareStatement(KILL_DEAD_LETTER_QUEUE_ITEM).use { stmt ->
             stmt.setLong(1, nowMs)
             stmt.setLong(2, itemId.value)
             stmt.executeUpdate()
