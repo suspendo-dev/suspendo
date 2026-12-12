@@ -119,6 +119,20 @@ private val RETRY_QUEUE_ITEM = """
     WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
 """.trimIndent()
 
+/**
+ * The yield-park twin of [RETRY_QUEUE_ITEM] (issue #216): identical mechanics
+ * minus the attempt increment — a durable wait is not a failure, so the
+ * failure counter must not advance while the item parks.
+ */
+private val PARK_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.PENDING.name}',
+        leased_by = NULL,
+        lease_until = ?,
+        updated_at = ?
+    WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
+""".trimIndent()
+
 private val DEAD_LETTER_QUEUE_ITEM = """
     UPDATE $QUEUE_ITEMS_TABLE_NAME
     SET status = '${QueueItemStatus.DEAD.name}', leased_by = NULL, lease_until = NULL, updated_at = ?
@@ -285,6 +299,19 @@ internal object SqliteQueueStore {
     /** Returns a RUNNING item to PENDING with attempts+1 and a clock re-claim gate (issue #106). */
     fun Connection.retryItem(itemId: QueueItemId, retryDelay: Duration, nowMs: Long) {
         prepareStatement(RETRY_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, nowMs + retryDelay.toMillis())
+            stmt.setLong(2, nowMs)
+            stmt.setLong(3, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * Parks a RUNNING item to PENDING with its attempt budget untouched and a
+     * clock re-claim gate (issue #216) — [retryItem][Connection.retryItem] minus the increment.
+     */
+    fun Connection.parkItem(itemId: QueueItemId, retryDelay: Duration, nowMs: Long) {
+        prepareStatement(PARK_QUEUE_ITEM).use { stmt ->
             stmt.setLong(1, nowMs + retryDelay.toMillis())
             stmt.setLong(2, nowMs)
             stmt.setLong(3, itemId.value)

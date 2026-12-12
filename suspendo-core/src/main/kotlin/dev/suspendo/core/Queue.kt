@@ -19,6 +19,35 @@ public value class QueueItemId(public val value: Long) {
 public fun queueWorkflowId(queueName: String, itemId: QueueItemId): WorkflowId =
     WorkflowId("queue:$queueName:${itemId.value}")
 
+/** The D18 queue workflow-id prefix shared by the id builder and its parser. */
+private const val QUEUE_WORKFLOW_ID_PREFIX = "queue:"
+
+/**
+ * The documented default yield-park cadence (issue #216): how long a parked
+ * item waits before it re-claims after its handler ended in a durable wait —
+ * the replay-cadence trade-off the queues page documents (a shorter cadence
+ * resolves waits sooner at a higher replay cost; completed steps always skip
+ * for free).
+ */
+public val DEFAULT_YIELD_RETRY_DELAY: Duration = Duration.ofSeconds(1)
+
+/**
+ * Best-effort inverse of [queueWorkflowId]: extracts the originating
+ * [QueueItemId] from a documented D18 queue workflow id
+ * (`queue:<queueName>:<itemId>`), or `null` when [workflowId] is not a queue
+ * workflow id or its last segment is not a positive item id. The parse runs
+ * **from the end** — queue names may themselves contain colons, so everything
+ * between the leading `queue:` and the last colon is the queue name.
+ */
+public fun queueItemIdFromWorkflowId(workflowId: WorkflowId): QueueItemId? {
+    if (!workflowId.value.startsWith(QUEUE_WORKFLOW_ID_PREFIX)) return null
+    val lastColon = workflowId.value.lastIndexOf(':')
+    if (lastColon < QUEUE_WORKFLOW_ID_PREFIX.length) return null // "queue:5" — no name/id split
+    return workflowId.value.substring(lastColon + 1).toLongOrNull()?.let { itemId ->
+        runCatching { QueueItemId(itemId) }.getOrNull()
+    }
+}
+
 /** Lifecycle status of a persisted row in `suspendo_queue_items` (design notes, D18). */
 public enum class QueueItemStatus {
     /** Persisted and awaiting claim by a consumer worker. */
@@ -161,8 +190,21 @@ public enum class RequeueResult {
  * judged on the backend's own clock inside the per-queue claim transaction, so the
  * budget is global across workers on one journal database and survives restarts.
  * `null` — the default — keeps the unlimited dispatch exactly as before.
+ *
+ * [yieldRetryDelay] gates how soon a **parked** item re-claims after its handler
+ * ended in a durable wait (issue #216): a yielding handler parks its item PENDING
+ * via [QueueJournal.parkItem] — no attempt increment, no [maxFailures]
+ * consultation — and the item re-claims on this cadence until the wait resolves,
+ * with journaled progress replaying for free (completed steps skip; a not-yet-due
+ * timer parks again). It is deliberately separate from [retryDelay]: a
+ * failure-retry backoff (flaky dependency) is unrelated to a yield-park cadence
+ * (durable wait replay), and the two must not conflate. The default is 1 s, and it
+ * must be strictly positive — a zero cadence would make the scan loop re-claim the
+ * parked item forever (a park releases its concurrency slot and returns normally,
+ * so nothing aborts the scan the way a failure does).
  */
-// LongParameterList: QueueSpec carries name, maxConcurrency, failure policy, rate limit, serializer, codec, and handler per D18/D22.
+// LongParameterList: QueueSpec carries name, maxConcurrency, failure policy, rate limit,
+// yield-park cadence, serializer, codec, and handler per D18/D22.
 @Suppress("LongParameterList")
 public class QueueSpec<T>(
     public val name: String,
@@ -170,6 +212,7 @@ public class QueueSpec<T>(
     public val maxFailures: Int = 0,
     public val retryDelay: Duration = Duration.ofSeconds(1),
     public val maxLaunchesPerSecond: Int? = null,
+    public val yieldRetryDelay: Duration = DEFAULT_YIELD_RETRY_DELAY,
     public val serializer: KSerializer<T>,
     public val codec: StepCodec = JsonStepCodec(),
     public val handler: suspend WorkflowContext.(T) -> Unit,
@@ -182,11 +225,14 @@ public class QueueSpec<T>(
         require(maxLaunchesPerSecond == null || maxLaunchesPerSecond > 0) {
             "maxLaunchesPerSecond must be positive when given, got $maxLaunchesPerSecond"
         }
+        require(!yieldRetryDelay.isNegative && !yieldRetryDelay.isZero) {
+            "yieldRetryDelay must be strictly positive, got $yieldRetryDelay"
+        }
     }
 }
 
 /** Reified factory for [QueueSpec] deriving the [KSerializer] from [T] (D7/D18). */
-// LongParameterList: D18/D22 factory signature (codec, failure policy, and rate limit have defaults).
+// LongParameterList: D18/D22 factory signature (codec, failure policy, rate limit, and yield-park cadence have defaults).
 @Suppress("LongParameterList")
 public inline fun <reified T> QueueSpec(
     name: String,
@@ -194,6 +240,7 @@ public inline fun <reified T> QueueSpec(
     maxFailures: Int = 0,
     retryDelay: Duration = Duration.ofSeconds(1),
     maxLaunchesPerSecond: Int? = null,
+    yieldRetryDelay: Duration = DEFAULT_YIELD_RETRY_DELAY,
     codec: StepCodec = JsonStepCodec(),
     noinline handler: suspend WorkflowContext.(T) -> Unit,
 ): QueueSpec<T> = QueueSpec(
@@ -202,6 +249,7 @@ public inline fun <reified T> QueueSpec(
     maxFailures = maxFailures,
     retryDelay = retryDelay,
     maxLaunchesPerSecond = maxLaunchesPerSecond,
+    yieldRetryDelay = yieldRetryDelay,
     serializer = serializer(),
     codec = codec,
     handler = handler,
@@ -217,9 +265,10 @@ public inline fun <reified T> QueueSpec(
  * interface fails fast with [UnsupportedOperationException].
  */
 // TooManyFunctions: the six D18 operations, the two issue-#106 failure-policy
-// operations, the issue-#108 per-item read, and the two issue-#122 operator ops
-// are the queue capability's actual surface — splitting the interface would force
-// capability checks on every backend.
+// operations, the issue-#216 park and run-header verdict writes, the issue-#108
+// per-item read, and the two issue-#122 operator ops are the queue capability's
+// actual surface — splitting the interface would force capability checks on
+// every backend.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
 
@@ -291,6 +340,25 @@ public interface QueueJournal {
      * failure. No-op when the item is not currently [QueueItemStatus.RUNNING].
      */
     public suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration)
+
+    /**
+     * Parks [itemId] back into [QueueItemStatus.PENDING] because its consumer
+     * handler ended in a durable wait (issue #216) — the yield-park twin of
+     * [retryItem] with the failure counting removed: the attempt counter is
+     * **not** incremented (a durable wait is not a failure; the failure policy
+     * counts only real failures), [QueueSpec.maxFailures] is never consulted,
+     * and no terminal verdict is involved — no new status exists between
+     * PENDING and RUNNING. The concurrency slot is released (a PENDING row is
+     * not counted by the claim gate), the lease columns are cleared, and the
+     * item becomes claimable again once [retryDelay] has elapsed on the
+     * backend's own clock, at the same tail-of-claim-order position [retryItem]
+     * uses. Called by [QueuePoller] at its invocation boundary; the parked
+     * item's journaled progress replays for free on every re-claim (completed
+     * steps skip), and the replay that finally runs past the wait closes item
+     * and header together. No-op when the item is not currently
+     * [QueueItemStatus.RUNNING].
+     */
+    public suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration)
 
     /**
      * Transitions [itemId] to terminal [QueueItemStatus.DEAD] (issue #106): the
@@ -371,6 +439,42 @@ public interface QueueJournal {
         status: QueueItemStatus? = null,
         limit: Int? = null,
     ): List<QueueItemRecord>
+
+    /**
+     * Writes the run-header verdict COMPLETED for [workflowId] (issue #60
+     * semantics) — the host-side half of the queue terminal contract (issue
+     * #216). [QueuePoller] calls it at its invocation boundary, **after** the
+     * item verdict, outside any journaled access: a successful handler ends
+     * with its item and its run header terminal together, so the finished run
+     * is retention-prunable (D20). The write is an unconditional upsert — an
+     * unknown workflow id **creates** its header, the documented #60
+     * finalization semantics, which is what closes the retention hole for
+     * queue runs whose handler used no steps (they otherwise finish with no
+     * header at all). Unconditional is safe at the boundary: a handler that
+     * used steps leaves the header RUNNING (prune-excluded — a prune can never
+     * remove it between the last guarded write and this verdict), and the one
+     * invocation that can observe an emptied journal (a prune committing under
+     * its parked replay) aborts before any write with
+     * [WorkflowHistoryPrunedException] — the terminal header this write then
+     * lays over the empty history is a harmless tombstone the next prune
+     * removes. Idempotent.
+     */
+    public suspend fun markWorkflowCompleted(workflowId: WorkflowId)
+
+    /**
+     * Writes the run-header verdict FAILED for [workflowId] (issue #60
+     * semantics) — the failure branch of the queue terminal contract (issue
+     * #216): [QueuePoller] calls it at its invocation boundary on every
+     * failure-policy outcome (terminal FAILED, capped retry back to PENDING,
+     * or dead-letter), after the item verdict, outside any journaled access —
+     * so even a capped-retry item, whose run will resume, carries an accurate
+     * FAILED header while parked between attempts (the resumed run's first
+     * re-executed step re-opens it RUNNING). Never called on a yield — a
+     * parked run is not terminal. The write is an unconditional upsert with
+     * the same boundary-safety argument as [markWorkflowCompleted].
+     * Idempotent.
+     */
+    public suspend fun markWorkflowFailed(workflowId: WorkflowId)
 
     /** Returns the number of [QueueItemStatus.PENDING] items currently waiting in [queueName]. */
     public suspend fun queueDepth(queueName: String): Long

@@ -116,6 +116,9 @@ internal open class PollerCapableFakeJournal(
         val next = pendingItems.firstOrNull { it.queueName == queueName } ?: return null
         return if (pendingItems.remove(next)) next else null
     }
+    override suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration) = Unit
+    override suspend fun markWorkflowCompleted(workflowId: WorkflowId) = Unit
+    override suspend fun markWorkflowFailed(workflowId: WorkflowId) = Unit
     override suspend fun completeItem(itemId: QueueItemId) {
         completedItems.add(itemId)
     }

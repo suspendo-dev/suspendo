@@ -90,6 +90,20 @@ private val RETRY_QUEUE_ITEM = """
     WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
 """.trimIndent()
 
+/**
+ * The yield-park twin of [RETRY_QUEUE_ITEM] (issue #216): identical mechanics
+ * minus the attempt increment — a durable wait is not a failure, so the
+ * failure counter must not advance while the item parks.
+ */
+private val PARK_QUEUE_ITEM = """
+    UPDATE $QUEUE_ITEMS_TABLE_NAME
+    SET status = '${QueueItemStatus.PENDING.name}',
+        leased_by = NULL,
+        lease_until = now() + (? * interval '1 millisecond'),
+        updated_at = now()
+    WHERE item_id = ? AND status = '${QueueItemStatus.RUNNING.name}'
+""".trimIndent()
+
 private val DEAD_LETTER_QUEUE_ITEM = """
     UPDATE $QUEUE_ITEMS_TABLE_NAME
     SET status = '${QueueItemStatus.DEAD.name}', leased_by = NULL, lease_until = NULL, updated_at = now()
@@ -325,6 +339,18 @@ internal object PostgresQueueStore {
     /** Returns a RUNNING item to PENDING with attempts+1 and a DB-clock re-claim gate (issue #106). */
     fun retryItem(connection: Connection, itemId: QueueItemId, retryDelay: Duration) {
         connection.prepareStatement(RETRY_QUEUE_ITEM).use { stmt ->
+            stmt.setLong(1, retryDelay.toMillis())
+            stmt.setLong(2, itemId.value)
+            stmt.executeUpdate()
+        }
+    }
+
+    /**
+     * Parks a RUNNING item to PENDING with its attempt budget untouched and a
+     * DB-clock re-claim gate (issue #216) — [retryItem] minus the increment.
+     */
+    fun parkItem(connection: Connection, itemId: QueueItemId, retryDelay: Duration) {
+        connection.prepareStatement(PARK_QUEUE_ITEM).use { stmt ->
             stmt.setLong(1, retryDelay.toMillis())
             stmt.setLong(2, itemId.value)
             stmt.executeUpdate()

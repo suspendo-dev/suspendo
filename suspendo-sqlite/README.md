@@ -113,6 +113,14 @@ Lease semantics match D5: expiry is judged by the injected clock, an expired
 lease is adoptable by any claimant, and crash-safe replay relies on steps
 being idempotent — same as every backend.
 
+Queues (issue #216) carry the same terminal contract as the Postgres backend,
+serialized through the same `BEGIN IMMEDIATE` writer lock: `QueuePoller`
+finalizes the run-header verdict after the item verdict (never on a yield), a
+handler ending in a durable wait parks its item PENDING (`parkItem`, no
+attempt increment, no concurrency slot) until the wait resolves and the
+replay closes item and header together, and every finished queue run is
+prunable by the injected-clock retention cutoff.
+
 ## Tests
 
 - The shared contract specs (`AbstractJournalContract`,

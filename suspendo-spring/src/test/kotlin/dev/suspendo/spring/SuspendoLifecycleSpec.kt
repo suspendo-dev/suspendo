@@ -265,6 +265,9 @@ class SuspendoLifecycleSpec : FunSpec({
             override suspend fun completeItem(itemId: QueueItemId) = Unit
             override suspend fun failItem(itemId: QueueItemId) = Unit
             override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = Unit
+            override suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration) = Unit
+            override suspend fun markWorkflowCompleted(workflowId: WorkflowId) = Unit
+            override suspend fun markWorkflowFailed(workflowId: WorkflowId) = Unit
             override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
             override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = RequeueResult.NOT_FOUND
             override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = 0L
@@ -352,6 +355,9 @@ class SuspendoLifecycleSpec : FunSpec({
                 items[itemId]?.let { items[it.itemId] = it.copy(status = QueueItemStatus.FAILED, leasedBy = null, leaseUntil = null) }
             }
             override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = error("unused")
+            override suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration) = error("unused")
+            override suspend fun markWorkflowCompleted(workflowId: WorkflowId) = error("unused")
+            override suspend fun markWorkflowFailed(workflowId: WorkflowId) = error("unused")
             override suspend fun deadLetterItem(itemId: QueueItemId) = error("unused")
             override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = error("unused")
             override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = error("unused")

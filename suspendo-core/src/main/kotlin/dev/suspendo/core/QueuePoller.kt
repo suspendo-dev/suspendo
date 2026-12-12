@@ -13,6 +13,17 @@ import java.util.UUID
  * via [QueueJournal.claimNextItem] and executing each claimed item as a normal
  * [Suspendo.workflow] under the deterministic [WorkflowId] `queue:<queueName>:<itemId>`.
  *
+ * The invocation boundary owns the run verdict (issue #216, the queue terminal
+ * contract): after the item verdict, outside any journaled access, the poller
+ * finalizes the run header — [QueueJournal.markWorkflowCompleted] on handler
+ * success, [QueueJournal.markWorkflowFailed] on every failure-policy branch —
+ * and **never** on a yield, because a parked run is not terminal. The
+ * finalization is unconditional at the boundary (issue #60 semantics), so a
+ * queue run whose handler used no steps gets a header too: every finished
+ * queue run becomes terminal and therefore retention-prunable, and the
+ * step-journal, timer, signal, and event rows of queue runs no longer
+ * accumulate outside the pruner's reach.
+ *
  * A failed consumer workflow journals the failure-policy outcome and propagates the
  * exception (issue #106): with the default `maxFailures = 0` the item is marked
  * [QueueItemStatus.FAILED] (unchanged 0.4 behavior); under an opt-in [QueueSpec.maxFailures]
@@ -22,6 +33,19 @@ import java.util.UUID
  * The deterministic workflow id never changes, so a retried item resumes its journaled
  * workflow — completed steps are skipped, not re-run. Mid-run crashes are re-adopted after
  * [leaseDuration] expires; step retries inside one execution follow D8.
+ *
+ * A handler that ends in a durable wait (`delayUntil`, `awaitSignal`) parks its
+ * item instead of holding its slot (issue #216): the invocation ends with
+ * [WorkflowYieldedException], the poller returns the item to
+ * [QueueItemStatus.PENDING] via [QueueJournal.parkItem] — **no** attempt
+ * increment, **no** [QueueSpec.maxFailures] consultation (a durable wait is not
+ * a failure), **no** new status — and releases its [QueueSpec.maxConcurrency]
+ * slot, so other items keep processing while the wait is open. The parked item
+ * re-claims on [QueueSpec.yieldRetryDelay] (the documented default is 1 s);
+ * each replay skips the journaled steps and re-parks while a wait is still
+ * open, and the replay that finally runs past the wait completes item and
+ * header together at the boundary. The replay-per-interval cost is the
+ * documented price of the park; journaled progress never re-executes.
  *
  * Fails fast at construction with [UnsupportedOperationException] if [journal] does not
  * implement [QueueJournal].
@@ -90,12 +114,18 @@ public class QueuePoller(
 
     /**
      * Runs one already-claimed [item] inside [Suspendo.workflow] using [spec]'s codec and
-     * handler, then journals the item outcome: [QueueItemStatus.COMPLETED] on success;
-     * on an unhandled failure [QueueItemStatus.FAILED] (no cap), a capped retry back to
-     * [QueueItemStatus.PENDING], or terminal [QueueItemStatus.DEAD] once
-     * [QueueSpec.maxFailures] attempts are exceeded (issue #106). The failure is
+     * handler, then journals the terminal contract (issue #216): the item outcome first —
+     * [QueueItemStatus.COMPLETED] on success; on an unhandled failure [QueueItemStatus.FAILED]
+     * (no cap), a capped retry back to [QueueItemStatus.PENDING], or terminal
+     * [QueueItemStatus.DEAD] once [QueueSpec.maxFailures] attempts are exceeded (issue
+     * #106); a yield parks the item PENDING via [QueueJournal.parkItem] with the attempt
+     * budget untouched. Then, outside any journaled access and only for the non-yield
+     * verdicts, the run header — [QueueJournal.markWorkflowCompleted] on success,
+     * [QueueJournal.markWorkflowFailed] on failure; never on a parked run. The failure is
      * rethrown in every failure branch so the calling scan aborts — the retried item
-     * is re-claimed by a later scan, never hot-looped inside one.
+     * is re-claimed by a later scan, never hot-looped inside one (a parked item cannot
+     * hot-loop the scan either: its [QueueSpec.yieldRetryDelay] gate keeps it
+     * unclaimable until the next scan).
      */
     public suspend fun <T> executeClaimed(spec: QueueSpec<T>, item: QueueItemRecord) {
         val outcome = runCatching {
@@ -110,13 +140,17 @@ public class QueuePoller(
             }
         }
         outcome.fold(
-            onSuccess = { queueJournal.completeItem(item.itemId) },
+            onSuccess = {
+                queueJournal.completeItem(item.itemId)
+                queueJournal.markWorkflowCompleted(item.workflowId)
+            },
             onFailure = { cause ->
                 when (cause) {
-                    is WorkflowYieldedException -> Unit
+                    is WorkflowYieldedException -> queueJournal.parkItem(item.itemId, spec.yieldRetryDelay)
                     is CancellationException -> throw cause
                     else -> {
                         journalFailurePolicyOutcome(spec, item)
+                        queueJournal.markWorkflowFailed(item.workflowId)
                         throw cause
                     }
                 }
