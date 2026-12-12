@@ -11,12 +11,16 @@
 -- The same clock contract as V5: updated_at and lease_until are owned
 -- strictly by Postgres via now(); retryItem sets lease_until = now() + delay
 -- as the re-claim gate for the PENDING row.
+--
+-- Every statement is rerunnable (issue #243 finding 8): the module never
+-- auto-migrates, so replaying this file against a schema that already carries
+-- the change is a clean no-op, the V1-V5 IF NOT EXISTS convention.
 
 ALTER TABLE suspendo_queue_items
-    ADD COLUMN attempts int NOT NULL DEFAULT 0;
+    ADD COLUMN IF NOT EXISTS attempts int NOT NULL DEFAULT 0;
 
 -- Widen the status check with the terminal DEAD state.
-ALTER TABLE suspendo_queue_items DROP CONSTRAINT suspendo_queue_items_status_check;
+ALTER TABLE suspendo_queue_items DROP CONSTRAINT IF EXISTS suspendo_queue_items_status_check;
 ALTER TABLE suspendo_queue_items
     ADD CONSTRAINT suspendo_queue_items_status_check
     CHECK (status IN ('PENDING', 'RUNNING', 'COMPLETED', 'FAILED', 'DEAD'));
