@@ -40,6 +40,7 @@ import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
 import dev.suspendo.core.WorkflowEventRecord
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.sync.Mutex
@@ -57,17 +58,24 @@ import kotlin.time.Duration.Companion.seconds
 public const val JOURNAL_DDL_RESOURCE: String = "db/V1__create_sqlite_journal.sql"
 
 /**
- * The guarded replay start's primitive (design notes, D20; issue #140): one
- * statement freshening the run-header's `updated_at` to the journal's own
+ * The guarded replay start's primitive (design notes, D20; issue #140) **and
+ * the admin fence's handle** (issue #223): one statement freshening the
+ * run-header's `updated_at` to the journal's own
  * [Clock][dev.suspendo.core.Clock] — no status change, no lock held after the
  * statement (the embedded analogue of the Postgres journal's DB-clock touch).
  * A touch committing after a prune transaction's start defeats that prune's
  * cutoff re-check (the run rolls back); a touch arriving after it commits
  * matches no row, which is the pruned-mid-replay verdict the engine aborts on.
+ * The fence rides the same `write{}` transaction as a read-back (SQLite's
+ * no-RETURNING convention): freshness and fence observation are atomic —
+ * SQLite serializes writers, so no admin write can interleave between them.
  */
 private val TOUCH_WORKFLOW_HEADER = """
     UPDATE $WORKFLOW_TABLE_NAME SET updated_at = ? WHERE workflow_id = ?
 """.trimIndent()
+
+/** The fence read-back of the guarded touch (issue #223) — same transaction as [TOUCH_WORKFLOW_HEADER]. */
+private val SELECT_WORKFLOW_FENCE = "SELECT fence FROM $WORKFLOW_TABLE_NAME WHERE workflow_id = ?"
 
 /**
  * RUNNING marks the attempt now in flight: absent rows insert attempt 1,
@@ -306,17 +314,29 @@ public class SqliteJournal(
 
     /**
      * Freshens [workflowId]'s run-header on this journal's [Clock] (design
-     * notes, D20 — the guarded replay start, issue #140): `true` when a header
-     * row exists (now freshened — the run's retention age has reset), `false`
-     * when no header row exists. No status change; the engine aborts a replay
-     * on the `false`-after-observation verdict instead of writing over pruned
-     * history.
+     * notes, D20 — the guarded replay start, issue #140) and returns the fence
+     * verdict (issue #223): a [WorkflowHeaderTouch] carrying the header's
+     * `fence` when a header row exists (now freshened — the run's retention age
+     * has reset), `null` when no header row exists. No status change; the
+     * engine aborts a replay on the `null`-after-observation verdict instead of
+     * writing over pruned history, and on a fence mismatch at a step write
+     * instead of writing over an admin verdict. The fence read-back runs in the
+     * touch's own `write{}` transaction — SQLite serializes writers, so the
+     * freshness and the fence observation are atomic.
      */
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = write { database ->
-        database.prepareStatement(TOUCH_WORKFLOW_HEADER).use { statement ->
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = write { database ->
+        val touched = database.prepareStatement(TOUCH_WORKFLOW_HEADER).use { statement ->
             statement.setLong(1, clock.now().toEpochMilli())
             statement.setString(2, workflowId.value)
-            statement.executeUpdate() == 1
+            statement.executeUpdate()
+        }
+        if (touched == 0) return@write null
+        database.prepareStatement(SELECT_WORKFLOW_FENCE).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.executeQuery().use { rows ->
+                check(rows.next()) { "workflow header touch for $workflowId committed without a readable row" }
+                WorkflowHeaderTouch(rows.getLong("fence"))
+            }
         }
     }
 
@@ -1002,6 +1022,26 @@ public class SqliteJournal(
     }
 
     /**
+     * Test seam for the shared run-fence contract (issue #223): bumps
+     * [workflowIds]' stored fence by [delta] — the SQLite analogue of one admin
+     * write's bump, through the journal's own connection. SQLite carries no
+     * [dev.suspendo.core.AdminWriteOps] capability (no leases-refusing admin
+     * surface), so the shared contract drives the fence movement through this
+     * seam and the engine-side anchor-and-compare is what the contract pins.
+     */
+    internal suspend fun bumpWorkflowFences(workflowIds: Collection<WorkflowId>, delta: Long = 1) {
+        write { database ->
+            database.prepareStatement(BUMP_WORKFLOW_FENCE_SQL).use { statement ->
+                for (workflowId in workflowIds) {
+                    statement.setLong(1, delta)
+                    statement.setString(2, workflowId.value)
+                    statement.executeUpdate()
+                }
+            }
+        }
+    }
+
+    /**
      * Test seam for the shared events contract (design notes, D21): the number of
      * stored rows for `(workflowId, eventName)` — 0 or 1, because the table's
      * primary key **is** the storage key (the testkit's `storedEventRowCount`
@@ -1037,6 +1077,7 @@ private fun ensureSqliteSchema(connection: Connection) {
     migrateQueueItemsToFailurePolicy(connection)
     migrateQueueItemsToQueueControls(connection)
     migrateSignalTablesToUpdateReplies(connection)
+    migrateWorkflowHeaderToFence(connection)
     val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
         ?.use { stream -> stream.readBytes().decodeToString() }
         ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")
@@ -1175,6 +1216,30 @@ private fun addQueueColumnIfMissing(
     if (column in columns) return false
     connection.createStatement().use { statement -> statement.execute(ddl) }
     return true
+}
+
+/**
+ * In-place upgrade of `suspendo_workflows` for the admin fence (issue #223):
+ * pre-#223 tables lack the monotone `fence` column the guarded access anchors
+ * and compares — a legal in-place `ALTER TABLE ADD COLUMN` add (constant
+ * DEFAULT 0, no rebuild — the D22 precedent). Existing rows take 0: fencing
+ * begins at the first admin write after the upgrade (SQLite runs none — no
+ * [dev.suspendo.core.AdminWriteOps] capability — so the column stays 0 and
+ * every guarded step write compares equal); fresh databases are created at the
+ * final shape by the resource DDL and skip the upgrade.
+ */
+private fun migrateWorkflowHeaderToFence(connection: Connection) {
+    val columns = connection.createStatement().use { statement ->
+        statement.executeQuery("PRAGMA table_info($WORKFLOW_TABLE_NAME)").use { rows ->
+            buildList {
+                while (rows.next()) add(rows.getString("name"))
+            }
+        }
+    }
+    if (columns.isEmpty() || WORKFLOW_FENCE_COLUMN in columns) return
+    connection.createStatement().use { statement ->
+        statement.execute("ALTER TABLE $WORKFLOW_TABLE_NAME ADD COLUMN $WORKFLOW_FENCE_COLUMN INTEGER NOT NULL DEFAULT 0")
+    }
 }
 
 /** Rolls back, rethrows the original failure with any rollback failure attached. */

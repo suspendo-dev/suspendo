@@ -10,9 +10,11 @@ import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.WorkflowContext
 import dev.suspendo.core.WorkflowHistoryPrunedException
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CompletableDeferred
@@ -42,9 +44,10 @@ import java.util.concurrent.atomic.AtomicInteger
  * Plus the host-side finalization rule (a verdict write after a pruned touch
  * must not resurrect a header), the retention-clock consequence (every touch
  * resets the cutoff, so a terminal run kept alive by re-invocation stays
- * unprunable while it keeps being re-invoked), and the first-run cost (an
- * ordinary first run pays exactly one touch; a live run pays none after its
- * first [dev.suspendo.core.Journal.markRunning]).
+ * unprunable while it keeps being re-invoked), and the touch cost (an ordinary
+ * first run pays one read touch; a live run pays none for reads after its
+ * first [dev.suspendo.core.Journal.markRunning]; every journaled step write
+ * pays its admin-fence touch — issue #223).
  *
  * Subclasses supply [newJournal] (returning `null` when the backend is
  * unavailable, e.g. Docker absent) and [ageHeaders] — the backend-specific way
@@ -98,7 +101,7 @@ public abstract class AbstractRunStartVsPruneContract(
                 // Flipped from the #140 reproduction: the losing replay aborts typed,
                 abort.shouldBeInstanceOf<WorkflowHistoryPrunedException>()
                 // the header stays gone (no resurrection over the emptied journal),
-                journal.touchWorkflowHeader(wf) shouldBe false
+                journal.touchWorkflowHeader(wf).shouldBeNull()
                 // the amputated rows stay gone,
                 journal.lookup(StepRef(wf, "a")).shouldBeNull()
                 journal.lookup(StepRef(wf, "b")).shouldBeNull()
@@ -127,7 +130,7 @@ public abstract class AbstractRunStartVsPruneContract(
                 journal.lookup(StepRef(wf, "a")).shouldBeInstanceOf<StepOutcome.Completed>()
                 journal.lookup(StepRef(wf, "b")).shouldBeInstanceOf<StepOutcome.Completed>()
                 // The recreated history lives under a live (RUNNING) header.
-                journal.touchWorkflowHeader(wf) shouldBe true
+                journal.touchWorkflowHeader(wf).shouldNotBeNull()
             }
 
             test("the replay's first write committed before the prune starts: the prune loses") {
@@ -199,7 +202,7 @@ public abstract class AbstractRunStartVsPruneContract(
                 // The finalization write never ran: the abort surfaced from the
                 // invocation and the verdict could not resurrect the header.
                 abort.shouldBeInstanceOf<WorkflowHistoryPrunedException>()
-                j.touchWorkflowHeader(wf) shouldBe false
+                j.touchWorkflowHeader(wf).shouldBeNull()
                 j.lookup(StepRef(wf, "a")).shouldBeNull()
                 j.lookup(StepRef(wf, "b")).shouldBeNull()
             }
@@ -232,7 +235,7 @@ public abstract class AbstractRunStartVsPruneContract(
                 result.timersDeleted shouldBe 1
             }
 
-            test("an ordinary first run performs exactly one header touch") {
+            test("an ordinary first run pays one read touch plus one fence touch per step write") {
                 val journal = checkNotNull(newJournal())
                 val counting = CountingTouchJournal(journal)
                 val wf = WorkflowId("runstart-first-cost-${UUID.randomUUID()}")
@@ -242,12 +245,15 @@ public abstract class AbstractRunStartVsPruneContract(
                     step("b") { """{"b":2}""" }
                 }
 
-                // The sticky no-header verdict at step a's lookup: step b is
-                // post-markRunning (header RUNNING, prune-excluded) and pays none.
-                counting.touches.get() shouldBe 1
+                // One read touch (the sticky no-header verdict at step a's
+                // lookup); step b is post-markRunning (header RUNNING,
+                // prune-excluded) and its read pays none. Then the #223 fence
+                // touches — every journaled step write re-touches and compares:
+                // markRunning(a), complete(a), markRunning(b), complete(b).
+                counting.touches.get() shouldBe 5
             }
 
-            test("the guard ends at the first markRunning: a replay pays touches only up to the guarded write") {
+            test("the guard ends for reads at the first markRunning; step writes keep their fence touches") {
                 val journal = checkNotNull(newJournal())
                 val wf = WorkflowId("runstart-guard-end-${UUID.randomUUID()}")
                 val counts = InvocationCounts()
@@ -256,10 +262,11 @@ public abstract class AbstractRunStartVsPruneContract(
 
                 Suspendo.workflow(wf, counting, block = abBody(counts))
 
-                // lookup(a), lookup(b), the guarded markRunning(b) — complete(b)
-                // runs after the guard ended and pays no touch. Step b's seeded
-                // Failed record is not terminal, so the replay re-executes it.
-                counting.touches.get() shouldBe 3
+                // Reads: lookup(a), lookup(b), and the markRunning(b) guard
+                // write. complete(b) runs after the guard ended for reads and
+                // pays only its #223 fence touch. Step b's seeded Failed record
+                // is not terminal, so the replay re-executes it.
+                counting.touches.get() shouldBe 4
                 counts.a.get() shouldBe 1
                 counts.b.get() shouldBe 2
             }
@@ -312,7 +319,7 @@ public abstract class AbstractRunStartVsPruneContract(
  * transaction, and the caller reconstructs the commit-after-observation
  * interleave the guard exists for (re-age the header, run the prune to
  * completion); on release, the touch delegates into the pruned aftermath and
- * answers `false` against the already-observed history — the engine's typed
+ * answers `null` against the already-observed history — the engine's typed
  * abort. Parking on the first touch instead (no observation yet) is the other
  * safe ordering: the prune committed before the replay read anything, so the
  * resumed invocation is a clean first run.
@@ -326,7 +333,7 @@ private class ParkedBeforeTouch(
 
     private var touchCount = 0
 
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? {
         touchCount++
         if (touchCount == parkOnTouchNumber) {
             parked.complete(Unit)
@@ -363,7 +370,7 @@ private class CountingTouchJournal(
 
     val touches = AtomicInteger(0)
 
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? {
         touches.incrementAndGet()
         return delegate.touchWorkflowHeader(workflowId)
     }

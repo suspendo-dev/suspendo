@@ -18,7 +18,7 @@ private class JournalWithoutEvents : Journal {
     override suspend fun markRunning(ref: StepRef) = Unit
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
 }
 
 /** Counts [Journal.touchWorkflowHeader] calls around a delegating journal. */
@@ -28,7 +28,7 @@ private class EventTouchCounter(
 
     val touches = AtomicInteger(0)
 
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? {
         touches.incrementAndGet()
         return delegate.touchWorkflowHeader(workflowId)
     }
@@ -41,13 +41,13 @@ private class EventTouchCounter(
  */
 private class EventScriptedTouch(
     private val delegate: InMemoryJournal,
-    private val verdicts: BooleanArray,
+    private val verdicts: List<WorkflowHeaderTouch?>,
 ) : Journal by delegate, EventJournal by delegate {
 
     var consumedVerdicts = 0
         private set
 
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? {
         if (consumedVerdicts < verdicts.size) {
             return verdicts[consumedVerdicts++]
         }
@@ -168,7 +168,7 @@ class EventEngineSpec : FunSpec({
     test("a publish in a replay whose journal was pruned mid-flight aborts before it can write") {
         val journal = InMemoryJournal()
         journal.markWorkflowFailed(wfId) // a header exists — the replay observes history
-        val scripted = EventScriptedTouch(journal, verdicts = booleanArrayOf(true, false))
+        val scripted = EventScriptedTouch(journal, verdicts = listOf(WorkflowHeaderTouch(0), null))
 
         val failure = runCatching {
             Suspendo.workflow(wfId, scripted) {

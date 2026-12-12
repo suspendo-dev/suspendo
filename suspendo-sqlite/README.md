@@ -15,8 +15,8 @@ construction is idempotent. This is a deliberate divergence from
 database is provisioned by design — zero setup is the point of this backend.
 
 Nine tables, all created by that one file — it ships the schema at the final
-shape the Postgres migration chain reaches after V10 (its V6, V7, V8 and V10
-add columns and indexes, never tables), and the Postgres migration that
+shape the Postgres migration chain reaches after V11 (its V6, V7, V8, V10 and
+V11 add columns and indexes, never tables), and the Postgres migration that
 introduced each table is noted in parentheses: `suspendo_step_journal` (V1)
 keyed by `(workflow_id, step_name)`, `suspendo_timer_journal` (V1) keyed by
 `(workflow_id, timer_name)`, `suspendo_side_effect_journal` (V2) keyed by
@@ -31,6 +31,14 @@ column and the D22 queue controls: enqueue-time priority (`priority`), the
 dispatch-rate limit (`claimed_at`) and bounded-depth enqueue rejection — and
 `suspendo_workflow_events` (V9) for outbound events (`EventJournal`, design
 notes D21).
+
+Journal files created before the admin fence (issue #223 — a killed run stays
+dead) are upgraded in place on open, the same `PRAGMA table_info` +
+`ALTER TABLE ADD COLUMN` mechanism that added the D22 queue-controls columns:
+`suspendo_workflows` gains `fence INTEGER NOT NULL DEFAULT 0`, every existing
+row lands at 0, and fencing begins at the first admin write after the
+upgrade (SQLite runs none — no `AdminWriteOps` capability — so the guarded
+access always compares equal here).
 Storage notes (SQLite has no native types for these):
 
 - timestamps are INTEGER epoch milliseconds;

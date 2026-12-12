@@ -37,6 +37,7 @@ import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.WorkflowEventRecord
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -79,6 +80,9 @@ public const val EVENTS_DDL_RESOURCE: String = "db/V9__workflow_events.sql"
 /** Classpath location of the V10 DDL adding the queue-controls columns and indexes (D22, issue #167); apply after V5 and V6. */
 public const val QUEUE_CONTROLS_DDL_RESOURCE: String = "db/V10__queue_controls.sql"
 
+/** Classpath location of the V11 DDL adding the run header's admin fence column (issue #223); apply after V10. */
+public const val RUN_FENCE_DDL_RESOURCE: String = "db/V11__run_fence.sql"
+
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
@@ -86,15 +90,33 @@ internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 internal const val WORKFLOW_TABLE_NAME: String = "suspendo_workflows"
 
 /**
- * The workflow run-header upsert shared by every workflow-level status
- * writer (issue #60): the header is the workflow-level verdict store, and
- * this one statement carries every transition — `markRunning` keeps it
- * RUNNING, [PostgresJournal.markWorkflowCompleted] finalizes a replayed run,
- * `kill` finalizes a killed run, `retry` reopens a finalized run. The upsert
- * is unconditional (any prior verdict is replaced) and the timestamp is
- * written by Postgres `now()` only — the DB-clock contract.
+ * The admin writes' run-header upsert (issue #60's header verdict store, now
+ * carrying the #223 fence bump): `kill` finalizes a killed run, `retry`
+ * reopens a finalized run. The verdict is unconditional (any prior verdict
+ * is replaced) and the timestamp is written by Postgres `now()` only — the
+ * DB-clock contract.
+ *
+ * The fence (issue #223) rides the same statement in two arms: a header the
+ * admin write creates starts at fence 1 (the write itself is the first admin
+ * verdict this header ever carried), and a conflict bumps the existing fence
+ * by one — the monotone counter every admin write adds to, in its own
+ * transaction. Engine writers (markRunning, markWorkflow*) must NOT bump:
+ * they go through [UPSERT_WORKFLOW_HEADER_KEPT_FENCE].
  */
 private val UPSERT_WORKFLOW_HEADER = """
+    INSERT INTO $WORKFLOW_TABLE_NAME (workflow_id, status, updated_at, fence)
+    VALUES (?, ?, now(), 1)
+    ON CONFLICT (workflow_id) DO UPDATE
+    SET status = EXCLUDED.status, updated_at = now(), fence = $WORKFLOW_TABLE_NAME.fence + 1
+""".trimIndent()
+
+/**
+ * The engine writers' header upsert — the issue-#60 statement before #223:
+ * the fence column is untouched (a fresh insert takes the column DEFAULT 0),
+ * because an engine verdict is not an admin verdict and must never fence
+ * another writer off.
+ */
+private val UPSERT_WORKFLOW_HEADER_KEPT_FENCE = """
     INSERT INTO $WORKFLOW_TABLE_NAME (workflow_id, status, updated_at)
     VALUES (?, ?, now())
     ON CONFLICT (workflow_id) DO UPDATE
@@ -157,9 +179,12 @@ private const val KILLED_ERROR_MESSAGE = "killed by admin"
 private const val SQLSTATE_DATA_EXCEPTION_CLASS = "22"
 
 /**
- * The guarded replay start's primitive (design notes, D20; issue #140): one
- * statement freshening the run-header's `updated_at` under the Postgres clock —
- * no status change, no lock held after the statement. A touch committing after
+ * The guarded replay start's primitive (design notes, D20; issue #140) **and
+ * the admin fence's handle** (issue #223): one statement freshening the
+ * run-header's `updated_at` under the Postgres clock — no status change, no
+ * lock held after the statement — and returning the row's `fence` in the same
+ * statement, so the touch's freshness and the fence observation are atomic
+ * (a kill committing between them is impossible). A touch committing after
  * a prune transaction's start defeats that prune's
  * `updated_at <= now() - retention` re-check (the run rolls back); a touch
  * arriving after it commits matches no row, which is the pruned-mid-replay
@@ -167,6 +192,7 @@ private const val SQLSTATE_DATA_EXCEPTION_CLASS = "22"
  */
 private val TOUCH_WORKFLOW_HEADER = """
     UPDATE $WORKFLOW_TABLE_NAME SET updated_at = now() WHERE workflow_id = ?
+    RETURNING fence
 """.trimIndent()
 
 /**
@@ -523,16 +549,19 @@ public open class PostgresJournal(
 
     /**
      * Freshens [workflowId]'s run-header under the Postgres clock (design notes,
-     * D20 — the guarded replay start, issue #140): `true` when a header row
-     * exists (now freshened — the run's retention age has reset), `false` when
-     * no header row exists. No status change; the engine aborts a replay on the
-     * `false`-after-observation verdict instead of writing over pruned history.
+     * D20 — the guarded replay start, issue #140) and returns the fence verdict
+     * (issue #223): a [WorkflowHeaderTouch] carrying the header's `fence` when a
+     * header row exists (now freshened — the run's retention age has reset),
+     * `null` when no header row exists. No status change; the engine aborts a
+     * replay on the `null`-after-observation verdict instead of writing over
+     * pruned history, and on a fence mismatch at a step write instead of
+     * writing over an admin verdict.
      */
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = withContext(Dispatchers.IO) {
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
             connection.prepareStatement(TOUCH_WORKFLOW_HEADER).use { statement ->
                 statement.setString(1, workflowId.value)
-                statement.executeUpdate() == 1
+                statement.executeQuery().use { rows -> if (rows.next()) WorkflowHeaderTouch(rows.getLong("fence")) else null }
             }
         }
     }
@@ -1025,7 +1054,7 @@ public open class PostgresJournal(
                 statement.setString(1, workflowId.value)
                 statement.executeUpdate()
             }
-            upsertWorkflowHeader(connection, workflowId, plan.headerStatus)
+            upsertAdminWorkflowHeader(connection, workflowId, plan.headerStatus)
             if (plan.requeueOriginatingQueueItem) requeueOriginatingQueueItem(connection, workflowId)
             AdminWriteResult.ACCEPTED
         }
@@ -1088,9 +1117,24 @@ public open class PostgresJournal(
         }
     }
 
-    /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
+    /** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER_KEPT_FENCE]). */
     private fun upsertWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
         connection.upsertWorkflowHeaderRow(workflowId, status)
+    }
+
+    /**
+     * The admin write's fence bump (issue #223): writes the plan's header
+     * verdict **and** advances the monotone fence in the caller's transaction —
+     * one statement ([UPSERT_WORKFLOW_HEADER]), the same transaction that marks
+     * the steps, so a stale writer can never observe the kill's marks without
+     * the bumped fence, or the bumped fence without the marks.
+     */
+    private fun upsertAdminWorkflowHeader(connection: Connection, workflowId: WorkflowId, status: String) {
+        connection.prepareStatement(UPSERT_WORKFLOW_HEADER).use { statement ->
+            statement.setString(1, workflowId.value)
+            statement.setString(2, status)
+            statement.executeUpdate()
+        }
     }
 }
 
@@ -1112,9 +1156,13 @@ private val RETRY_RUN_PLAN = AdminWritePlan(RETRY_RUN, StepStatus.RUNNING.name, 
 
 private val KILL_RUN_PLAN = AdminWritePlan(KILL_RUN, StepStatus.FAILED.name, requeueOriginatingQueueItem = false)
 
-/** Writes [status] as the run-header verdict inside the caller's transaction ([UPSERT_WORKFLOW_HEADER]). */
+/**
+ * Writes [status] as the run-header verdict inside the caller's transaction
+ * ([UPSERT_WORKFLOW_HEADER_KEPT_FENCE] — an engine verdict never bumps the
+ * admin fence).
+ */
 internal fun Connection.upsertWorkflowHeaderRow(workflowId: WorkflowId, status: String) {
-    prepareStatement(UPSERT_WORKFLOW_HEADER).use { statement ->
+    prepareStatement(UPSERT_WORKFLOW_HEADER_KEPT_FENCE).use { statement ->
         statement.setString(1, workflowId.value)
         statement.setString(2, status)
         statement.executeUpdate()

@@ -45,6 +45,7 @@ import dev.suspendo.core.TimerRef
 import dev.suspendo.core.TimerStatus
 import dev.suspendo.core.TriggerScheduleResult
 import dev.suspendo.core.UpdateHandle
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
 import dev.suspendo.core.UpdateReplyStatus
@@ -130,22 +131,30 @@ public class InMemoryJournal(
      */
     override suspend fun markRunning(ref: StepRef) {
         synchronized(scheduleLock) {
-            workflowHeaders[ref.workflowId] = InMemoryRunHeader(StepStatus.RUNNING, clock.now())
+            // The engine verdict keeps the header's admin fence (issue #223 —
+            // mirroring the SQL upserts, whose conflict arm never lists fence).
+            workflowHeaders[ref.workflowId] = InMemoryRunHeader(
+                StepStatus.RUNNING,
+                clock.now(),
+                workflowHeaders[ref.workflowId]?.fence ?: 0,
+            )
         }
     }
 
     /**
      * Freshens [workflowId]'s run-header on this journal's [Clock] (design
-     * notes, D20 — the guarded replay start, issue #140): `true` when a header
-     * row exists (now freshened — the run's retention age has reset), `false`
-     * when no header row exists. No status change; the engine aborts a replay
-     * on the `false`-after-observation verdict instead of writing over pruned
-     * history.
+     * notes, D20 — the guarded replay start, issue #140) and returns the fence
+     * verdict (issue #223): a [WorkflowHeaderTouch] carrying the header's
+     * `fence` when a header row exists (now freshened — the run's retention age
+     * has reset), `null` when no header row exists. No status change; the
+     * engine aborts a replay on the `null`-after-observation verdict instead of
+     * writing over pruned history, and on a fence mismatch at a step write
+     * instead of writing over an admin verdict.
      */
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = synchronized(scheduleLock) {
-        val existing = workflowHeaders[workflowId] ?: return false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = synchronized(scheduleLock) {
+        val existing = workflowHeaders[workflowId] ?: return null
         workflowHeaders[workflowId] = existing.copy(updatedAt = clock.now())
-        true
+        WorkflowHeaderTouch(existing.fence)
     }
 
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) {
@@ -344,17 +353,25 @@ public class InMemoryJournal(
         }
     }
 
-    /** Finalizes [workflowId]'s run-header to `COMPLETED` (issue #216 boundary verdict; upsert — creates it when absent). */
+    /** Finalizes [workflowId]'s run-header to `COMPLETED` (issue #216 boundary verdict; upsert, fence kept — issue #223). */
     override suspend fun markWorkflowCompleted(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
-            workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.COMPLETED, clock.now())
+            workflowHeaders[workflowId] = InMemoryRunHeader(
+                StepStatus.COMPLETED,
+                clock.now(),
+                workflowHeaders[workflowId]?.fence ?: 0,
+            )
         }
     }
 
-    /** Finalizes [workflowId]'s run-header to `FAILED` (issue #216 failure verdict; upsert — creates it when absent). */
+    /** Finalizes [workflowId]'s run-header to `FAILED` (issue #216 failure verdict; upsert, fence kept — issue #223). */
     override suspend fun markWorkflowFailed(workflowId: WorkflowId) {
         synchronized(scheduleLock) {
-            workflowHeaders[workflowId] = InMemoryRunHeader(StepStatus.FAILED, clock.now())
+            workflowHeaders[workflowId] = InMemoryRunHeader(
+                StepStatus.FAILED,
+                clock.now(),
+                workflowHeaders[workflowId]?.fence ?: 0,
+            )
         }
     }
 
@@ -605,6 +622,25 @@ public class InMemoryJournal(
         }
     }
 
+    /**
+     * Test seam for the shared run-fence contract (issue #223): bumps
+     * [workflowIds]' stored fence by [delta] — the in-memory analogue of one
+     * admin write's bump. This journal carries no
+     * [dev.suspendo.core.AdminWriteOps] capability (the documented posture for
+     * lease-less backends), so the shared contract drives the fence movement
+     * through this seam and the engine-side anchor-and-compare is what the
+     * contract pins.
+     */
+    internal suspend fun bumpWorkflowFences(workflowIds: Collection<WorkflowId>, delta: Long = 1) {
+        synchronized(scheduleLock) {
+            for (workflowId in workflowIds) {
+                workflowHeaders[workflowId]?.let { header ->
+                    workflowHeaders[workflowId] = header.copy(fence = header.fence + delta)
+                }
+            }
+        }
+    }
+
     /** The D20 prunable gate: a terminal verdict whose write is not after the cutoff. */
     private fun InMemoryRunHeader.isPrunable(cutoff: Instant): Boolean =
         status.isTerminalStatus() && !updatedAt.isAfter(cutoff)
@@ -666,11 +702,15 @@ private fun triggerInMemory(
 
 /**
  * One run-header row as the in-memory journal stores it: the workflow-level
- * verdict and the instant that verdict was written — the header's age is what
+ * verdict, the instant that verdict was written — the header's age is what
  * the [dev.suspendo.core.RetentionOps] cutoff is judged against (design notes, D20),
- * mirroring `suspendo_workflows.updated_at` on the SQL backends.
+ * mirroring `suspendo_workflows.updated_at` on the SQL backends — and the
+ * monotone admin fence (issue #223) the guarded access anchors and compares,
+ * mirroring `suspendo_workflows.fence`. The testkit journal carries no
+ * [dev.suspendo.core.AdminWriteOps] capability (the documented posture for
+ * lease-less backends), so the fence only moves through [bumpWorkflowFences].
  */
-private data class InMemoryRunHeader(val status: StepStatus, val updatedAt: Instant)
+private data class InMemoryRunHeader(val status: StepStatus, val updatedAt: Instant, val fence: Long = 0)
 
 /** The V9 event row's storage key: one latest-write-wins row per `(workflowId, eventName)` (D21). */
 private data class WorkflowEventKey(val workflowId: WorkflowId, val eventName: String)

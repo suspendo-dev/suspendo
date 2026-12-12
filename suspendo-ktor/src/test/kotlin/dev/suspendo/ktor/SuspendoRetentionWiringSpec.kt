@@ -5,6 +5,7 @@ import dev.suspendo.core.PruneResult
 import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import dev.suspendo.test.VirtualClock
@@ -29,7 +30,7 @@ private class BareJournal : Journal {
     override suspend fun markRunning(ref: StepRef) = Unit
     override suspend fun complete(ref: StepRef, outcome: StepOutcome.Completed) = Unit
     override suspend fun fail(ref: StepRef, outcome: StepOutcome.Failed) = Unit
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
 }
 
 /**

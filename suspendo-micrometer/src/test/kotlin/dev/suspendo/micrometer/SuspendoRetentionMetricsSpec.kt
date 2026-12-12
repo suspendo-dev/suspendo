@@ -4,6 +4,7 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.PruneResult
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
+import dev.suspendo.core.WorkflowHeaderTouch
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 import dev.suspendo.test.VirtualClock
@@ -30,7 +31,7 @@ private class RetentionBareJournal : Journal {
 
     // No run headers exist in this fake: the guarded replay start's touch answers
     // "no header" — the safe first-run verdict (design notes, D20; issue #140).
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean = false
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
 }
 
 private val RETENTION: Duration = Duration.ofHours(1)

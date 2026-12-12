@@ -25,6 +25,9 @@ import java.time.Instant
 import java.time.ZoneId
 
 internal const val WORKFLOW_TABLE_NAME: String = "suspendo_workflows"
+
+/** The run header's monotone admin fence (issue #223) — added in place by the open-time upgrade. */
+internal const val WORKFLOW_FENCE_COLUMN: String = "fence"
 internal const val SCHEDULE_TABLE_NAME: String = "suspendo_schedules"
 
 private const val SCHEDULE_COLUMNS =

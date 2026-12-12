@@ -29,8 +29,10 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
     // The guarded replay start (D20, issue #140): the fake answers with real
     // header existence — a stepped run leaves a RUNNING header, so re-runs
     // observe it, and a headerless first run pays the sticky negative verdict.
-    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): Boolean =
-        headers.containsKey(workflowId)
+    // Engine-written headers carry fence 0 (issue #223): the fake writes no
+    // admin verdicts.
+    override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? =
+        if (headers.containsKey(workflowId)) WorkflowHeaderTouch(0) else null
 
     override suspend fun markRunning(ref: StepRef) {
         headers[ref.workflowId] = StepStatus.RUNNING
