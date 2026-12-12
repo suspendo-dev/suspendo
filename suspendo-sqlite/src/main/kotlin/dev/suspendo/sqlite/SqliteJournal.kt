@@ -1042,6 +1042,28 @@ public class SqliteJournal(
     }
 
     /**
+     * Test seam for the shared queue lifecycle contract (issue #242): flips
+     * [workflowIds]' stored header back to `RUNNING` — the SQLite analogue of
+     * `AdminWriteOps.retry`'s header reopen (retry reopens the header so the
+     * queue claim's terminal-header anti-join admits the run's item again).
+     * SQLite carries no [dev.suspendo.core.AdminWriteOps] capability (no
+     * leases-refusing admin surface), so the contract drives the reopen
+     * through this seam; the fence is untouched, mirroring the testkit seam.
+     */
+    internal suspend fun reopenWorkflowHeaders(workflowIds: Collection<WorkflowId>) {
+        write { database ->
+            database.prepareStatement(REOPEN_WORKFLOW_HEADER_SQL).use { statement ->
+                for (workflowId in workflowIds) {
+                    statement.setString(1, StepStatus.RUNNING.name)
+                    statement.setLong(2, clock.now().toEpochMilli())
+                    statement.setString(3, workflowId.value)
+                    statement.executeUpdate()
+                }
+            }
+        }
+    }
+
+    /**
      * Test seam for the shared events contract (design notes, D21): the number of
      * stored rows for `(workflowId, eventName)` — 0 or 1, because the table's
      * primary key **is** the storage key (the testkit's `storedEventRowCount`

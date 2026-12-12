@@ -1,5 +1,6 @@
 package dev.suspendo.sqlite
 
+import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.AbstractQueueLifecycleContract
 import dev.suspendo.test.VirtualClock
@@ -14,7 +15,9 @@ import java.time.Instant
  * write instants through the journal's own connection — the SQLite analogue of
  * the Postgres spec's in-SQL aging. The current journal is parked in a
  * companion holder because the constructor lambdas run while the spec instance
- * is still initializing (same shape as the testkit wiring).
+ * is still initializing (same shape as the testkit wiring). SQLite carries no
+ * `AdminWriteOps`, so the kill/retry seams are the journal's header-verdict
+ * write and the reopen seam (the run-fence contract's posture).
  */
 class SqliteQueueLifecycleContractSpec : AbstractQueueLifecycleContract(
     newJournal = { SqliteJournal("jdbc:sqlite::memory:", clock = clock).also { current.latest = it } },
@@ -23,6 +26,8 @@ class SqliteQueueLifecycleContractSpec : AbstractQueueLifecycleContract(
     ageHeaders = { ids, olderThan ->
         runBlocking { checkNotNull(current.latest).ageWorkflowHeaders(ids, olderThan) }
     },
+    finalizeRun = { journal, workflowId -> (journal as QueueJournal).markWorkflowFailed(workflowId) },
+    reopenRun = { journal, workflowId -> (journal as SqliteJournal).reopenWorkflowHeaders(listOf(workflowId)) },
 ) {
     companion object {
         private val clock = VirtualClock(Instant.parse("2026-12-03T10:00:00Z"))
