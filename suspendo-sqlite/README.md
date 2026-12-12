@@ -14,14 +14,23 @@ construction is idempotent. This is a deliberate divergence from
 `PostgresJournal`, which ships its DDL and never auto-migrates: an embedded
 database is provisioned by design — zero setup is the point of this backend.
 
-Seven tables: `suspendo_step_journal` keyed by `(workflow_id, step_name)`,
-`suspendo_timer_journal` keyed by `(workflow_id, timer_name)`,
-`suspendo_side_effect_journal` keyed by `(workflow_id, step_name)` for
-write-ahead side-effect intents (`SideEffectJournal`, design notes D12),
-`suspendo_workflows` for workflow run headers, `suspendo_schedules` for
-scheduled workflows (`ScheduleJournal`, design notes D16), and
-`suspendo_signals` + `suspendo_signal_waits` for durable external signals
-(`SignalJournal`, design notes D17).
+Nine tables, all created by that one file — it ships the schema at the final
+shape the Postgres migration chain reaches after V10 (its V6, V7, V8 and V10
+add columns and indexes, never tables), and the Postgres migration that
+introduced each table is noted in parentheses: `suspendo_step_journal` (V1)
+keyed by `(workflow_id, step_name)`, `suspendo_timer_journal` (V1) keyed by
+`(workflow_id, timer_name)`, `suspendo_side_effect_journal` (V2) keyed by
+`(workflow_id, step_name)` for write-ahead side-effect intents
+(`SideEffectJournal`, design notes D12), `suspendo_workflows` (V1) for
+workflow run headers, `suspendo_schedules` (V3) for scheduled workflows
+(`ScheduleJournal`, design notes D16), `suspendo_signals` (V4) and
+`suspendo_signal_waits` (V4) for durable external signals (`SignalJournal`,
+design notes D17), `suspendo_queue_items` (V5) for the queue journal
+(`QueueJournal`, design notes D18) — carrying the failure-policy `attempts`
+column and the D22 queue controls: enqueue-time priority (`priority`), the
+dispatch-rate limit (`claimed_at`) and bounded-depth enqueue rejection — and
+`suspendo_workflow_events` (V9) for outbound events (`EventJournal`, design
+notes D21).
 Storage notes (SQLite has no native types for these):
 
 - timestamps are INTEGER epoch milliseconds;
