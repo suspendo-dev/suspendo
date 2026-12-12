@@ -1095,7 +1095,8 @@ private fun openSqliteConnection(jdbcUrl: String): Connection {
     return DriverManager.getConnection(jdbcUrl, config.toProperties())
 }
 
-private fun ensureSqliteSchema(connection: Connection) {
+/** Internal for the provisioning tests: they replay the schema pass against a failing connection. */
+internal fun ensureSqliteSchema(connection: Connection) {
     migrateQueueItemsToFailurePolicy(connection)
     migrateQueueItemsToQueueControls(connection)
     migrateSignalTablesToUpdateReplies(connection)
@@ -1156,6 +1157,13 @@ private data class SqliteColumnUpgrade(val table: String, val column: String, va
  * renamed, rebuilt at the final shape, copied row by row (`attempts = 0`), and dropped;
  * the resource DDL applied right afterwards recreates its indexes and reconciles fresh
  * databases, which are created at the final shape directly and skip the rebuild.
+ *
+ * The four rebuild statements run as ONE transaction (issue #243 finding 3) — SQLite's
+ * DDL is transactional, so a crash mid-provision rolls the whole rebuild back and the
+ * next open re-runs it from the intact legacy shape. Committed statement by statement
+ * (the pre-#243 behavior), a crash after the rename left no `suspendo_queue_items` at
+ * all: the next open's resource DDL silently created a fresh empty table, stranding
+ * every legacy row in the renamed table.
  */
 private fun migrateQueueItemsToFailurePolicy(connection: Connection) {
     val columns = connection.createStatement().use { statement ->
@@ -1167,18 +1175,26 @@ private fun migrateQueueItemsToFailurePolicy(connection: Connection) {
     }
     if (columns.isEmpty() || QUEUE_ATTEMPTS_COLUMN in columns) return
     val legacyTable = "${QUEUE_ITEMS_TABLE_NAME}_pre_failure_policy"
-    connection.createStatement().use { statement ->
-        statement.execute("ALTER TABLE $QUEUE_ITEMS_TABLE_NAME RENAME TO $legacyTable")
-        statement.execute(QUEUE_ITEMS_FAILURE_POLICY_DDL)
-        statement.executeUpdate(
-            "INSERT INTO $QUEUE_ITEMS_TABLE_NAME " +
-                "(item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
-                "leased_by, lease_until, enqueued_at, updated_at, attempts) " +
-                "SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
-                "leased_by, lease_until, enqueued_at, updated_at, 0 " +
-                "FROM $legacyTable",
-        )
-        statement.execute("DROP TABLE $legacyTable")
+    connection.autoCommit = false
+    try {
+        connection.createStatement().use { statement ->
+            statement.execute("ALTER TABLE $QUEUE_ITEMS_TABLE_NAME RENAME TO $legacyTable")
+            statement.execute(QUEUE_ITEMS_FAILURE_POLICY_DDL)
+            statement.executeUpdate(
+                "INSERT INTO $QUEUE_ITEMS_TABLE_NAME " +
+                    "(item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
+                    "leased_by, lease_until, enqueued_at, updated_at, attempts) " +
+                    "SELECT item_id, queue_name, deduplication_key, workflow_id, payload, status, " +
+                    "leased_by, lease_until, enqueued_at, updated_at, 0 " +
+                    "FROM $legacyTable",
+            )
+            statement.execute("DROP TABLE $legacyTable")
+        }
+        connection.commit()
+    } catch (failure: SQLException) {
+        rollbackAndRethrow(connection, failure)
+    } finally {
+        connection.autoCommit = true
     }
 }
 
