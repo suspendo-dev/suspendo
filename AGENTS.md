@@ -23,7 +23,7 @@ One-line pitch: *suspend a step, survive a crash.*
 | Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M13` closed; `M14` open, design-first); the current wave is in the *Current state* section at the end of this file |
+| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M14` closed); the current wave is in the *Current state* section at the end of this file |
 
 Design decisions are numbered (D1–D22) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-07 — 0.8.1 released, M12/M13 closed+released, M14 open design-first)
+## Current state (2026-12-12 — M14 queue lifecycle closed; unreleased on main; 0.8.1 current)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -473,6 +473,33 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   `queue-worker` → 0.8.1), docs sweep docs #104 (coordinates across five
   pages; historical shipped-in mentions kept), next-cycle PR #234
   (`0.9.0-SNAPSHOT` + fresh `Unreleased`).
+- **M14 — queue lifecycle & durable-wait ergonomics: DONE** (milestone #14
+  closed, 6/6), all on `main` unreleased (ships in the next train). Decided
+  in-thread, then implemented through the PR gate: **the queue terminal
+  contract** (#216, PR #240 — the poller owns the run verdict at its
+  invocation boundary: `markWorkflowCompleted`/`markWorkflowFailed` outside
+  any journaled access, so every finished queue run is retention-prunable;
+  a yielded handler **parks** its item via `QueueJournal.parkItem` on the
+  separate `QueueSpec.yieldRetryDelay` cadence — slot freed, no attempt
+  increment, no `maxFailures`; `retry` requeues the derived originating
+  item), **stale-writer fencing** (#223, PR #241 — a monotone `fence` on the
+  run header, V11 migration + SQLite in-place, bumped by every admin write,
+  anchored at an invocation's first touch, every journaled step write
+  re-checked, typed `WorkflowFenceChangedException`; `touchWorkflowHeader`
+  widened to `WorkflowHeaderTouch?` — a Journal-interface source break to
+  call out in the 0.9.0 release summary), the **fresh-path claim hole**
+  (#242, PR #244 — the expired-lease adoption arm anti-joins terminal
+  headers; the pending arm deliberately unguarded: a capped-retry item is
+  PENDING under a FAILED header legitimately), the **kill-park residual**
+  (#245, PR #248 — the kill dead-letters the derived parked item inside its
+  transaction; `retry` re-admits the DEAD item), the **six surviving medium
+  findings** from the 2026-12-06 audit (#243, PR #246 — queue verdict
+  guards, schedule verdict classification, SQLite provisioning atomicity,
+  inner-`withTimeout` classification with the audit's direction corrected
+  by probe evidence, `enqueueAndAwait` validation order, rerunnable V6/V7/
+  V10; two findings closed as no-longer-reproducing with EXPLAIN/migration
+  evidence), and the docs-truth trio (#230/#238/#229). The nightly heavies
+  stayed green through every merge (JDK 25 green since #231's excludes).
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -482,15 +509,14 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M13 are CLOSED**; **0.8.1** is the
+- Entry point for a new session: **M1–M14 are CLOSED**; **0.8.1** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.9.0-SNAPSHOT`. **M14 — queue lifecycle & durable-wait ergonomics — is
-  open, design-first**: #216 (the queue terminal contract — runs never
-  finalize their header, yielded items hold slots; decision required
-  in-thread before any PR), #223 (stale-writer fencing after a kill — same
-  contract), #230 (SQLite README table list), plus the backlog: the medium
-  review findings, the examples pin sweep, `actions/setup-java` v4 → v5 (a
-  major upgrade task per *Dependencies*). Feature candidates stay parked,
+  `0.9.0-SNAPSHOT` carrying the unreleased M14 queue-killing work (ships in
+  the next train — see the M14 entry above). The remaining open work is the
+  **deliberate-upgrade and sweep backlog**: `actions/setup-java` v4 → v5
+  (#236, a major upgrade task per *Dependencies*), the examples pin sweep
+  (examples #33 — all seven examples document the current release), and the
+  jar-migrations examples fix (examples #31). Feature candidates stay parked,
   roughly in value order: versioning tooling (D10's deferred v2), read-only
   query API and update-with-start (D19 deferrals), web console, and the
   API-consistency backlog #131 (needs a design note before slicing).
