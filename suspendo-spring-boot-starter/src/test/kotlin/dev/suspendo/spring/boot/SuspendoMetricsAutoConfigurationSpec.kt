@@ -96,7 +96,7 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
             .withBean("meterRegistry", MeterRegistry::class.java, Supplier { failedRegistry })
             .withPropertyValues("suspendo.metrics.enabled=true")
             .run { ctx ->
-                generateSequence(checkNotNull(ctx.startupFailure)) { it.cause }.last().shouldBeInstanceOf<IllegalArgumentException>()
+                generateSequence(checkNotNull(ctx.startupFailure)) { it.cause }.last().shouldBeInstanceOf<UnsupportedOperationException>()
                 failedRegistry.meters.shouldHaveSize(0)
             }
     }

@@ -34,7 +34,7 @@ public enum class SideEffectResolutionResult {
  * pattern as [AdminWriteOps], [RunListing], and [StepStatusCounts]. Backends that support
  * side effects (`PostgresJournal`, `SqliteJournal`, testkit `InMemoryJournal`) implement this
  * interface; consumers (Ktor admin routes, `suspendo-micrometer`) bind only when the
- * capability is present (HTTP 501 / fail-fast [IllegalArgumentException] otherwise).
+ * capability is present (HTTP 501 / fail-fast [UnsupportedOperationException] otherwise).
  */
 public interface SideEffectResolutionOps {
 

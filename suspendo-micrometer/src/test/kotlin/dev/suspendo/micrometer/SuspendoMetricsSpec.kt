@@ -87,7 +87,7 @@ class SuspendoMetricsSpec : FunSpec({
             override suspend fun touchWorkflowHeader(workflowId: WorkflowId): WorkflowHeaderTouch? = null
         }
 
-        val failure = shouldThrowExactly<IllegalArgumentException> {
+        val failure = shouldThrowExactly<UnsupportedOperationException> {
             SuspendoMetrics.journalStatusCounts(bareJournal, registry)
         }
         failure.message shouldBe
@@ -173,7 +173,7 @@ class SuspendoMetricsSpec : FunSpec({
 
         val bareRegistry = SimpleMeterRegistry()
         val bareJournal = FixedCountsJournal(emptyMap())
-        val failure = shouldThrowExactly<IllegalArgumentException> {
+        val failure = shouldThrowExactly<UnsupportedOperationException> {
             SuspendoMetrics.unknownSideEffects(bareJournal, bareRegistry)
         }
         failure.message shouldBe
