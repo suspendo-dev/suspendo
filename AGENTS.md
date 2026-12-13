@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-12 — M14 queue lifecycle closed; unreleased on main; 0.8.1 current)
+## Current state (2026-12-13 — 0.9.0 released; M15 (D23 public API consistency) queued)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -500,6 +500,13 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   V10; two findings closed as no-longer-reproducing with EXPLAIN/migration
   evidence), and the docs-truth trio (#230/#238/#229). The nightly heavies
   stayed green through every merge (JDK 25 green since #231's excludes).
+- **0.9.0 release train: DONE** (2026-12-13). Release PR #251 (CHANGELOG —
+  the M14 queue-lifecycle release with the stated `touchWorkflowHeader`
+  source break, version 0.9.0), tag `v0.9.0` on 1cb5e54, gated release run
+  49139890272 green **17/17 on the first attempt**, [GitHub
+  Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.9.0)
+  published, **9 artifacts, MIT**; the next-cycle PR is this change
+  (`0.10.0-SNAPSHOT` + fresh `Unreleased` + this section's refresh).
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -509,23 +516,26 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M14 are CLOSED**; **0.8.1** is the
+- Entry point for a new session: **M1–M14 are CLOSED**; **0.9.0** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.9.0-SNAPSHOT` carrying the unreleased M14 queue-killing work (ships in
-  the next train — see the M14 entry above). The remaining open work is the
-  **deliberate-upgrade and sweep backlog**: `actions/setup-java` v4 → v5
-  (#236, a major upgrade task per *Dependencies*), the examples pin sweep
-  (examples #33 — all seven examples document the current release), and the
-  jar-migrations examples fix (examples #31). Feature candidates stay parked,
-  roughly in value order: versioning tooling (D10's deferred v2), read-only
-  query API and update-with-start (D19 deferrals), web console, and the
-  API-consistency backlog #131 (needs a design note before slicing).
-  Announcement publish is the owner's call — the draft in
-  docs/announcement.md is 0.5.0-era and needs a refresh first (#126-style).
-  Release mechanics are stable: same playbook as 0.5.0–0.8.1 (release PR →
-  tag → repo1 → GitHub Release → examples pin flip BEFORE the next-cycle
-  PR → docs sweep); next train publishes the same 9 artifacts unless
-  modules change.
+  `0.10.0-SNAPSHOT` (next train — see the 0.9.0 train entry above). The
+  deliberate-upgrade and sweep backlog is **closed**: `actions/setup-java`
+  is on v5.7.0 across all three repositories (#236), the examples pin sweep
+  is done (examples #33 — all seven examples document the current release),
+  the jar-migrations examples fix is merged (examples #31, PR #38), and the
+  events-pipeline flake is fixed (examples #39, PR #40). The current wave is
+  **M15 — public API consistency (D23)**: designed in
+  [suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114)
+  (merged) and sliced into issues #252, #253, #254, #255 (tracking #131).
+  Feature candidates stay parked beyond that, roughly in value order:
+  versioning tooling (D10's deferred v2), read-only query API and
+  update-with-start (D19 deferrals), web console. Announcement publish is
+  the owner's call — the draft is refreshed to 0.9.0
+  ([suspendo-docs#113](https://github.com/suspendo-dev/suspendo-docs/pull/113))
+  and still draft-only. Release mechanics are stable: same playbook as
+  0.5.0–0.9.0 (release PR → tag → repo1 → GitHub Release → examples pin
+  flip BEFORE the next-cycle PR → docs sweep); next train publishes the
+  same 9 artifacts unless modules change.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
