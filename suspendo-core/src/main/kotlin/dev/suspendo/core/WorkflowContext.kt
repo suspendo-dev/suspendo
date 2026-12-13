@@ -276,6 +276,15 @@ public class WorkflowContext internal constructor(
     }
 
     /**
+     * [delayUntil] with [duration] in `kotlin.time.Duration` (design notes, D23): converts
+     * and delegates to the `java.time` original above; a non-finite [duration]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public suspend fun delayUntil(name: String, duration: KotlinDuration) {
+        delayUntil(name, duration.toFiniteJavaDuration("duration"))
+    }
+
+    /**
      * Durable external signal wait (design notes, D17). Consumes the earliest `PENDING`
      * signal for `([workflowId], [signalName])` (FIFO) or registers a `WAITING` row and
      * ends the invocation with [WorkflowYieldedException] ([YieldReason.Signal]) — zero

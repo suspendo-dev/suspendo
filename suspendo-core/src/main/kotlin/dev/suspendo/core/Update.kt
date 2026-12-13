@@ -5,6 +5,8 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration as KotlinDuration
 import kotlin.time.toKotlinDuration
 
 /** Default interval between two reply polls of [UpdateHandle.reply] (the D18 `enqueueAndAwait` convention). */
@@ -162,6 +164,25 @@ public class UpdateHandle(
     ): R? = reply(timeout, serializer<R>(), pollInterval, clock, codec)
 
     /**
+     * [reply] with [timeout] and [pollInterval] in `kotlin.time.Duration` (design notes,
+     * D23). The required [timeout] already selects this overload, so [pollInterval] keeps
+     * its default. Converts and delegates to the `java.time` original; a non-finite
+     * [timeout] or [pollInterval] fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend inline fun <reified R> reply(
+        timeout: KotlinDuration,
+        pollInterval: KotlinDuration = DEFAULT_UPDATE_REPLY_POLL_MILLIS.milliseconds,
+        clock: Clock = Clock.system,
+        codec: StepCodec = JsonStepCodec(),
+    ): R? = reply(
+        timeout.toFiniteJavaDuration("timeout"),
+        pollInterval.toFiniteJavaDuration("pollInterval"),
+        clock,
+        codec,
+    )
+
+    /**
      * Explicit-serializer overload of [reply] (design notes, D7) for callers holding a
      * [KSerializer] directly; the injectable [delayFn] paces the poll loop the same way
      * [Suspendo.workflow]'s retry delay does (D8) — the virtual-time seam under test.
@@ -195,6 +216,28 @@ public class UpdateHandle(
             delayFn(pollInterval)
         }
     }
+
+    /**
+     * Explicit-serializer [reply] with [timeout] and [pollInterval] in `kotlin.time.Duration`
+     * (design notes, D23): the reified twin's contract, and its virtual-time seam — the
+     * injectable [delayFn] paces the poll loop in `kotlin.time.Duration` too. Converts and
+     * delegates to the `java.time` original.
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend fun <R> reply(
+        timeout: KotlinDuration,
+        serializer: KSerializer<R>,
+        pollInterval: KotlinDuration = DEFAULT_UPDATE_REPLY_POLL_MILLIS.milliseconds,
+        clock: Clock = Clock.system,
+        codec: StepCodec = JsonStepCodec(),
+        delayFn: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
+    ): R? = reply(
+        timeout.toFiniteJavaDuration("timeout"),
+        serializer,
+        pollInterval.toFiniteJavaDuration("pollInterval"),
+        clock,
+        codec,
+    ) { delayFn(it.toKotlinDuration()) }
 }
 
 /** Null-reply decode rule shared with the D17 signal wait ([SignalCall]): null only for nullable types (D7). */

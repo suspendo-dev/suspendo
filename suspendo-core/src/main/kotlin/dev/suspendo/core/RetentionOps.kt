@@ -1,6 +1,7 @@
 package dev.suspendo.core
 
 import java.time.Duration
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Default upper bound on how many workflow runs one [RetentionOps.prune] call
@@ -130,6 +131,15 @@ public interface RetentionOps {
     public suspend fun countPrunable(retention: Duration): Int
 
     /**
+     * [countPrunable] with [retention] in `kotlin.time.Duration` (design notes, D23): a
+     * default-bodied twin that converts and delegates to the `java.time` member above, so
+     * an implementor gains it without changing. A non-finite [retention]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public suspend fun countPrunable(retention: KotlinDuration): Int =
+        countPrunable(retention.toFiniteJavaDuration("retention"))
+
+    /**
      * Deletes at most [batchSize] prunable runs (design notes, D20), oldest
      * header write first, each run in its own transaction — children first,
      * header last — and returns the honest [PruneResult] of rows actually
@@ -140,4 +150,13 @@ public interface RetentionOps {
      * non-positive [batchSize].
      */
     public suspend fun prune(retention: Duration, batchSize: Int): PruneResult
+
+    /**
+     * [prune] with [retention] in `kotlin.time.Duration` (design notes, D23): the same
+     * default-bodied twin as the [countPrunable] one — converts and delegates to the
+     * `java.time` member above; a non-finite [retention] fails fast with
+     * [IllegalArgumentException].
+     */
+    public suspend fun prune(retention: KotlinDuration, batchSize: Int): PruneResult =
+        prune(retention.toFiniteJavaDuration("retention"), batchSize)
 }

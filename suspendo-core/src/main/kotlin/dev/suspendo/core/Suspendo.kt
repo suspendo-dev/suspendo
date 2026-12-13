@@ -5,6 +5,7 @@ import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
 import java.util.Properties
+import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration as KotlinDuration
 import kotlin.time.toKotlinDuration
 import kotlinx.coroutines.delay as coroutineDelay
@@ -442,6 +443,29 @@ public object Suspendo {
     }
 
     /**
+     * [enqueueAndAwait] with [pollInterval] in `kotlin.time.Duration` (design notes, D23).
+     * [pollInterval] is **required** here: defaulted, it would leave a call that omits it
+     * ambiguous between the two overloads. Converts and delegates to the `java.time`
+     * original; a non-finite [pollInterval] fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend inline fun <reified P, reified R> enqueueAndAwait(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        resultStepName: String? = null,
+        deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: KotlinDuration,
+        clock: Clock = Clock.system,
+    ): R? = enqueueAndAwait(
+        journal, queueName, payload, resultStepName, deduplicationKey, priority, maxDepth, codec,
+        pollInterval.toFiniteJavaDuration("pollInterval"), clock,
+    )
+
+    /**
      * Explicit-serializer overload of [enqueueAndAwait] (design notes, D7 + D18) for
      * callers holding a [KSerializer] directly, and the seam virtual-time tests use:
      * the injectable [delay] functor paces the poll loop the same way
@@ -482,6 +506,32 @@ public object Suspendo {
             delayFn = delay,
         )
     }
+
+    /**
+     * Explicit-serializer [enqueueAndAwait] with [pollInterval] in `kotlin.time.Duration`
+     * (design notes, D23): the reified twin's contract, with the required [pollInterval],
+     * and its virtual-time seam — the injected [delay] functor is paced in
+     * `kotlin.time.Duration` too. Converts and delegates to the `java.time` original.
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend fun <P, R> enqueueAndAwait(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        serializer: KSerializer<P>,
+        resultStepName: String? = null,
+        resultSerializer: KSerializer<R>,
+        deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: KotlinDuration,
+        clock: Clock = Clock.system,
+        delay: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
+    ): R? = enqueueAndAwait(
+        journal, queueName, payload, serializer, resultStepName, resultSerializer, deduplicationKey,
+        priority, maxDepth, codec, pollInterval.toFiniteJavaDuration("pollInterval"), clock,
+    ) { delay(it.toKotlinDuration()) }
 
     /**
      * Bounded variant of [enqueueAndAwait] (design notes, D18; the `awaitSignalOrNull`
@@ -533,6 +583,30 @@ public object Suspendo {
     }
 
     /**
+     * [enqueueAndAwaitOrNull] with [timeout] and [pollInterval] in `kotlin.time.Duration`
+     * (design notes, D23). The required [timeout] already selects this overload, so
+     * [pollInterval] keeps its default. Converts and delegates to the `java.time`
+     * original; a non-finite [timeout] or [pollInterval] fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend inline fun <reified P, reified R> enqueueAndAwaitOrNull(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        timeout: KotlinDuration,
+        resultStepName: String? = null,
+        deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: KotlinDuration = DEFAULT_AWAIT_POLL_INTERVAL_MILLIS.milliseconds,
+        clock: Clock = Clock.system,
+    ): R? = enqueueAndAwaitOrNull(
+        journal, queueName, payload, timeout.toFiniteJavaDuration("timeout"), resultStepName, deduplicationKey,
+        priority, maxDepth, codec, pollInterval.toFiniteJavaDuration("pollInterval"), clock,
+    )
+
+    /**
      * Explicit-serializer overload of [enqueueAndAwaitOrNull] (design notes, D7 + D18)
      * for callers holding a [KSerializer] directly, with the injectable [delay] pacing
      * seam documented there.
@@ -573,6 +647,34 @@ public object Suspendo {
     }
 
     /**
+     * Explicit-serializer [enqueueAndAwaitOrNull] with [timeout] and [pollInterval] in
+     * `kotlin.time.Duration` (design notes, D23): the reified twin's contract, and its
+     * virtual-time seam — the injected [delay] functor is paced in `kotlin.time.Duration`
+     * too. Converts and delegates to the `java.time` original.
+     */
+    @Suppress("LongParameterList") // the twin repeats the original's parameter list one-to-one
+    public suspend fun <P, R> enqueueAndAwaitOrNull(
+        journal: Journal,
+        queueName: String,
+        payload: P?,
+        timeout: KotlinDuration,
+        serializer: KSerializer<P>,
+        resultStepName: String? = null,
+        resultSerializer: KSerializer<R>,
+        deduplicationKey: String? = null,
+        priority: Int = 0,
+        maxDepth: Long? = null,
+        codec: StepCodec = JsonStepCodec(),
+        pollInterval: KotlinDuration = DEFAULT_AWAIT_POLL_INTERVAL_MILLIS.milliseconds,
+        clock: Clock = Clock.system,
+        delay: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
+    ): R? = enqueueAndAwaitOrNull(
+        journal, queueName, payload, timeout.toFiniteJavaDuration("timeout"), serializer, resultStepName,
+        resultSerializer, deduplicationKey, priority, maxDepth, codec,
+        pollInterval.toFiniteJavaDuration("pollInterval"), clock,
+    ) { delay(it.toKotlinDuration()) }
+
+    /**
      * Deletes at most [batchSize] prunable terminal-run history from [journal]
      * (design notes, D20) — the user entry point for the opt-in
      * [RetentionOps] capability. Every count in the returned [PruneResult] is
@@ -596,6 +698,17 @@ public object Suspendo {
     }
 
     /**
+     * [prune] with [retention] in `kotlin.time.Duration` (design notes, D23): converts and
+     * delegates to the `java.time` original. A non-finite [retention]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public suspend fun prune(
+        journal: Journal,
+        retention: KotlinDuration,
+        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+    ): PruneResult = prune(journal, retention.toFiniteJavaDuration("retention"), batchSize)
+
+    /**
      * Returns the number of prunable terminal runs in [journal] right now —
      * the cheap dry run behind [prune] (design notes, D20). Fails fast with
      * [UnsupportedOperationException] if [journal] does not implement
@@ -605,6 +718,14 @@ public object Suspendo {
         require(!retention.isNegative) { "retention must not be negative, got $retention" }
         return retentionJournal(journal).countPrunable(retention)
     }
+
+    /**
+     * [countPrunable] with [retention] in `kotlin.time.Duration` (design notes, D23): the
+     * same twin as [prune] above — converts and delegates to the `java.time` original, and
+     * refuses a non-finite [retention] exactly as it does.
+     */
+    public suspend fun countPrunable(journal: Journal, retention: KotlinDuration): Int =
+        countPrunable(journal, retention.toFiniteJavaDuration("retention"))
 
     /** Fail-fast [UnsupportedOperationException] when the backend lacks the [RetentionOps] capability. */
     private fun retentionJournal(journal: Journal): RetentionOps =
