@@ -48,8 +48,9 @@ and the terminal `DEAD` dead-letter state.
 For updates with result (`WorkflowContext.awaitUpdate`, `Suspendo.sendUpdate`,
 `UpdateHandle.reply`, design notes D19), also apply
 `src/main/resources/db/V7__update_replies.sql`
-(`UPDATE_REPLIES_DDL_RESOURCE`). An update row is a signal row: it adds the
-`reply_payload`, `replied_at` and `expires_at` columns to `suspendo_signals`.
+(`UPDATE_REPLIES_DDL_RESOURCE`). An update row is a signal row: it adds
+`reply_payload` and `replied_at` to `suspendo_signal_waits`, and `expires_at`
+to `suspendo_signals`.
 
 For journal retention (`Suspendo.prune` / `Suspendo.countPrunable`, design
 notes D20), also apply `src/main/resources/db/V8__retention_indexes.sql`
@@ -75,9 +76,10 @@ For the admin fence (issue #223 — a killed run stays dead), apply
 V10. No new table — one additive column, `suspendo_workflows.fence bigint
 NOT NULL DEFAULT 0`: every admin write (`kill`, `retry`) bumps it in its own
 transaction, and the engine's guarded access fences off any writer that saw
-the run before the write. Never rerun the migration — `ADD COLUMN ...
-DEFAULT 0` backfills existing rows at 0, and fencing begins at the first
-admin write after the upgrade.
+the run before the write. Like V6, V7 and V10 the migration is rerunnable
+(`ADD COLUMN IF NOT EXISTS ... DEFAULT 0`): replaying it against an upgraded
+schema is a clean no-op, existing rows backfill at 0, and fencing begins at
+the first admin write after the upgrade.
 
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
@@ -160,14 +162,14 @@ database transaction at the default READ COMMITTED level.
 
 ## Tests
 
-- Unit tests (`JournalRowMappingSpec`, `LeasePolicySpec`) run everywhere, no
-  database needed.
+- Unit tests (`JournalRowMappingSpec`, `LeasePolicySpec`,
+  `PayloadWrapperCodecSpec`) run everywhere, no database needed.
 - Integration tests (`PostgresJournalProtocolSpec`,
   `PostgresJournalTimerContractSpec`, `PostgresJournalTimerSpec`,
   `PostgresJournalRowSemanticsSpec`, `PostgresJournalConcurrencySpec`,
   `PostgresLeaseRecoverySpec`) start a real Postgres 18 via Testcontainers and
   therefore **require a running Docker daemon**. Without Docker they register
-  no tests, the test task runs the two unit specs only (12 tests today), and
+  no tests, the test task runs the three pure-JVM unit specs only, and
   the JaCoCo coverage floor skips such skeleton runs — so the build stays
   green with unit coverage; the floor is enforced where the real suite runs
   (CI, ubuntu runners with Docker, always executes them). Where the skip is

@@ -9,10 +9,15 @@ dependency, one file, no Docker, no migrations to run.
 ## Schema
 
 `SqliteJournal` applies `src/main/resources/db/V1__create_sqlite_journal.sql`
-once at construction. Every statement is `CREATE ... IF NOT EXISTS`, so
-construction is idempotent. This is a deliberate divergence from
-`PostgresJournal`, which ships its DDL and never auto-migrates: an embedded
-database is provisioned by design — zero setup is the point of this backend.
+once at construction (`ensureSqliteSchema`). Every statement is
+`CREATE ... IF NOT EXISTS`, so construction is idempotent. On an existing
+database the same pass first runs in-place upgrade checks (`PRAGMA
+table_info` + `ALTER TABLE ADD COLUMN`) that add any column a file created by
+an older library version is missing — the failure-policy, queue-controls,
+update-replies and run-fence columns (see below). This is a deliberate
+divergence from `PostgresJournal`, which ships its DDL and never
+auto-migrates: an embedded database is provisioned by design — zero setup is
+the point of this backend.
 
 Nine tables, all created by that one file — it ships the schema at the final
 shape the Postgres migration chain reaches after V11 (its V6, V7, V8, V10 and
@@ -65,9 +70,10 @@ val journal = SqliteJournal("jdbc:sqlite:/var/lib/app/suspendo.db")
 // claims (WorkerId.random() by default, leaseDuration 30s by default)
 val claimed = journal.claimNext()
 if (claimed != null) {
-    // replay the run: completed steps are skipped by the journal rules (D2)
+    // replay the run: completed steps are skipped by the journal rules (D2);
+    // step bodies return String? payloads (null = no payload)
     Suspendo.workflow(claimed.workflowId, journal) {
-        step("charge") { /* idempotent work */ }
+        step("charge") { /* idempotent work */ "charged" }
     }
     // long-running bodies renew on a heartbeat:
     // journal.renewLease(claimed.ref) / journal.renewWorkflowLease(claimed.workflowId)
