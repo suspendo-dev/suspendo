@@ -26,11 +26,13 @@ completed steps are skipped, not re-run.
   metrics via Micrometer.
 
 ```kotlin
-suspendo.workflow("order-fulfillment") {
-    val order  = step("fetch")  { repo.load(orderId) }
+val journal = PostgresJournal(dataSource)
+
+Suspendo.workflow(WorkflowId("order-fulfillment"), journal) {
+    val order  = step("fetch")  { repo.load(orderId) } // every step body returns a String? payload
     val charge = step("charge", retry = Backoff.exponential()) { stripe.charge(order) }
-    delayUntil("remind", Duration.ofHours(24))
-    step("notify") { mailer.send(order.email, "paid: ${charge.amount}") }
+    delayUntil("remind", java.time.Duration.ofHours(24))
+    step("notify") { mailer.send(order, "paid: $charge"); null }
 }
 // crash anywhere → restart the process → completed steps are skipped,
 // execution resumes at the failed one
@@ -40,7 +42,7 @@ suspendo.workflow("order-fulfillment") {
 
 ## Quickstart
 
-Declare the dependency from Maven Central — no bootstrap needed:
+Requires JDK 21. Declare the dependency from Maven Central — no bootstrap needed:
 
 ```kotlin
 repositories {
@@ -91,15 +93,15 @@ operate.
 | `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.9.0 |
 | `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.9.0 |
 | `suspendo-test` | testkit with virtual time and fault injection | 0.9.0 |
-| `suspendo-bench` | JMH journal-throughput benchmarks | 0.9.0 (internal) |
+| `suspendo-bench` | JMH journal-throughput benchmarks | internal |
 
 Runnable examples live in the separate
 [suspendo-dev/examples](https://github.com/suspendo-dev/examples) repo:
 `ktor-postgres` and `spring-postgres` (the order workflow on a real Postgres
 via docker-compose), `sqlite-quickstart` (no server, no Docker),
-`approval-gate` (human-in-the-loop via signals), `queue-worker` (enqueue
-from one service, consume durably in another), `update-roundtrip`
-(`sendUpdate` from HTTP, `awaitUpdate` in the workflow) and
+`approval-gate` (human-in-the-loop via signals), `queue-worker` (HTTP
+producer and embedded durable consumer in one app), `update-roundtrip`
+(`sendUpdate` from HTTP, `awaitUpdateOrNull` in the workflow) and
 `events-pipeline` (`publishEvent` progress with crash-safe resume).
 
 ## Benchmarks
@@ -118,7 +120,7 @@ JMH over the journal protocol only, no engine internals.
 |---|---|---|---|
 | `completeStep` — 2 writes, ≈1024-char payload | 5,032,562 ± 371,452 ops/s | 900 ± 9 ops/s | 417 ± 14 ops/s |
 | `scheduleTimer` — 1 write | 4,407,327 ± 292,171 ops/s | 1,827 ± 84 ops/s | 1,033 ± 10 ops/s |
-| `pollDueTimers` scan, K = 1000 (read-only) | 9,153 ± 482 scans/s | 1,320 ± 56 scans/s | 1,140 ± 40 scans/s |
+| `pollScan`, K = 1000 (read-only) | 9,153 ± 482 scans/s | 1,320 ± 56 scans/s | 1,140 ± 40 scans/s |
 
 `completeStep` is the full per-step durability cost (the running mark plus the
 completion); `scheduleTimer` is a single write. The Postgres scenario needs a
