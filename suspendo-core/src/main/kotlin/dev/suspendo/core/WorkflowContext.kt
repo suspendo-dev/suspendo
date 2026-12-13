@@ -122,9 +122,15 @@ public class WorkflowContext internal constructor(
      * keyed by workflow id + step name, so a duplicate would make records
      * ambiguous). Replays are exempt — each invocation tracks its own names.
      *
-     * Payloads are `String?` for M1; a payload codec (issue #2) can slot in
-     * as an overload without changing this signature — the engine's payload
-     * currency is the journal's `String?` end to end.
+     * This raw overload stores and returns an opaque `String?` payload directly
+     * (the journal's native currency). For typed results encoded through
+     * [StepCodec] (design notes, D7 + D23), pass the type argument explicitly —
+     * `step<Order>("fetch") { ... }` — or pass `codec = ...` / `serializer = ...`;
+     * omitting `<T>` always binds to this raw `String?` overload (so a block
+     * returning another type reports a `String?` mismatch rather than inferring
+     * `T`). Raw and typed payloads are not interchangeable on the same step name:
+     * a typed `step<String>` stores JSON (`"y"`), whereas this raw overload stores
+     * plain text (`y`).
      *
      * A [WorkflowYieldedException] escaping [block] (a durable sleep started
      * inside a step) propagates immediately **without** journaling a failure
@@ -152,6 +158,57 @@ public class WorkflowContext internal constructor(
             return recorded.payload
         }
         return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, block)
+    }
+
+    /**
+     * Typed durable step over [StepCodec] (design notes, D7 + D23): executes
+     * [block] through the exact same step-name registry ([DuplicateStepException]),
+     * guarded replay lookup (D20), retry/timeout engine (D8 + D11), and admin-fence
+     * checks (#223) as the raw [step] overload, encoding the result via [codec]
+     * inside the attempt and decoding the journaled payload on return.
+     *
+     * Because encoding runs inside the attempt, an encoding failure is journaled
+     * and retried under this step's own [retry] policy; both the first execution
+     * and every replay return `codec.decode(payload, serializer)`, so workflow
+     * code only ever observes values that round-tripped through the journal (D2).
+     *
+     * Pass the type argument explicitly — `step<Order>("fetch") { ... }` — or
+     * pass `codec = ...` / `serializer = ...`; omitting `<T>` binds to the raw
+     * `String?` [step] overload. For nullable results, pass a nullable type
+     * argument (`step<Order?>("find") { ... }`): a `null` payload decodes cleanly
+     * into `T?` and throws [PayloadDecodeException] when read as non-nullable `T`.
+     * [block] is `noinline`, so non-local `return` remains illegal just as in the
+     * raw [step] overload.
+     */
+    // LongParameterList: timeout, retry, and codec are independent opt-in knobs
+    // of a typed durable step (D7 + D8 + D11 + D23); defaults keep `step<T>(name) { ... }` concise.
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> step(
+        name: String,
+        timeout: KotlinDuration = KotlinDuration.INFINITE,
+        retry: RetryPolicy = RetryPolicy.none,
+        codec: StepCodec = JsonStepCodec(),
+        noinline block: suspend () -> T,
+    ): T = step(name, serializer<T>(), timeout, retry, codec, block)
+
+    /**
+     * Explicit-serializer overload of typed [step] (design notes, D7 + D23) for
+     * callers holding a [KSerializer] directly.
+     */
+    // LongParameterList: explicit serializer plus the independent timeout, retry, and codec knobs.
+    @Suppress("LongParameterList")
+    public suspend fun <T> step(
+        name: String,
+        serializer: KSerializer<T>,
+        timeout: KotlinDuration = KotlinDuration.INFINITE,
+        retry: RetryPolicy = RetryPolicy.none,
+        codec: StepCodec = JsonStepCodec(),
+        block: suspend () -> T,
+    ): T {
+        val payload: String? = step(name, timeout, retry) { codec.encode(block(), serializer) }
+        return codec.decodePayload(payload, serializer) {
+            "Step '$name' in workflow '${workflowId.value}' completed"
+        }
     }
 
     /**

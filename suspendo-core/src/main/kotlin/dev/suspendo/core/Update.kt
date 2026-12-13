@@ -208,7 +208,9 @@ public class UpdateHandle(
             // handle was issued, so a missing row mid-poll is always a retention prune —
             // typed failure, no spin; `null` stays reserved for the timeout.
             when (val lookup = journal.lookupUpdateReply(updateId)) {
-                is UpdateReplyLookup.Replied -> return decodeReplyPayload(lookup.record, serializer, codec)
+                is UpdateReplyLookup.Replied -> return codec.decodePayload(lookup.record.replyPayload, serializer) {
+                    "Update ${lookup.record.updateId} was replied"
+                }
                 is UpdateReplyLookup.Missing -> throw UpdateReplyPrunedException(updateId)
                 is UpdateReplyLookup.Awaiting -> Unit
             }
@@ -238,26 +240,6 @@ public class UpdateHandle(
         clock,
         codec,
     ) { delayFn(it.toKotlinDuration()) }
-}
-
-/** Null-reply decode rule shared with the D17 signal wait ([SignalCall]): null only for nullable types (D7). */
-private fun <R> decodeReplyPayload(
-    record: UpdateReplyRecord,
-    serializer: KSerializer<R>,
-    codec: StepCodec,
-): R? {
-    val payload = record.replyPayload
-    return if (payload != null) {
-        codec.decode(payload, serializer)
-    } else if (serializer.descriptor.isNullable) {
-        null
-    } else {
-        throw PayloadDecodeException(
-            "Update ${record.updateId} was replied with null payload, " +
-                "expected non-nullable ${serializer.descriptor.serialName}",
-            IllegalStateException("null reply payload for update ${record.updateId}"),
-        )
-    }
 }
 
 /**

@@ -95,25 +95,14 @@ public interface EventJournal {
 }
 
 /**
- * Null-payload decode rule shared with the update reply ([UpdateHandle.reply]) and
- * the D17 signal wait ([SignalCall]): a `null` payload decodes only into nullable
- * types (D7) — decoding it into a non-nullable type is a drift, not a null.
+ * Null-payload decode rule shared with typed [WorkflowContext.step],
+ * [UpdateHandle.reply], and [SignalCall]: a `null` payload decodes only into
+ * nullable types (D7) — decoding it into a non-nullable type is a drift, not a null.
  */
 internal fun <T> decodeEventPayload(
     record: WorkflowEventRecord,
     serializer: KSerializer<T>,
     codec: StepCodec,
-): T? {
-    val payload = record.payload
-    return if (payload != null) {
-        codec.decode(payload, serializer)
-    } else if (serializer.descriptor.isNullable) {
-        null
-    } else {
-        throw PayloadDecodeException(
-            "Event '${record.eventName}' of workflow '${record.workflowId.value}' was published " +
-                "with null payload, expected non-nullable ${serializer.descriptor.serialName}",
-            IllegalStateException("null event payload for '${record.eventName}' of '${record.workflowId.value}'"),
-        )
-    }
+): T? = codec.decodePayload(record.payload, serializer) {
+    "Event '${record.eventName}' of workflow '${record.workflowId.value}' was published"
 }

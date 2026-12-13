@@ -59,19 +59,8 @@ internal suspend fun <T> SignalCall<T>.execute(
             }
             null
         }
-        SignalWaitStatus.RESOLVED -> decodePayload(record.resolvedPayload)
+        SignalWaitStatus.RESOLVED -> codec.decodePayload(record.resolvedPayload, serializer) {
+            "Signal wait '$waitName' resolved"
+        }
     }
-}
-
-private fun <T> SignalCall<T>.decodePayload(payload: String?): T? {
-    if (payload != null) {
-        return codec.decode(payload, serializer)
-    }
-    if (serializer.descriptor.isNullable) {
-        return null
-    }
-    throw PayloadDecodeException(
-        "Signal wait '$waitName' resolved with null payload, expected non-nullable ${serializer.descriptor.serialName}",
-        IllegalStateException("null signal payload for wait '$waitName'"),
-    )
 }
