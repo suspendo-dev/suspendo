@@ -12,6 +12,7 @@ import io.micrometer.core.instrument.MeterRegistry
 import io.micrometer.core.instrument.Tag
 import io.micrometer.core.instrument.binder.MeterBinder
 import kotlinx.coroutines.runBlocking
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Micrometer bindings for Suspendo (issue #20) — the entry point for wiring
@@ -95,6 +96,24 @@ public object SuspendoMetrics {
     public fun retentionMetrics(
         journal: Journal,
         retention: java.time.Duration,
+        registry: MeterRegistry,
+        tags: Iterable<Tag> = emptyList(),
+    ) {
+        SuspendoRetentionMetrics(journal, retention, tags).bindTo(registry)
+    }
+
+    /**
+     * [retentionMetrics] with [retention] in `kotlin.time.Duration` (design notes, D23):
+     * converts and delegates to [SuspendoRetentionMetrics]; a non-finite [retention]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     *
+     * @throws UnsupportedOperationException if [journal] does not implement [RetentionOps].
+     */
+    // LongParameterList: mirrors the java.time retentionMetrics factory above (issue #120).
+    @Suppress("LongParameterList")
+    public fun retentionMetrics(
+        journal: Journal,
+        retention: KotlinDuration,
         registry: MeterRegistry,
         tags: Iterable<Tag> = emptyList(),
     ) {

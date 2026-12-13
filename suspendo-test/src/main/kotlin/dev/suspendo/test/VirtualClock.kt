@@ -4,6 +4,8 @@ import dev.suspendo.core.Clock
 import java.time.Duration
 import java.time.Instant
 import java.util.concurrent.atomic.AtomicReference
+import kotlin.time.Duration as KotlinDuration
+import kotlin.time.toJavaDuration
 
 /**
  * Mutable [Clock] for tests. Starts at a deterministic instant and only moves
@@ -27,6 +29,15 @@ public class VirtualClock(startAt: Instant = Instant.ofEpochSecond(0)) : Clock {
         advanceTo(now().plus(duration))
     }
 
+    /**
+     * [advanceBy] with [duration] in `kotlin.time.Duration` (design notes, D23): converts
+     * and delegates to the `java.time` original above; a non-finite [duration]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public fun advanceBy(duration: KotlinDuration) {
+        advanceBy(duration.toFiniteJavaDuration("duration"))
+    }
+
     /** Moves the virtual clock to [instant]. Moving backwards throws. */
     public fun advanceTo(instant: Instant) {
         require(instant >= current.get()) {
@@ -34,4 +45,9 @@ public class VirtualClock(startAt: Instant = Instant.ofEpochSecond(0)) : Clock {
         }
         current.set(instant)
     }
+}
+
+private fun KotlinDuration.toFiniteJavaDuration(name: String): Duration {
+    require(isFinite()) { "$name must be finite, got $this" }
+    return toJavaDuration()
 }

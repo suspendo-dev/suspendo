@@ -23,7 +23,9 @@ import kotlinx.coroutines.withTimeout
 import java.time.Duration
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.hours
 import kotlin.time.Duration.Companion.seconds
+import kotlin.time.Duration as KotlinDuration
 
 private val RETENTION: Duration = Duration.ofHours(1)
 
@@ -198,5 +200,29 @@ class SuspendoRetentionPrunerSpec : FunSpec({
         bare.start()
         bare.retentionPrunerJob shouldBe null
         bare.stop()
+    }
+
+    test("kotlin.time.Duration secondary constructor delegates and refuses non-finite durations") {
+        val journal = InMemoryJournal()
+        val withDefaultInterval = SuspendoRetentionPruner(journal, retention = 24.hours)
+        withDefaultInterval.retention shouldBe Duration.ofHours(24)
+        withDefaultInterval.pruneInterval shouldBe Duration.ofMinutes(5)
+
+        val withExplicitInterval = SuspendoRetentionPruner(journal, 2.hours, batchSize = 50, pruneInterval = 30.seconds)
+        withExplicitInterval.retention shouldBe Duration.ofHours(2)
+        withExplicitInterval.batchSize shouldBe 50
+        withExplicitInterval.pruneInterval shouldBe Duration.ofSeconds(30)
+
+        shouldThrow<IllegalArgumentException> {
+            SuspendoRetentionPruner(journal, retention = KotlinDuration.ZERO)
+        }.message shouldContain "`retention` must be positive"
+        for (inf in listOf(KotlinDuration.INFINITE, -KotlinDuration.INFINITE)) {
+            shouldThrow<IllegalArgumentException> {
+                SuspendoRetentionPruner(journal, retention = inf)
+            }.message shouldBe "retention must be finite, got $inf"
+            shouldThrow<IllegalArgumentException> {
+                SuspendoRetentionPruner(journal, retention = 1.hours, pruneInterval = inf)
+            }.message shouldBe "pruneInterval must be finite, got $inf"
+        }
     }
 })

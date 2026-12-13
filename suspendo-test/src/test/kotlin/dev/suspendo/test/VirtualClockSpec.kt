@@ -2,10 +2,14 @@ package dev.suspendo.test
 
 import dev.suspendo.core.Clock
 import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration.Companion.microseconds
+import kotlin.time.Duration as KotlinDuration
 
 class VirtualClockSpec : FunSpec({
 
@@ -46,5 +50,19 @@ class VirtualClockSpec : FunSpec({
         val clock: Clock = virtual
         virtual.advanceBy(Duration.ofSeconds(90))
         clock.now() shouldBe Instant.parse("2026-01-01T00:01:30Z")
+    }
+
+    test("advanceBy(kotlin.time.Duration) delegates, rejects negative and non-finite values") {
+        val clock = VirtualClock(Instant.parse("2026-01-01T00:00:00Z"))
+        clock.advanceBy(24.hours + 1500.microseconds)
+        clock.advanceBy(KotlinDuration.ZERO)
+        clock.now() shouldBe Instant.parse("2026-01-02T00:00:00.001500Z")
+
+        shouldThrowExactly<IllegalArgumentException> { clock.advanceBy((-1).hours) }
+        for (inf in listOf(KotlinDuration.INFINITE, -KotlinDuration.INFINITE)) {
+            shouldThrowExactly<IllegalArgumentException> { clock.advanceBy(inf) }
+                .message shouldBe "duration must be finite, got $inf"
+        }
+        clock.now() shouldBe Instant.parse("2026-01-02T00:00:00.001500Z")
     }
 })
