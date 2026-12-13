@@ -67,3 +67,28 @@ public inline fun <reified T> StepCodec.encode(result: T?): String? =
 
 public inline fun <reified T> StepCodec.decode(payload: String): T =
     decode(payload, serializer())
+
+/**
+ * Shared D7 null-payload decode rule across [WorkflowContext.step],
+ * [SignalCall], [UpdateHandle.reply], and [Suspendo.pollEvent]: a non-null
+ * [payload] decodes through [StepCodec.decode], while a `null` payload
+ * succeeds only when [serializer] describes a nullable type
+ * (`serializer.descriptor.isNullable`), throwing [PayloadDecodeException]
+ * otherwise.
+ */
+@Suppress("UNCHECKED_CAST")
+internal fun <T> StepCodec.decodePayload(
+    payload: String?,
+    serializer: KSerializer<T>,
+    nullContext: () -> String,
+): T = when {
+    payload != null -> decode(payload, serializer)
+    serializer.descriptor.isNullable -> null as T
+    else -> {
+        val context = nullContext()
+        throw PayloadDecodeException(
+            "$context with null payload, expected non-nullable ${serializer.descriptor.serialName}",
+            IllegalStateException("null payload: $context"),
+        )
+    }
+}
