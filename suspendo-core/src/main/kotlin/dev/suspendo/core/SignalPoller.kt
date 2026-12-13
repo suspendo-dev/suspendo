@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import java.time.Duration
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Journal-backed signal wakeup poller (design notes, D17) — mirrors [TimerPoller]
@@ -35,6 +36,24 @@ public class SignalPoller(
             "scanInterval must be positive, got $scanInterval"
         }
     }
+
+    /**
+     * [SignalPoller] with [scanInterval] in `kotlin.time.Duration` (design notes, D23):
+     * converts and delegates to the primary constructor. [scanInterval] is required so a call
+     * omitting it stays unambiguous; a non-finite [scanInterval] fails fast with
+     * [IllegalArgumentException].
+     */
+    public constructor(
+        journal: Journal,
+        clock: Clock = Clock.system,
+        scanInterval: KotlinDuration,
+        resume: suspend (SignalWaitRecord) -> Unit,
+    ) : this(
+        journal = journal,
+        clock = clock,
+        scanInterval = scanInterval.toFiniteJavaDuration("scanInterval"),
+        resume = resume,
+    )
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan every

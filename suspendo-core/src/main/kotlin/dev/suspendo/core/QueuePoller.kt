@@ -6,6 +6,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import java.time.Duration
 import java.util.UUID
+import kotlin.time.Duration.Companion.milliseconds
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Journal-backed durable queue poller (design notes, D18) — mirrors [SchedulePoller]'s
@@ -80,6 +82,49 @@ public class QueuePoller(
             require(seen.add(spec.name)) { "duplicate queue name in QueuePoller: ${spec.name}" }
         }
     }
+
+    /**
+     * [QueuePoller] with [leaseDuration] (and optional [scanInterval]) in `kotlin.time.Duration`
+     * (design notes, D23): converts and delegates to the primary constructor. [leaseDuration] is
+     * required so a call omitting both durations stays unambiguous; a non-finite duration fails
+     * fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // mirrors the primary constructor's parameter list
+    public constructor(
+        journal: Journal,
+        queues: List<QueueSpec<*>>,
+        workerId: String = "queue-worker-${UUID.randomUUID()}",
+        leaseDuration: KotlinDuration,
+        clock: Clock = Clock.system,
+        scanInterval: KotlinDuration = 200.milliseconds,
+    ) : this(
+        journal = journal,
+        queues = queues,
+        workerId = workerId,
+        leaseDuration = leaseDuration.toFiniteJavaDuration("leaseDuration"),
+        clock = clock,
+        scanInterval = scanInterval.toFiniteJavaDuration("scanInterval"),
+    )
+
+    /**
+     * [QueuePoller] with [scanInterval] in `kotlin.time.Duration` (design notes, D23), keeping
+     * the default 30 s lease duration: converts and delegates to the primary constructor; a
+     * non-finite [scanInterval] fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // mirrors the primary constructor's parameter list
+    public constructor(
+        journal: Journal,
+        queues: List<QueueSpec<*>>,
+        workerId: String = "queue-worker-${UUID.randomUUID()}",
+        clock: Clock = Clock.system,
+        scanInterval: KotlinDuration,
+    ) : this(
+        journal = journal,
+        queues = queues,
+        workerId = workerId,
+        clock = clock,
+        scanInterval = scanInterval.toFiniteJavaDuration("scanInterval"),
+    )
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan every

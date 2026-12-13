@@ -4,6 +4,7 @@ import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
+import kotlin.time.Duration as KotlinDuration
 
 /** Identifies one logical schedule across application restarts (design notes, D16). */
 @JvmInline
@@ -64,6 +65,15 @@ public sealed interface MissedRunPolicy {
                 "catchupWindow must be positive, got $catchupWindow"
             }
         }
+
+        /**
+         * [FireOnceLatest] with [catchupWindow] in `kotlin.time.Duration` (design notes, D23):
+         * converts and delegates to the primary constructor; a non-finite [catchupWindow]
+         * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+         */
+        public constructor(catchupWindow: KotlinDuration) : this(
+            catchupWindow.toFiniteJavaDuration("catchupWindow"),
+        )
     }
 
     public companion object {

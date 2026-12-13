@@ -2,6 +2,7 @@ package dev.suspendo.core
 
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Guardrails bounding historical schedule backfill against unbounded tick fan-out (design notes, D16).
@@ -22,6 +23,20 @@ public data class BackfillBounds(
             "maxTicks must be positive, got $maxTicks"
         }
     }
+
+    /**
+     * [BackfillBounds] with [maxWindow] in `kotlin.time.Duration` (design notes, D23): converts
+     * and delegates to the primary constructor. [maxWindow] is required so `BackfillBounds()` and
+     * `BackfillBounds(maxTicks = …)` stay unambiguous; a non-finite [maxWindow] fails fast with
+     * [IllegalArgumentException].
+     */
+    public constructor(
+        maxWindow: KotlinDuration,
+        maxTicks: Int = DEFAULT_MAX_TICKS,
+    ) : this(
+        maxWindow = maxWindow.toFiniteJavaDuration("maxWindow"),
+        maxTicks = maxTicks,
+    )
 
     public companion object {
         /** Default maximum inclusive wall-clock span for one backfill request (31 days). */
