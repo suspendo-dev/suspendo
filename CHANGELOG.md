@@ -5,7 +5,42 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.9.0 (2026-12-13)
+
+The M14 release — queue lifecycle & durable-wait ergonomics, and the
+stale-writer fencing that stands under every admin verdict. The headline:
+**a queue run's life is now a first-class lifecycle** — every finished queue
+run finalizes its run header at the poller's invocation boundary, so a
+handler-less or stepped queue run is retention-prunable like any other run
+([#216](https://github.com/suspendo-dev/suspendo/issues/216)); a handler that
+ends in a durable wait parks its item with
+`QueueJournal.parkItem(itemId, retryDelay)` on the separate
+`QueueSpec.yieldRetryDelay` cadence instead of holding its `maxConcurrency`
+slot, so durable waits no longer starve a queue
+([#216](https://github.com/suspendo-dev/suspendo/issues/216)); a run killed
+while its item is parked has that item dead-lettered, not left to replay as a
+zombie park loop ([#245](https://github.com/suspendo-dev/suspendo/issues/245));
+and a killed run's item is unclaimable by a fresh invocation once its lease
+expires — the fresh-path adoption arm carries the same terminal-header
+anti-join the stepped claim has had since
+[#60](https://github.com/suspendo-dev/suspendo/issues/60)/[#176](https://github.com/suspendo-dev/suspendo/issues/176)
+([#242](https://github.com/suspendo-dev/suspendo/issues/242)). The admin
+verdict stands under it all: every admin write bumps a monotone fence on the
+run header (Postgres migration `V11__run_fence.sql`, SQLite provisions the
+column in place), a stale writer's journaled step write aborts with the typed
+`WorkflowFenceChangedException` before it lands, and the queue poller's
+boundary verdicts are fence-checked the same way
+([#223](https://github.com/suspendo-dev/suspendo/issues/223)). Six medium
+audit fixes ride along — terminal queue verdicts stay terminal, a schedule
+tick's success verdict no longer masquerades as a failure, SQLite's in-place
+queue rebuild is one transaction, an inner `withTimeout` is the body's
+failure, `enqueueAndAwait` validates before enqueueing, and the mutating
+V6/V7/V10/V11 migrations are rerunnable
+([#243](https://github.com/suspendo-dev/suspendo/issues/243)). **Source
+break:** `Journal.touchWorkflowHeader` returns a `WorkflowHeaderTouch?` (the
+fence handle) instead of `Boolean` — custom `Journal` implementors and direct
+callers must adapt
+([#223](https://github.com/suspendo-dev/suspendo/issues/223)).
 
 ### Added
 
