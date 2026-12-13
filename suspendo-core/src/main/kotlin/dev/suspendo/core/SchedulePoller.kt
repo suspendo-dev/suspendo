@@ -6,6 +6,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Journal-backed schedule poller (design notes, D16) — rides the same scan-loop
@@ -40,6 +41,24 @@ public class SchedulePoller(
             "scanInterval must be positive, got $scanInterval"
         }
     }
+
+    /**
+     * [SchedulePoller] with [scanInterval] in `kotlin.time.Duration` (design notes, D23):
+     * converts and delegates to the primary constructor. [scanInterval] is required so a call
+     * omitting it stays unambiguous; a non-finite [scanInterval] fails fast with
+     * [IllegalArgumentException].
+     */
+    public constructor(
+        journal: Journal,
+        clock: Clock = Clock.system,
+        scanInterval: KotlinDuration,
+        handlers: Map<ScheduleId, suspend WorkflowContext.(Instant) -> Unit>,
+    ) : this(
+        journal = journal,
+        clock = clock,
+        scanInterval = scanInterval.toFiniteJavaDuration("scanInterval"),
+        handlers = handlers,
+    )
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan every

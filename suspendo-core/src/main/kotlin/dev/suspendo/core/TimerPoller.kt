@@ -4,6 +4,7 @@ import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import java.time.Duration
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Journal-backed timer poller (design notes, D4) — the wake-up side of a
@@ -37,6 +38,23 @@ public class TimerPoller(
     private val scanInterval: Duration,
     private val resume: suspend (TimerRecord) -> Unit,
 ) {
+
+    /**
+     * [TimerPoller] with [scanInterval] in `kotlin.time.Duration` (design notes, D23):
+     * converts and delegates to the primary constructor; a non-finite [scanInterval]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public constructor(
+        journal: Journal,
+        clock: Clock,
+        scanInterval: KotlinDuration,
+        resume: suspend (TimerRecord) -> Unit,
+    ) : this(
+        journal = journal,
+        clock = clock,
+        scanInterval = scanInterval.toFiniteJavaDuration("scanInterval"),
+        resume = resume,
+    )
 
     /**
      * Runs the scan loop in [scope]: one immediate [pollOnce], then a scan

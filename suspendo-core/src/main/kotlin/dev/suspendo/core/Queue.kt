@@ -5,6 +5,7 @@ import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
 import kotlin.time.Duration as KotlinDuration
+import kotlin.time.toKotlinDuration
 
 /** Monotonic identifier of one persisted durable queue item (design notes, D18). */
 @JvmInline
@@ -230,6 +231,61 @@ public class QueueSpec<T>(
             "yieldRetryDelay must be strictly positive, got $yieldRetryDelay"
         }
     }
+
+    /**
+     * [QueueSpec] with [retryDelay] (and optional [yieldRetryDelay]) in `kotlin.time.Duration`
+     * (design notes, D23): converts and delegates to the primary constructor. [retryDelay] is
+     * required so a call omitting both durations stays unambiguous; a non-finite duration fails
+     * fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // mirrors the primary constructor's D18/D22 parameter list
+    public constructor(
+        name: String,
+        maxConcurrency: Int,
+        maxFailures: Int = 0,
+        retryDelay: KotlinDuration,
+        maxLaunchesPerSecond: Int? = null,
+        yieldRetryDelay: KotlinDuration = DEFAULT_YIELD_RETRY_DELAY.toKotlinDuration(),
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+        handler: suspend WorkflowContext.(T) -> Unit,
+    ) : this(
+        name = name,
+        maxConcurrency = maxConcurrency,
+        maxFailures = maxFailures,
+        retryDelay = retryDelay.toFiniteJavaDuration("retryDelay"),
+        maxLaunchesPerSecond = maxLaunchesPerSecond,
+        yieldRetryDelay = yieldRetryDelay.toFiniteJavaDuration("yieldRetryDelay"),
+        serializer = serializer,
+        codec = codec,
+        handler = handler,
+    )
+
+    /**
+     * [QueueSpec] with [yieldRetryDelay] in `kotlin.time.Duration` (design notes, D23), keeping
+     * the default 1 s [retryDelay]: converts and delegates to the primary constructor; a
+     * non-finite [yieldRetryDelay] fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // mirrors the primary constructor's D18/D22 parameter list
+    public constructor(
+        name: String,
+        maxConcurrency: Int,
+        maxFailures: Int = 0,
+        maxLaunchesPerSecond: Int? = null,
+        yieldRetryDelay: KotlinDuration,
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+        handler: suspend WorkflowContext.(T) -> Unit,
+    ) : this(
+        name = name,
+        maxConcurrency = maxConcurrency,
+        maxFailures = maxFailures,
+        maxLaunchesPerSecond = maxLaunchesPerSecond,
+        yieldRetryDelay = yieldRetryDelay.toFiniteJavaDuration("yieldRetryDelay"),
+        serializer = serializer,
+        codec = codec,
+        handler = handler,
+    )
 }
 
 /** Reified factory for [QueueSpec] deriving the [KSerializer] from [T] (D7/D18). */
@@ -257,6 +313,45 @@ public inline fun <reified T> QueueSpec(
 )
 
 /**
+ * Reified [QueueSpec] factory with [retryDelay] (and optional [yieldRetryDelay]) in
+ * `kotlin.time.Duration` (design notes, D23); [retryDelay] is required so calls omitting both
+ * durations stay unambiguous, and non-finite durations fail fast with [IllegalArgumentException].
+ */
+@Suppress("LongParameterList") // mirrors the java.time reified factory above
+public inline fun <reified T> QueueSpec(
+    name: String,
+    maxConcurrency: Int,
+    maxFailures: Int = 0,
+    retryDelay: KotlinDuration,
+    maxLaunchesPerSecond: Int? = null,
+    yieldRetryDelay: KotlinDuration = DEFAULT_YIELD_RETRY_DELAY.toKotlinDuration(),
+    codec: StepCodec = JsonStepCodec(),
+    noinline handler: suspend WorkflowContext.(T) -> Unit,
+): QueueSpec<T> = QueueSpec(
+    name, maxConcurrency, maxFailures, retryDelay, maxLaunchesPerSecond, yieldRetryDelay,
+    serializer(), codec, handler,
+)
+
+/**
+ * Reified [QueueSpec] factory with [yieldRetryDelay] in `kotlin.time.Duration` (design notes,
+ * D23), keeping the default 1 s [retryDelay]; a non-finite [yieldRetryDelay] fails fast with
+ * [IllegalArgumentException].
+ */
+@Suppress("LongParameterList") // mirrors the java.time reified factory above
+public inline fun <reified T> QueueSpec(
+    name: String,
+    maxConcurrency: Int,
+    maxFailures: Int = 0,
+    maxLaunchesPerSecond: Int? = null,
+    yieldRetryDelay: KotlinDuration,
+    codec: StepCodec = JsonStepCodec(),
+    noinline handler: suspend WorkflowContext.(T) -> Unit,
+): QueueSpec<T> = QueueSpec(
+    name, maxConcurrency, maxFailures, maxLaunchesPerSecond, yieldRetryDelay,
+    serializer(), codec, handler,
+)
+
+/**
  * Optional backend capability for durable queues with per-queue concurrency lease gates
  * (design notes, D18).
  *
@@ -270,7 +365,7 @@ public inline fun <reified T> QueueSpec(
 // per-item read, and the two issue-#122 operator ops are the queue capability's
 // actual surface — splitting the interface would force capability checks on
 // every backend.
-// The two issue-#252 `kotlin.time.Duration` twins ride on the same rationale.
+// The issue-#252/#253 `kotlin.time.Duration` twins ride on the same rationale.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
 
@@ -326,6 +421,27 @@ public interface QueueJournal {
         leaseDuration: Duration,
         maxLaunchesPerSecond: Int? = null,
     ): QueueItemRecord?
+
+    /**
+     * [claimNextItem] with [leaseDuration] in `kotlin.time.Duration` (design notes, D23): a
+     * default-bodied twin that converts and delegates to the `java.time` member above, so an
+     * implementor gains it without changing. A non-finite [leaseDuration]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    @Suppress("LongParameterList") // mirrors the java.time claimNextItem signature above
+    public suspend fun claimNextItem(
+        queueName: String,
+        maxConcurrency: Int,
+        workerId: String,
+        leaseDuration: KotlinDuration,
+        maxLaunchesPerSecond: Int? = null,
+    ): QueueItemRecord? = claimNextItem(
+        queueName = queueName,
+        maxConcurrency = maxConcurrency,
+        workerId = workerId,
+        leaseDuration = leaseDuration.toFiniteJavaDuration("leaseDuration"),
+        maxLaunchesPerSecond = maxLaunchesPerSecond,
+    )
 
     /**
      * Marks [itemId] [QueueItemStatus.COMPLETED] and releases its concurrency slot.
