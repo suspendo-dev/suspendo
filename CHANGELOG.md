@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **Source break (behavioral, stated): the journal-status and unknown-side-effect Micrometer binders now throw `UnsupportedOperationException`, not `IllegalArgumentException`, when the journal lacks the capability** — `SuspendoMetrics.journalStatusCounts` / `SuspendoJournalMetrics` (missing `StepStatusCounts`) and `SuspendoMetrics.unknownSideEffects` / `SuspendoSideEffectMetrics` (missing `SideEffectResolutionOps`) align with `SuspendoQueueMetrics` and `SuspendoRetentionMetrics`: a journal without the optional capability is an unsupported operation on that backend, not a bad argument. Catch sites around these binders must catch `UnsupportedOperationException`; the fail-fast-at-binding timing, the message, and the nothing-registered guarantee are unchanged ([#255](https://github.com/suspendo-dev/suspendo/issues/255)).
+
 ### Fixed
 
 ## 0.9.0 (2026-12-13)

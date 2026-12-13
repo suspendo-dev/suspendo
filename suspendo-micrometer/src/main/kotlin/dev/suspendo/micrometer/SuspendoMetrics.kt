@@ -112,7 +112,7 @@ public object SuspendoMetrics {
      * the polling thread is a metrics scanner, where a short blocking await
      * (the Postgres read runs on `Dispatchers.IO` inside) is expected.
      *
-     * @throws IllegalArgumentException if [journal] does not implement
+     * @throws UnsupportedOperationException if [journal] does not implement
      * [StepStatusCounts].
      */
     @JvmOverloads
@@ -128,7 +128,7 @@ public object SuspendoMetrics {
      * Binds a gauge ([SIDE_EFFECTS_UNKNOWN_GAUGE]) reporting the count of
      * persisted side-effect rows currently in `INTENT_RECORDED` state (D12).
      *
-     * @throws IllegalArgumentException if [journal] does not implement
+     * @throws UnsupportedOperationException if [journal] does not implement
      * [SideEffectResolutionOps].
      */
     @JvmOverloads
@@ -169,7 +169,7 @@ public object SuspendoMetrics {
  * (`suspendo.journal.steps`, base unit `steps`) per [StepStatus] under the
  * [SuspendoMetrics.STATUS_TAG] (`status`) tag, with optional extra [tags].
  *
- * @throws IllegalArgumentException if [journal] does not implement [StepStatusCounts].
+ * @throws UnsupportedOperationException if [journal] does not implement [StepStatusCounts].
  */
 public class SuspendoJournalMetrics @JvmOverloads constructor(
     journal: Journal,
@@ -177,7 +177,7 @@ public class SuspendoJournalMetrics @JvmOverloads constructor(
 ) : MeterBinder {
 
     private val counts: StepStatusCounts = journal as? StepStatusCounts
-        ?: throw IllegalArgumentException(
+        ?: throw UnsupportedOperationException(
             "journal ${journal::class.simpleName} does not implement " +
                 "dev.suspendo.core.StepStatusCounts — journal status gauges cannot be bound",
         )
@@ -207,7 +207,7 @@ public class SuspendoJournalMetrics @JvmOverloads constructor(
  * (`suspendo.sideeffects.unknown`, base unit `side_effects`) with optional extra [tags],
  * counting persisted side-effect rows currently in `INTENT_RECORDED` state (D12).
  *
- * @throws IllegalArgumentException if [journal] does not implement [SideEffectResolutionOps].
+ * @throws UnsupportedOperationException if [journal] does not implement [SideEffectResolutionOps].
  */
 public class SuspendoSideEffectMetrics @JvmOverloads constructor(
     journal: Journal,
@@ -215,7 +215,7 @@ public class SuspendoSideEffectMetrics @JvmOverloads constructor(
 ) : MeterBinder {
 
     private val ops: SideEffectResolutionOps = journal as? SideEffectResolutionOps
-        ?: throw IllegalArgumentException(
+        ?: throw UnsupportedOperationException(
             "journal ${journal::class.simpleName} does not implement " +
                 "dev.suspendo.core.SideEffectResolutionOps — unknown side-effect gauge cannot be bound",
         )

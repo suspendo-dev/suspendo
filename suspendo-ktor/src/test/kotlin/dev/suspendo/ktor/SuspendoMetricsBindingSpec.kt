@@ -64,7 +64,7 @@ class SuspendoMetricsBindingSpec : FunSpec({
 
     test("metrics block with a journal lacking StepStatusCounts fails fast and registers nothing") {
         val registry = SimpleMeterRegistry()
-        shouldThrowExactly<IllegalArgumentException> {
+        shouldThrowExactly<UnsupportedOperationException> {
             withApp({ journal = NoOpJournal; metrics { this.registry = registry } }) { start() }
         }
         registry.meters.shouldHaveSize(0)
