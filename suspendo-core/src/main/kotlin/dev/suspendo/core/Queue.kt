@@ -4,6 +4,7 @@ import kotlinx.serialization.KSerializer
 import kotlinx.serialization.serializer
 import java.time.Duration
 import java.time.Instant
+import kotlin.time.Duration as KotlinDuration
 
 /** Monotonic identifier of one persisted durable queue item (design notes, D18). */
 @JvmInline
@@ -269,6 +270,7 @@ public inline fun <reified T> QueueSpec(
 // per-item read, and the two issue-#122 operator ops are the queue capability's
 // actual surface — splitting the interface would force capability checks on
 // every backend.
+// The two issue-#252 `kotlin.time.Duration` twins ride on the same rationale.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
 
@@ -351,6 +353,16 @@ public interface QueueJournal {
     public suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration)
 
     /**
+     * [retryItem] with [retryDelay] in `kotlin.time.Duration` (design notes, D23): a
+     * default-bodied twin that converts and delegates to the `java.time` member above, so
+     * an implementor gains it without changing. A non-finite [retryDelay]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     */
+    public suspend fun retryItem(itemId: QueueItemId, retryDelay: KotlinDuration) {
+        retryItem(itemId, retryDelay.toFiniteJavaDuration("retryDelay"))
+    }
+
+    /**
      * Parks [itemId] back into [QueueItemStatus.PENDING] because its consumer
      * handler ended in a durable wait (issue #216) — the yield-park twin of
      * [retryItem] with the failure counting removed: the attempt counter is
@@ -368,6 +380,16 @@ public interface QueueJournal {
      * [QueueItemStatus.RUNNING].
      */
     public suspend fun parkItem(itemId: QueueItemId, retryDelay: Duration)
+
+    /**
+     * [parkItem] with [retryDelay] in `kotlin.time.Duration` (design notes, D23): the
+     * same default-bodied twin as the [retryItem] one — converts and delegates to the
+     * `java.time` member above; a non-finite [retryDelay] fails fast with
+     * [IllegalArgumentException].
+     */
+    public suspend fun parkItem(itemId: QueueItemId, retryDelay: KotlinDuration) {
+        parkItem(itemId, retryDelay.toFiniteJavaDuration("retryDelay"))
+    }
 
     /**
      * Transitions [itemId] to terminal [QueueItemStatus.DEAD] (issue #106): the
