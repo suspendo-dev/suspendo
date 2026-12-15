@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-13 — 0.9.0 released; M15 (D23 public API consistency) queued)
+## Current state (2026-12-15 — M15 (D23 public API consistency) CLOSED; 0.9.0 current; 0.10.0 train queued)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -505,8 +505,38 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   source break, version 0.9.0), tag `v0.9.0` on 1cb5e54, gated release run
   49139890272 green **17/17 on the first attempt**, [GitHub
   Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.9.0)
-  published, **9 artifacts, MIT**; the next-cycle PR is this change
-  (`0.10.0-SNAPSHOT` + fresh `Unreleased` + this section's refresh).
+  published, **9 artifacts, MIT**, next-cycle PR #256 (`0.10.0-SNAPSHOT`
+  + fresh `Unreleased`). The docs site took its biggest overhaul of the
+  project the same week (merged docs PRs #110–#115 and #117–#118: 0.9.0
+  coordinates, the V1–V11 migration inventory, SQLite's nine-table truth,
+  a new detekt guide, the grouped sidebar navigation, roadmap M12–M14,
+  the side-effects quick-usage section, the 0.9.0 announcement refresh,
+  the D23 note, and D23's post-probe corrections), the examples flipped
+  to 0.9.0 with the README accuracy fixes (examples #41), and the
+  library READMEs were corrected against source (#257).
+- **M15 — public API consistency (D23): DONE** (milestone #15 closed
+  4/4; all unreleased — ships in the 0.10.0 train). Designed by D23
+  ([suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114),
+  verified with Kotlin 2.4.21 compiler probes for overload resolution,
+  binary compatibility, and the infinite-duration saturation) and run as
+  four slices: the additive `kotlin.time.Duration` twins for public
+  functions and default-bodied capability members (#252, PR #260 + docs
+  #117 — 483 lines, accepted over the ~400 target for API cohesion), the
+  secondary-constructor twins plus the folded `QueueJournal.claimNextItem`
+  twin (#253, PRs #261 + #262 — split under the sizing rule; core covers
+  `QueueSpec`/pollers/`BackfillBounds`/`FireOnceLatest`, the non-core
+  modules carry their own private finite-duration check), the typed
+  `WorkflowContext.step<T>()` overloads with the shared D7 null-payload
+  decode rule (#254, PR #259), and the Micrometer capability-exception
+  alignment to `UnsupportedOperationException` (#255, PR #258 + docs
+  #116 — the one 0.x behavior change, recorded in `Unreleased`).
+  D23 was corrected post-implementation
+  ([suspendo-docs#118](https://github.com/suspendo-dev/suspendo-docs/pull/118)):
+  the saturated conversion fails on JDK 21 with `ArithmeticException:
+  long overflow`, not `DateTimeException`, and the "shared" helper
+  splits per module under Kotlin's `internal` visibility. Coverage held
+  (core 0.8082 after #261); every slice kept the raw `java.time` shapes
+  and every existing call site binding unchanged.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -516,21 +546,25 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M14 are CLOSED**; **0.9.0** is the
-  current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.10.0-SNAPSHOT` (next train — see the 0.9.0 train entry above). The
-  deliberate-upgrade and sweep backlog is **closed**: `actions/setup-java`
-  is on v5.7.0 across all three repositories (#236), the examples pin sweep
-  is done (examples #33 — all seven examples document the current release),
-  the jar-migrations examples fix is merged (examples #31, PR #38), and the
-  events-pipeline flake is fixed (examples #39, PR #40). The current wave is
-  **M15 — public API consistency (D23)**: designed in
-  [suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114)
-  (merged) and sliced into issues #252, #253, #254, #255 (tracking #131).
-  Feature candidates stay parked beyond that, roughly in value order:
-  versioning tooling (D10's deferred v2), read-only query API and
-  update-with-start (D19 deferrals), web console. Announcement publish is
-  the owner's call — the draft is refreshed to 0.9.0
+- Entry point for a new session: **M1–M15 are CLOSED** (tracking #131
+  closed with it); **0.9.0** is the current Maven Central release
+  (**9 artifacts**, MIT); `main` is at `0.10.0-SNAPSHOT` carrying the
+  unreleased M15 API surface (`kotlin.time.Duration` twins, typed
+  `step<T>()`, the Micrometer exception change — `CHANGELOG`'s
+  `Unreleased` lists all of it). The **0.10.0 release train** carries
+  the D23 sweep in its checklist, because the sweep needs a released
+  library: the guides' duration literals flip to `kotlin.time` where the
+  twins read better (thirteen pages spell `Duration.of…` today; the
+  `queues.md` `retryDelay` type caveat goes away), the step-engine page
+  documents the typed step, the landing-page / README / announcement
+  pitches get their type arguments (`step<Order>("fetch")` — the current
+  pitches stay honestly `0.9.0`-compilable until then), and the examples
+  replace their hand-rolled `json.encodeToString` inside `step` with
+  typed steps at the pin flip (six of the seven apps). Feature
+  candidates stay parked beyond that, roughly in value order: versioning
+  tooling (D10's deferred v2), read-only query API and update-with-start
+  (D19 deferrals), web console. Announcement publish is the owner's
+  call — the draft is refreshed to 0.9.0
   ([suspendo-docs#113](https://github.com/suspendo-dev/suspendo-docs/pull/113))
   and still draft-only. Release mechanics are stable: same playbook as
   0.5.0–0.9.0 (release PR → tag → repo1 → GitHub Release → examples pin
