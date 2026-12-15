@@ -11,6 +11,8 @@ import io.micrometer.core.instrument.Tags
 import io.micrometer.core.instrument.binder.MeterBinder
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
+import kotlin.time.Duration as KotlinDuration
+import kotlin.time.toJavaDuration
 
 /**
  * Standard Micrometer [MeterBinder] for journal retention (design notes D20,
@@ -52,6 +54,23 @@ public class SuspendoRetentionMetrics @JvmOverloads constructor(
             "this journal backend (${journal::class.qualifiedName}) does not implement " +
                 "RetentionOps — retention metrics cannot be bound",
         )
+
+    /**
+     * [SuspendoRetentionMetrics] with [retention] in `kotlin.time.Duration` (design notes, D23):
+     * converts and delegates to the primary constructor; a non-finite [retention]
+     * ([KotlinDuration.INFINITE] or its negation) fails fast with [IllegalArgumentException].
+     *
+     * @throws UnsupportedOperationException if [journal] does not implement [RetentionOps].
+     */
+    public constructor(
+        journal: Journal,
+        retention: KotlinDuration,
+        tags: Iterable<Tag> = emptyList(),
+    ) : this(
+        journal = journal,
+        retention = retention.toFiniteJavaDuration("retention"),
+        tags = tags,
+    )
 
     /** Set by [bindTo]; [incrementPruned] refuses to run before binding (no silently dropped counts). */
     @Volatile
@@ -116,4 +135,9 @@ public class SuspendoRetentionMetrics @JvmOverloads constructor(
             "events" to { it.eventsDeleted },
         )
     }
+}
+
+private fun KotlinDuration.toFiniteJavaDuration(name: String): Duration {
+    require(isFinite()) { "$name must be finite, got $this" }
+    return toJavaDuration()
 }

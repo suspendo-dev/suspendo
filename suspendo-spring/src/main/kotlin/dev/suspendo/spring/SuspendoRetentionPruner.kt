@@ -12,6 +12,9 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import org.apache.commons.logging.LogFactory
 import java.time.Duration
+import kotlin.time.Duration.Companion.minutes
+import kotlin.time.Duration as KotlinDuration
+import kotlin.time.toJavaDuration
 import kotlin.time.toKotlinDuration
 
 /**
@@ -100,6 +103,28 @@ public class SuspendoRetentionPruner(
     }
 
     /**
+     * [SuspendoRetentionPruner] with [retention] and [pruneInterval] in `kotlin.time.Duration`
+     * (design notes, D23): converts and delegates to the primary constructor; a non-finite
+     * duration ([KotlinDuration.INFINITE] or its negation) fails fast with
+     * [IllegalArgumentException].
+     */
+    // LongParameterList: mirrors the primary constructor's D20 config surface.
+    @Suppress("LongParameterList")
+    public constructor(
+        journal: Journal,
+        retention: KotlinDuration,
+        batchSize: Int = DEFAULT_PRUNE_BATCH_SIZE,
+        pruneInterval: KotlinDuration = 5.minutes,
+        listeners: List<SuspendoPruneListener> = emptyList(),
+    ) : this(
+        journal = journal,
+        retention = retention.toFiniteJavaDuration("retention"),
+        batchSize = batchSize,
+        pruneInterval = pruneInterval.toFiniteJavaDuration("pruneInterval"),
+        listeners = listeners,
+    )
+
+    /**
      * Starts the prune loop on [scope]; called by [SuspendoLifecycle.start] like
      * the pollers' own `start` methods. The returned [Job] is cancelled by
      * [SuspendoLifecycle.stop] before the worker drain.
@@ -137,4 +162,9 @@ public class SuspendoRetentionPruner(
     private companion object {
         private val log = LogFactory.getLog(SuspendoRetentionPruner::class.java)
     }
+}
+
+private fun KotlinDuration.toFiniteJavaDuration(name: String): Duration {
+    require(isFinite()) { "$name must be finite, got $this" }
+    return toJavaDuration()
 }

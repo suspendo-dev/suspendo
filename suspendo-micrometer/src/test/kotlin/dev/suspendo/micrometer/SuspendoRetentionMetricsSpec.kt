@@ -18,6 +18,8 @@ import io.micrometer.core.instrument.binder.MeterBinder
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry
 import kotlinx.coroutines.runBlocking
 import java.time.Duration
+import kotlin.time.Duration.Companion.hours
+import kotlin.time.Duration as KotlinDuration
 
 /** A journal with no optional capabilities — the fail-fast case for the retention binder. */
 private class RetentionBareJournal : Journal {
@@ -173,5 +175,37 @@ class SuspendoRetentionMetricsSpec : FunSpec({
             binder.incrementPruned(PruneResult(1, 0, 0, 0, 0, 0, 0, 0))
         }
         failure.message shouldContain "requires bindTo(registry)"
+    }
+
+    test("kotlin.time.Duration constructor and retentionMetrics overload delegate and reject non-finite values") {
+        val clock = VirtualClock()
+        val journal = InMemoryJournal(clock = clock)
+        seedPrunableRuns(journal, clock) // 2 runs aged 2h
+
+        val registry = SimpleMeterRegistry()
+        SuspendoRetentionMetrics(journal, 1.hours).bindTo(registry)
+        registry.get(SuspendoMetrics.RETENTION_PRUNABLE_GAUGE).gauge().value() shouldBe 2.0
+
+        val taggedRegistry = SimpleMeterRegistry()
+        SuspendoMetrics.retentionMetrics(journal, 3.hours, taggedRegistry, listOf(Tag.of("env", "test")))
+        taggedRegistry.get(SuspendoMetrics.RETENTION_PRUNABLE_GAUGE).tag("env", "test").gauge().value() shouldBe 0.0
+
+        val defaultTagsRegistry = SimpleMeterRegistry()
+        SuspendoMetrics.retentionMetrics(journal, 1.hours, defaultTagsRegistry)
+        defaultTagsRegistry.get(SuspendoMetrics.RETENTION_PRUNABLE_GAUGE).gauge().value() shouldBe 2.0
+
+        shouldThrowExactly<UnsupportedOperationException> {
+            SuspendoMetrics.retentionMetrics(RetentionBareJournal(), 1.hours, SimpleMeterRegistry())
+        }
+        for (inf in listOf(KotlinDuration.INFINITE, -KotlinDuration.INFINITE)) {
+            val emptyRegistry = SimpleMeterRegistry()
+            shouldThrowExactly<IllegalArgumentException> {
+                SuspendoRetentionMetrics(journal, inf)
+            }.message shouldBe "retention must be finite, got $inf"
+            shouldThrowExactly<IllegalArgumentException> {
+                SuspendoMetrics.retentionMetrics(journal, inf, emptyRegistry)
+            }.message shouldBe "retention must be finite, got $inf"
+            emptyRegistry.meters.shouldHaveSize(0)
+        }
     }
 })
