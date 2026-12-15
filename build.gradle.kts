@@ -15,7 +15,7 @@ plugins {
     // predates the first release. Latest stable:
     // https://github.com/vanniktech/gradle-maven-publish-plugin
     id("com.vanniktech.maven.publish") version "0.37.0" apply false
-    id("org.jetbrains.dokka") version "2.3.0"
+    id("org.jetbrains.dokka") version "2.3.1"
 }
 
 // Publishable modules. `suspendo-test` joins as the 9th artifact (#125):
