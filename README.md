@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.9.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.10.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -29,10 +29,10 @@ completed steps are skipped, not re-run.
 val journal = PostgresJournal(dataSource)
 
 Suspendo.workflow(WorkflowId("order-fulfillment"), journal) {
-    val order  = step("fetch")  { repo.load(orderId) } // every step body returns a String? payload
-    val charge = step("charge", retry = Backoff.exponential()) { stripe.charge(order) }
+    val order  = step<Order>("fetch")  { repo.load(orderId) } // typed step: journaled as JSON, decoded back on replay
+    val charge = step<Charge>("charge", retry = Backoff.exponential()) { stripe.charge(order) }
     delayUntil("remind", java.time.Duration.ofHours(24))
-    step("notify") { mailer.send(order, "paid: $charge"); null }
+    step("notify") { mailer.send(order, "paid: $charge"); null } // raw steps keep the String? payload
 }
 // crash anywhere → restart the process → completed steps are skipped,
 // execution resumes at the failed one
@@ -50,9 +50,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.suspendo-dev:suspendo-core:0.9.0")
-    implementation("io.github.suspendo-dev:suspendo-postgres:0.9.0") // pulls in suspendo-core + the Postgres JDBC driver
-    implementation("io.github.suspendo-dev:suspendo-ktor:0.9.0")    // pulls in suspendo-core + ktor-server-core
+    implementation("io.github.suspendo-dev:suspendo-core:0.10.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.10.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.10.0")    // pulls in suspendo-core + ktor-server-core
 }
 ```
 
@@ -85,14 +85,14 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model, journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention | 0.9.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.9.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.9.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.9.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.9.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.9.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.9.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.9.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention | 0.10.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.10.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.10.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.10.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.10.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.10.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.10.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.10.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks | internal |
 
 Runnable examples live in the separate
@@ -136,8 +136,9 @@ policy, `enqueueAndAwait` and updates-with-result (0.5.0), journal
 retention with the guarded replay start, the queue operator surface, and
 the testkit as a published artifact (0.6.0), outbound workflow events
 (0.7.0), queue controls — priority, rate limits, bounded depth (0.8.0),
-the correctness release (0.8.1), and the queue lifecycle & run-fencing
-release (0.9.0).
+the correctness release (0.8.1), the queue lifecycle & run-fencing
+release (0.9.0), and the public-API consistency release — Duration twins,
+typed steps, aligned Micrometer capability exceptions (0.10.0).
 
 ## License
 
