@@ -5,7 +5,27 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.10.0 (2026-12-15)
+
+The M15 release — the public-API consistency sweep (D23). The headline:
+**the public API now speaks one Duration type and typed steps** — every
+`java.time.Duration` parameter across the nine published modules gained an
+additive `kotlin.time.Duration` twin (public functions, default-bodied
+capability members, secondary constructors —
+[#252](https://github.com/suspendo-dev/suspendo/issues/252)/[#253](https://github.com/suspendo-dev/suspendo/issues/253)),
+and `WorkflowContext.step<T>()` (the reified and explicit-serializer
+overloads) journals typed results through the unchanged D7 codec and step
+engine ([#254](https://github.com/suspendo-dev/suspendo/issues/254)) —
+`step<Order>("fetch") { repo.load(orderId) }` now compiles, exactly as the
+README pitch always sketched. **One stated 0.x behavior change:**
+`SuspendoMetrics.journalStatusCounts` and `SuspendoMetrics.unknownSideEffects`
+throw `UnsupportedOperationException` (not `IllegalArgumentException`) when
+the journal lacks the capability, matching the engine-wide posture and the
+queue/retention binders
+([#255](https://github.com/suspendo-dev/suspendo/issues/255)). **No source
+break, no migration:** every existing `java.time.Duration` call shape and
+every custom `Journal`/`QueueJournal` implementor compiles and binds
+unchanged; no schema change (still V1–V11).
 
 ### Added
 
