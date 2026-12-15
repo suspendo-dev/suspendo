@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-15 — M15 (D23 public API consistency) CLOSED; 0.9.0 current; 0.10.0 train queued)
+## Current state (2026-12-15 — 0.10.0 released (M15 shipped); next milestone unsliced)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -514,6 +514,23 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   the D23 note, and D23's post-probe corrections), the examples flipped
   to 0.9.0 with the README accuracy fixes (examples #41), and the
   library READMEs were corrected against source (#257).
+- **0.10.0 release train: DONE** (2026-12-15). Release PR #265 (CHANGELOG +
+  version + the README pitch given its type arguments, compile-probed
+  byte-for-byte against the built artifacts), tag `v0.10.0` on 7e9f94d,
+  gated release run 49597020656 green (publish job BUILD SUCCESSFUL),
+  repo1 verified **9/9** HTTP 200, [GitHub
+  Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.10.0)
+  published, next-cycle PR (this change: `0.11.0-SNAPSHOT` + fresh
+  `Unreleased`). The D23 sweep landed with the train: docs
+  ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119)
+  +
+  [suspendo-docs#120](https://github.com/suspendo-dev/suspendo-docs/pull/120)
+  — kotlin.time literals, the typed-step guide section, the
+  getting-started modernization, the typed landing pitch, the 0.10.0
+  announcement refresh, the roadmap truth-fix) and examples (examples #46
+  — all seven pins flipped with the six apps' step payloads migrated to
+  typed steps, 7/7 local suites green, step names preserved; merged at
+  examples `74d5549` with all 15 checks green).
 - **M15 — public API consistency (D23): DONE** (milestone #15 closed
   4/4; all unreleased — ships in the 0.10.0 train). Designed by D23
   ([suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114),
@@ -546,28 +563,16 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M15 are CLOSED** (tracking #131
-  closed with it); **0.9.0** is the current Maven Central release
-  (**9 artifacts**, MIT); `main` is at `0.10.0-SNAPSHOT` carrying the
-  unreleased M15 API surface (`kotlin.time.Duration` twins, typed
-  `step<T>()`, the Micrometer exception change — `CHANGELOG`'s
-  `Unreleased` lists all of it). The **0.10.0 release train** carries
-  the D23 sweep in its checklist, because the sweep needs a released
-  library: the guides' duration literals flip to `kotlin.time` where the
-  twins read better (thirteen pages spell `Duration.of…` today; the
-  `queues.md` `retryDelay` type caveat goes away), the step-engine page
-  documents the typed step, the landing-page / README / announcement
-  pitches get their type arguments (`step<Order>("fetch")` — the current
-  pitches stay honestly `0.9.0`-compilable until then), and the examples
-  replace their hand-rolled `json.encodeToString` inside `step` with
-  typed steps at the pin flip (six of the seven apps). Feature
-  candidates stay parked beyond that, roughly in value order: versioning
-  tooling (D10's deferred v2), read-only query API and update-with-start
-  (D19 deferrals), web console. Announcement publish is the owner's
-  call — the draft is refreshed to 0.9.0
-  ([suspendo-docs#113](https://github.com/suspendo-dev/suspendo-docs/pull/113))
+- Entry point for a new session: **M1–M15 are CLOSED**; **0.10.0** is the
+  current Maven Central release (**9 artifacts**, MIT); `main` is at
+  `0.11.0-SNAPSHOT` with a fresh `Unreleased` (this change). The next
+  milestone is an owner decision among versioning tooling (D10's
+  deferred v2), read-only query API + update-with-start (D19 deferrals),
+  and the web console. Announcement publish stays the owner's call —
+  the draft is refreshed to 0.10.0
+  ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119))
   and still draft-only. Release mechanics are stable: same playbook as
-  0.5.0–0.9.0 (release PR → tag → repo1 → GitHub Release → examples pin
+  0.5.0–0.10.0 (release PR → tag → repo1 → GitHub Release → examples pin
   flip BEFORE the next-cycle PR → docs sweep); next train publishes the
   same 9 artifacts unless modules change.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
