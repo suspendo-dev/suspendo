@@ -529,8 +529,8 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   getting-started modernization, the typed landing pitch, the 0.10.0
   announcement refresh, the roadmap truth-fix) and examples (examples #46
   — all seven pins flipped with the six apps' step payloads migrated to
-  typed steps, 7/7 local suites green, step names preserved; open with
-  all 15 checks green, awaiting the owner merge per the playbook).
+  typed steps, 7/7 local suites green, step names preserved; merged at
+  examples `74d5549` with all 15 checks green).
 - **M15 — public API consistency (D23): DONE** (milestone #15 closed
   4/4; all unreleased — ships in the 0.10.0 train). Designed by D23
   ([suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114),
