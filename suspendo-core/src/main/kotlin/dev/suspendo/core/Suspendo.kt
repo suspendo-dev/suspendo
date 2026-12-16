@@ -63,17 +63,36 @@ public object Suspendo {
      * [delay] is invoked between retry attempts (defaults to
      * `kotlinx.coroutines.delay`); tests inject a virtual-time functor so retry
      * suites never sleep for real (design notes, D8).
+     *
+     * [schemaMismatchPolicy] is the replay-time compatibility knob (design
+     * notes, D10 v2; issue #268): when a replayed step's journaled schema
+     * hash (issue #267) and the hash the current code computes are both
+     * non-null and differ, the engine reacts before decoding the recorded
+     * payload. [SchemaMismatchPolicy.WARN_AND_CONTINUE] (the default) logs a
+     * structured warning and continues; [SchemaMismatchPolicy.FAIL_FAST]
+     * throws [StepSchemaMismatchException] before the codec runs;
+     * [SchemaMismatchPolicy.IGNORE] proceeds silently. Workers replaying
+     * through this entry point inherit the policy they were wired with.
+     *
+     * [onSchemaMismatch] fires once per detected mismatch before the policy
+     * reacts (under FAIL_FAST and IGNORE too), carrying the
+     * [SchemaMismatchEvent] — the seam the `suspendo.step.schema.mismatch`
+     * Micrometer counter binds to (suspendo-micrometer); the engine itself
+     * carries no metrics dependency.
      */
-    // LongParameterList: clock and delay are injectable runtime seams for
-    // virtual-time tests; both have production defaults so callers omit them.
+    // LongParameterList: clock, delay, schemaMismatchPolicy, and onSchemaMismatch
+    // are injectable runtime seams for virtual-time tests and metrics wiring;
+    // all have production defaults so callers omit them.
     @Suppress("LongParameterList")
     public suspend fun <T> workflow(
         workflowId: WorkflowId,
         journal: Journal,
         clock: Clock = Clock.system,
         delay: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
+        schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE,
+        onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {},
         block: suspend WorkflowContext.() -> T,
-    ): T = WorkflowContext(workflowId, journal, clock, delay).block()
+    ): T = WorkflowContext(workflowId, journal, clock, delay, schemaMismatchPolicy, onSchemaMismatch).block()
 
     /**
      * Reconciles code-declared schedule [specs] against [journal] at startup (design notes, D16).

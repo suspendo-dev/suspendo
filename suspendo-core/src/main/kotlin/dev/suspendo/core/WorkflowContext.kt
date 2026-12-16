@@ -22,12 +22,17 @@ import kotlin.time.Duration as KotlinDuration
 // publishEvent (D21) extend the durable-wait/publish surface on the same receiver
 // as the D17 signal waits — splitting them off would fragment the API the yield
 // model (D1/D2) requires to be one receiver.
-@Suppress("TooManyFunctions")
+// LongParameterList: the D10 v2 knobs (schemaMismatchPolicy + onSchemaMismatch)
+// are the invocation-level replay seams with production defaults, same rationale
+// as Suspendo.workflow's clock/delay.
+@Suppress("TooManyFunctions", "LongParameterList")
 public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
     private val journal: Journal,
     public val clock: Clock,
     private val delayFn: suspend (KotlinDuration) -> Unit,
+    private val schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE,
+    private val onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {},
 ) {
 
     private val declaredStepNames = mutableSetOf<String>()
@@ -153,7 +158,9 @@ public class WorkflowContext internal constructor(
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         block: suspend () -> String?,
-    ): String? = executeNamedStep(name, timeout, retry, StepSchemaHash.ofRaw(name, DEFAULT_SCHEMA_VERSION), block)
+    ): String? = executeNamedStep(
+        name, timeout, retry, StepSchemaHash.ofRaw(name, DEFAULT_SCHEMA_VERSION), DEFAULT_SCHEMA_VERSION, block,
+    )
 
     /**
      * Typed durable step over [StepCodec] (design notes, D7 + D23): executes
@@ -181,7 +188,9 @@ public class WorkflowContext internal constructor(
      * any encoding — the [codec]'s wire format never participates. Bump
      * [version] when the step's logic or result shape changes under the same
      * name; the recorded hash is what the replay-time compatibility check
-     * (D10 v2 slice 2) compares.
+     * (D10 v2, issue #268) compares under [Suspendo.workflow]'s
+     * `schemaMismatchPolicy` — a journaled old-shape payload fails fast,
+     * warns, or proceeds there before this step decodes anything.
      */
     // LongParameterList: timeout, retry, codec, and version are independent
     // knobs of a typed durable step (D7 + D8 + D11 + D23 + D10 v2); defaults
@@ -214,7 +223,8 @@ public class WorkflowContext internal constructor(
         block: suspend () -> T,
     ): T {
         val schemaHash = StepSchemaHash.ofDescriptor(name, version, serializer.descriptor)
-        val payload: String? = executeNamedStep(name, timeout, retry, schemaHash) { codec.encode(block(), serializer) }
+        val payload: String? =
+            executeNamedStep(name, timeout, retry, schemaHash, version) { codec.encode(block(), serializer) }
         return codec.decodePayload(payload, serializer) {
             "Step '$name' in workflow '${workflowId.value}' completed"
         }
@@ -227,13 +237,15 @@ public class WorkflowContext internal constructor(
      * precomputed schema hash (D10 v2) threaded into the completion write.
      */
     // LongParameterList: timeout and retry are the step's independent opt-in knobs;
-    // schemaHash is the D10 v2 completion fingerprint threaded into journal.complete.
+    // schemaHash and version are the D10 v2 completion fingerprint threaded into
+    // journal.complete and the mismatch exception.
     @Suppress("LongParameterList")
     private suspend fun executeNamedStep(
         name: String,
         timeout: KotlinDuration,
         retry: RetryPolicy,
         schemaHash: String,
+        version: Int,
         block: suspend () -> String?,
     ): String? {
         if (!declaredStepNames.add(name)) {
@@ -242,9 +254,38 @@ public class WorkflowContext internal constructor(
         val ref = StepRef(workflowId, name)
         val recorded = guard.access { journal.lookup(ref) }
         if (recorded is StepOutcome.Completed) {
+            checkReplaySchema(name, recorded, schemaHash, version)
             return recorded.payload
         }
         return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, schemaHash, block)
+    }
+
+    /**
+     * The replay-time compatibility check (design notes, D10 v2; issue #268):
+     * on the `COMPLETED` lookup branch, a detected mismatch
+     * ([isSchemaMismatch] — NULL on either side never mismatches, so
+     * pre-guardrail and D13-legacy rows sail through) is exposed as a
+     * [SchemaMismatchEvent] and the configured [SchemaMismatchPolicy] applies
+     * **before** the caller returns or decodes the payload.
+     */
+    private fun checkReplaySchema(name: String, recorded: StepOutcome.Completed, currentHash: String, version: Int) {
+        val recordedHash = recorded.schemaHash
+        if (!isSchemaMismatch(recordedHash, currentHash)) return
+        onSchemaMismatch(
+            SchemaMismatchEvent(workflowId, name, requireNotNull(recordedHash), currentHash, schemaMismatchPolicy),
+        )
+        when (schemaMismatchPolicy) {
+            SchemaMismatchPolicy.WARN_AND_CONTINUE -> EngineLog.warn(
+                "schema mismatch in workflow '${workflowId.value}', step '$name': recorded hash " +
+                    "'$recordedHash' differs from the current code's hash '$currentHash' " +
+                    "(schema version $version); continuing with the recorded payload " +
+                    "(SchemaMismatchPolicy.WARN_AND_CONTINUE)",
+            )
+            SchemaMismatchPolicy.FAIL_FAST -> throw StepSchemaMismatchException(
+                workflowId, name, requireNotNull(recordedHash), currentHash, version,
+            )
+            SchemaMismatchPolicy.IGNORE -> Unit
+        }
     }
 
     /**
