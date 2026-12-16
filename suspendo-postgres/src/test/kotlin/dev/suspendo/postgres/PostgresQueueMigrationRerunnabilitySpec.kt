@@ -105,6 +105,50 @@ class PostgresQueueMigrationRerunnabilitySpec : FunSpec({
                 }
             }
         }
+
+        test("V12 applies cleanly a second time and pre-V12 rows keep a NULL schema hash") {
+            TestPostgres.withConnection { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_schema_hash_rerun CASCADE")
+                    statement.execute("CREATE SCHEMA suspendo_schema_hash_rerun")
+                    statement.execute("SET search_path TO suspendo_schema_hash_rerun")
+
+                    // V12's prerequisite: the step journal (created by V1),
+                    // carrying one completion written before the upgrade —
+                    // the pre-V12 shape has no schema_hash column at all
+                    apply(statement, "db/V1__create_step_journal.sql")
+                    statement.execute(
+                        "INSERT INTO suspendo_step_journal (workflow_id, step_name, status, payload, attempt, updated_at) " +
+                            "VALUES ('legacy-run', 'charge', 'COMPLETED', '{\"amount\":42}', 1, now())",
+                    )
+
+                    // first apply: the nullable column lands
+                    apply(statement, "db/V12__add_step_schema_hash.sql")
+
+                    // second apply: a replayed chain must be a clean no-op
+                    apply(statement, "db/V12__add_step_schema_hash.sql")
+
+                    // the converged schema: one schema_hash column on the step journal,
+                    // and the pre-V12 row keeps NULL — a pre-guardrail row never gains one
+                    statement.executeQuery(
+                        "SELECT count(*) FROM information_schema.columns " +
+                            "WHERE table_schema = 'suspendo_schema_hash_rerun' AND table_name = 'suspendo_step_journal' " +
+                            "AND column_name = 'schema_hash'",
+                    ).use { rs ->
+                        check(rs.next())
+                        rs.getInt(1) shouldBe 1
+                    }
+                    statement.executeQuery(
+                        "SELECT schema_hash FROM suspendo_step_journal WHERE workflow_id = 'legacy-run'",
+                    ).use { rs ->
+                        check(rs.next())
+                        rs.getString("schema_hash") shouldBe null
+                    }
+
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_schema_hash_rerun CASCADE")
+                }
+            }
+        }
     }
 })
 

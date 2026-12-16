@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Per-step schema hash recorded on every step completion** (design notes, D10 v2; issue [#267](https://github.com/suspendo-dev/suspendo/issues/267)) — the recording half of the workflow-versioning guardrails, default-on for new runs: `StepOutcome.Completed` carries a nullable `schemaHash` — SHA-256 over `(stepName, version, canonicalSerialDescriptorTree)` for typed steps (the compile-time-generated `SerialDescriptor`, zero reflection) and `(stepName, version, "raw")` for untyped raw steps — computed in the shared completion path and hashed from the **decoded shape**, never the stored bytes, so a D13-wrapped payload hashes identically to an unwrapped one. The typed `step<T>` overloads (reified and explicit-serializer) gain `version: Int = 1` (the intentional-bump knob; the raw overload keeps its exact signature and always records version 1); storage: Postgres migration `V12__add_step_schema_hash.sql` (nullable `schema_hash` column, additive and rerunnable — Postgres is still never auto-migrated), SQLite in-place idempotent provisioning, and the testkit's `InMemoryJournal` round trip. Pre-guardrail rows keep NULL. The replay-time compatibility check that consumes this hash is D10 v2 slice 2 (not in this change).
+
 ### Changed
 
 ### Fixed

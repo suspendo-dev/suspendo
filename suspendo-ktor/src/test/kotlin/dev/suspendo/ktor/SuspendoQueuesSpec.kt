@@ -99,7 +99,10 @@ class SuspendoQueuesSpec : FunSpec({
             val application = app.application
             runBlocking { withTimeout(10.seconds) { done.await() } } shouldBe "sent:welcome"
             runBlocking {
-                journal.lookup(StepRef(okEnqueued.workflowId, "send")) shouldBe StepOutcome.Completed("sent:welcome")
+                journal
+                    .lookup(StepRef(okEnqueued.workflowId, "send"))
+                    .shouldBeInstanceOf<StepOutcome.Completed>()
+                    .payload shouldBe "sent:welcome"
                 // QueuePoller.executeClaimed journals the item outcome only after the
                 // handler returns, and `done` fires inside the handler — wait (bounded)
                 // for both items to reach a terminal state before asserting them

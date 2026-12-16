@@ -14,15 +14,15 @@ once at construction (`ensureSqliteSchema`). Every statement is
 database the same pass first runs in-place upgrade checks (`PRAGMA
 table_info` + `ALTER TABLE ADD COLUMN`) that add any column a file created by
 an older library version is missing — the failure-policy, queue-controls,
-update-replies and run-fence columns (see below). This is a deliberate
+update-replies, run-fence and schema-hash columns (see below). This is a deliberate
 divergence from `PostgresJournal`, which ships its DDL and never
 auto-migrates: an embedded database is provisioned by design — zero setup is
 the point of this backend.
 
 Nine tables, all created by that one file — it ships the schema at the final
-shape the Postgres migration chain reaches after V11 (its V6, V7, V8, V10 and
-V11 add columns and indexes, never tables), and the Postgres migration that
-introduced each table is noted in parentheses: `suspendo_step_journal` (V1)
+shape the Postgres migration chain reaches after V12 (its V6, V7, V8, V10,
+V11 and V12 add columns and indexes, never tables), and the Postgres migration
+that introduced each table is noted in parentheses: `suspendo_step_journal` (V1)
 keyed by `(workflow_id, step_name)`, `suspendo_timer_journal` (V1) keyed by
 `(workflow_id, timer_name)`, `suspendo_side_effect_journal` (V2) keyed by
 `(workflow_id, step_name)` for write-ahead side-effect intents
@@ -43,7 +43,11 @@ dead) are upgraded in place on open, the same `PRAGMA table_info` +
 `suspendo_workflows` gains `fence INTEGER NOT NULL DEFAULT 0`, every existing
 row lands at 0, and fencing begins at the first admin write after the
 upgrade (SQLite runs none — no `AdminWriteOps` capability — so the guarded
-access always compares equal here).
+access always compares equal here). The same pass adds the step journal's
+nullable `schema_hash` column (design notes D10 v2, issue #267): the engine
+records the SHA-256 fingerprint of each step's decoded shape with every new
+completion, while pre-upgrade rows keep NULL.
+
 Storage notes (SQLite has no native types for these):
 
 - timestamps are INTEGER epoch milliseconds;

@@ -19,13 +19,21 @@ public enum class StepStatus {
 
 /**
  * Journal-recorded outcome of a step. [Completed] carries the serialized
- * result payload (design notes, D7: serialized step result payloads). [Failed]
- * carries the failure detail, whether the active retry policy still has
- * attempts remaining ([Failed.retryable], design notes D8), and the 1-based
+ * result payload (design notes, D7: serialized step result payloads) and the
+ * step's schema hash (design notes, D10 v2; issue #267). [Failed] carries the
+ * failure detail, whether the active retry policy still has attempts
+ * remaining ([Failed.retryable], design notes D8), and the 1-based
  * [Failed.attempt] number that failed.
  */
 public sealed interface StepOutcome {
-    public data class Completed(public val payload: String?) : StepOutcome
+    /**
+     * A terminal completion. [schemaHash] is the SHA-256 fingerprint of the
+     * step's decoded shape (design notes, D10 v2) recorded by the engine's
+     * completion path; `null` marks a pre-guardrail row — a completion written
+     * before this column existed never carries a hash, and the journal
+     * protocol treats NULL as "no schema identity recorded".
+     */
+    public data class Completed(public val payload: String?, public val schemaHash: String? = null) : StepOutcome
     public data class Failed(
         public val message: String?,
         public val retryable: Boolean,

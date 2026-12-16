@@ -278,7 +278,10 @@ public abstract class AbstractQueueLifecycleContract(
                 poller.pollOnce()
 
                 items.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
-                journal.lookup(StepRef(r1.workflowId, "after-wait")) shouldBe StepOutcome.Completed("done")
+                journal
+                    .lookup(StepRef(r1.workflowId, "after-wait"))
+                    .shouldBeInstanceOf<StepOutcome.Completed>()
+                    .payload shouldBe "done"
                 ageHeaders(listOf(r1.workflowId), retention)
                 Suspendo.countPrunable(journal, retention) shouldBe 1
                 Suspendo.prune(journal, retention, batchSize = 10).prunedRuns shouldBe 1
@@ -431,7 +434,10 @@ public abstract class AbstractQueueLifecycleContract(
                 // closes item and header together.
                 poller.pollOnce().map { it.itemId } shouldBe listOf(r1.itemId)
                 items.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
-                journal.lookup(StepRef(r1.workflowId, "after-wait")) shouldBe StepOutcome.Completed("done")
+                journal
+                    .lookup(StepRef(r1.workflowId, "after-wait"))
+                    .shouldBeInstanceOf<StepOutcome.Completed>()
+                    .payload shouldBe "done"
             }
         }
     }

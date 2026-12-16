@@ -83,12 +83,14 @@ class TypedStepSpec : FunSpec({
             step<List<Int>>("items") { listOf(1, 2, 3) } shouldBe listOf(1, 2, 3)
             step<Unit>("notify") { } shouldBe Unit
         }
-        journal.lookup(StepRef(wf, "order")) shouldBe
-            StepOutcome.Completed("""{"id":"o-1","amountCents":2500,"currency":"EUR"}""")
-        journal.lookup(StepRef(wf, "count")) shouldBe StepOutcome.Completed("42")
-        journal.lookup(StepRef(wf, "label")) shouldBe StepOutcome.Completed("\"hello\"")
-        journal.lookup(StepRef(wf, "items")) shouldBe StepOutcome.Completed("[1,2,3]")
-        journal.lookup(StepRef(wf, "notify")) shouldBe StepOutcome.Completed("{}")
+        journal
+            .lookup(StepRef(wf, "order"))
+            .shouldBeInstanceOf<StepOutcome.Completed>()
+            .payload shouldBe """{"id":"o-1","amountCents":2500,"currency":"EUR"}"""
+        journal.lookup(StepRef(wf, "count")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
+        journal.lookup(StepRef(wf, "label")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "\"hello\""
+        journal.lookup(StepRef(wf, "items")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "[1,2,3]"
+        journal.lookup(StepRef(wf, "notify")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "{}"
     }
 
     test("first run returns codec-decoded value and replay short-circuits without re-running block") {
@@ -130,7 +132,7 @@ class TypedStepSpec : FunSpec({
             step("by-codec", codec = custom) { TypedOrder("c-1", 30) } shouldBe TypedOrder("c-1", 30)
             step("nullable-ser", TypedOrder.serializer().nullable) { null }.shouldBeNull()
         }
-        journal.lookup(StepRef(wf, "nullable-ser")) shouldBe StepOutcome.Completed(null)
+        journal.lookup(StepRef(wf, "nullable-ser")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe null
     }
 
     test("nullable T? round-trips null and non-null values and replays null without re-executing") {
@@ -142,7 +144,7 @@ class TypedStepSpec : FunSpec({
             step<TypedOrder?>("find-none") { nullRuns += 1; null }.shouldBeNull()
             step<TypedOrder?>("find-some") { presentRuns += 1; TypedOrder("f-1", 50) } shouldBe TypedOrder("f-1", 50)
         }
-        journal.lookup(StepRef(wf, "find-none")) shouldBe StepOutcome.Completed(null)
+        journal.lookup(StepRef(wf, "find-none")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe null
         Suspendo.workflow(wf, journal) {
             step<TypedOrder?>("find-none") { nullRuns += 1; TypedOrder("never", 0) }.shouldBeNull()
             step<TypedOrder?>("find-some") { presentRuns += 1; null } shouldBe TypedOrder("f-1", 50)
@@ -289,9 +291,11 @@ class TypedStepSpec : FunSpec({
             s1 shouldBe "raw"; s3.shouldBeNull(); s15 shouldBe "raw"
         }
         for (name in listOf("s1", "s2", "s5", "s6", "s7", "s8", "s9", "s10", "s11", "s12", "s13", "s15")) {
-            journal.lookup(StepRef(wf, name)) shouldBe StepOutcome.Completed("raw")
+            journal.lookup(StepRef(wf, name)).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "raw"
         }
-        for (name in listOf("s3", "s4", "s14")) journal.lookup(StepRef(wf, name)) shouldBe StepOutcome.Completed(null)
+        for (name in listOf("s3", "s4", "s14")) {
+            journal.lookup(StepRef(wf, name)).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe null
+        }
     }
 
     test("typed step<R> composes directly with Suspendo.enqueueAndAwait<P, R> and enqueueAndAwaitOrNull<P, R>") {
@@ -320,8 +324,10 @@ class TypedStepSpec : FunSpec({
             journal, "orders-custom", TypedOrder("o-8", 300), timeout = Duration.ofSeconds(1),
             resultStepName = "receipt", deduplicationKey = "k-8", codec = custom,
         ) shouldBe TypedReceipt("o-8", confirmed = false)
-        journal.lookup(StepRef(enqueuedCustom.workflowId, "receipt")) shouldBe
-            StepOutcome.Completed("""{"orderId":"o-8","confirmed":false}""")
+        journal
+            .lookup(StepRef(enqueuedCustom.workflowId, "receipt"))
+            .shouldBeInstanceOf<StepOutcome.Completed>()
+            .payload shouldBe """{"orderId":"o-8","confirmed":false}"""
         Suspendo.enqueueAndAwait(
             journal, "orders-null", TypedOrder("o-9", 0), serializer<TypedOrder>(),
             resultStepName = "receipt", resultSerializer = serializer<TypedReceipt>(),

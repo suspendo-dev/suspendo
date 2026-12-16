@@ -1,5 +1,6 @@
 package dev.suspendo.postgres
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
 import dev.suspendo.core.Suspendo
@@ -68,7 +69,7 @@ class PostgresJournalPayloadSpec : FunSpec({
             Suspendo.workflow(id, journal) { step("notify") { executions++; PLAIN_PAYLOAD } }
             Suspendo.workflow(id, journal) { step("notify") { executions++; PLAIN_PAYLOAD } }
             executions shouldBe 1
-            journal.lookup(StepRef(id, "notify")) shouldBe StepOutcome.Completed(PLAIN_PAYLOAD)
+            journal.lookup(StepRef(id, "notify")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe PLAIN_PAYLOAD
         }
     }
 })

@@ -83,6 +83,9 @@ public const val QUEUE_CONTROLS_DDL_RESOURCE: String = "db/V10__queue_controls.s
 /** Classpath location of the V11 DDL adding the run header's admin fence column (issue #223); apply after V10. */
 public const val RUN_FENCE_DDL_RESOURCE: String = "db/V11__run_fence.sql"
 
+/** Classpath location of the V12 DDL adding the step journal's schema-hash column (D10 v2, issue #267); apply after V1. */
+public const val SCHEMA_HASH_DDL_RESOURCE: String = "db/V12__add_step_schema_hash.sql"
+
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
@@ -146,13 +149,16 @@ private val MARK_RUNNING = """
  * terminal — the re-attempt's completion supersedes it), while an existing
  * COMPLETED row is left untouched: a duplicate completion can never overwrite
  * the recorded result — the racing loser's DO UPDATE branch is filtered out
- * by the WHERE, and both workers read back the winner's payload.
+ * by the WHERE, and both workers read back the winner's payload. The
+ * completion carries the step's schema hash (D10 v2, issue #267): the
+ * nullable `schema_hash` fingerprint of the decoded shape, written with every
+ * new completion; a NULL hash stays legal only for pre-V12 rows.
  */
 private val COMPLETE_STEP = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at, leased_by, lease_until)
-    VALUES (?, ?, '${StepStatus.COMPLETED.name}', CAST(? AS jsonb), now(), NULL, NULL)
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, schema_hash, updated_at, leased_by, lease_until)
+    VALUES (?, ?, '${StepStatus.COMPLETED.name}', CAST(? AS jsonb), ?, now(), NULL, NULL)
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), error_message = NULL,
+    SET status = '${StepStatus.COMPLETED.name}', payload = CAST(? AS jsonb), schema_hash = ?, error_message = NULL,
         retryable = NULL, updated_at = now(), leased_by = NULL, lease_until = NULL
     WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
@@ -460,7 +466,9 @@ public open class PostgresJournal(
                 statement.setString(1, ref.workflowId.value)
                 statement.setString(2, ref.name)
                 statement.setString(3, payload)
-                statement.setString(4, payload)
+                statement.setString(4, outcome.schemaHash)
+                statement.setString(5, payload)
+                statement.setString(6, outcome.schemaHash)
                 statement.executeUpdate()
             }
             readOutcome(connection, ref)

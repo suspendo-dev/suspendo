@@ -66,7 +66,10 @@ class ScheduleOpsSpec : FunSpec({
         val h4 = Instant.parse("2026-01-01T04:00:00Z")
         poller.backfill(id, h1, h3).map { it.scheduledAt } shouldContainExactly listOf(h2, h3)
         ran shouldContainExactly listOf(h1, h2, h3)
-        journal.lookup(StepRef(scheduleWorkflowId(id, h2), "run")) shouldBe StepOutcome.Completed("${h2.epochSecond}")
+        journal
+            .lookup(StepRef(scheduleWorkflowId(id, h2), "run"))
+            .shouldBeInstanceOf<StepOutcome.Completed>()
+            .payload shouldBe "${h2.epochSecond}"
 
         // Direct Suspendo.backfillSchedule claims 04:00 only and rejects oversized window
         Suspendo.backfillSchedule(journal, id, h2, h4).map { it.scheduledAt } shouldContainExactly listOf(h4)

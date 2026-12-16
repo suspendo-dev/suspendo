@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.core.Journal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.ScheduleId
@@ -167,7 +168,10 @@ class SuspendoScheduleAndSignalSpec : FunSpec({
             val application = app.application
             val delivered = runBlocking { withTimeout(10.seconds) { resumed.await() } }
             delivered.ref shouldBe SignalWaitRef(wfId, "approval")
-            journal.lookup(StepRef(wfId, "after-signal")) shouldBe StepOutcome.Completed("approved")
+            journal
+                .lookup(StepRef(wfId, "after-signal"))
+                .shouldBeInstanceOf<StepOutcome.Completed>()
+                .payload shouldBe "approved"
 
             runBlocking { app.stop() }
             activeBeforeStop shouldBe true
@@ -303,7 +307,8 @@ class SuspendoScheduleAndSignalSpec : FunSpec({
             release.complete(Unit)
             runBlocking { withTimeout(10.seconds) { finished.await() } }
             val wfId = Json.parseToJsonElement(resp.bodyAsText()).jsonObject["workflowId"]!!.jsonPrimitive.content
-            runBlocking { journal.lookup(StepRef(WorkflowId(wfId), "ran-on-demand")) } shouldBe StepOutcome.Completed("ok")
+            runBlocking { journal.lookup(StepRef(WorkflowId(wfId), "ran-on-demand")) }
+                .shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "ok"
         } finally {
             release.complete(Unit)
             runBlocking { app.stop() }

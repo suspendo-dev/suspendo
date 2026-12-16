@@ -17,8 +17,11 @@ internal const val TABLE_NAME: String = "suspendo_step_journal"
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE]. */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
+/** The nullable per-step schema hash column (D10 v2, issue #267) on the step journal table. */
+internal const val SCHEMA_HASH_COLUMN: String = "schema_hash"
+
 private val SELECT_OUTCOME = """
-    SELECT status, payload, error_message, retryable, attempt
+    SELECT status, payload, error_message, retryable, attempt, $SCHEMA_HASH_COLUMN
     FROM $TABLE_NAME
     WHERE workflow_id = ? AND step_name = ?
 """.trimIndent()
@@ -36,14 +39,16 @@ internal data class JournalRow(
     val errorMessage: String?,
     val retryable: Boolean?,
     val attempt: Int = 1,
+    val schemaHash: String? = null,
 ) {
     /**
      * Maps the stored row to the core protocol outcome. A RUNNING row has no
      * outcome yet; an unknown status means the row was written by something
-     * other than this journal and fails loudly (corrupt-journal guard).
+     * other than this journal and fails loudly (corrupt-journal guard). A NULL
+     * `schema_hash` is a pre-D10-v2 row: the completion carries no schema identity.
      */
     internal fun toOutcome(): StepOutcome? = when (status) {
-        StepStatus.COMPLETED.name -> StepOutcome.Completed(payload)
+        StepStatus.COMPLETED.name -> StepOutcome.Completed(payload, schemaHash)
         StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true, attempt)
         StepStatus.RUNNING.name -> null
         else -> error("corrupt journal row: unknown status '$status'")
@@ -66,12 +71,36 @@ internal fun ResultSet.booleanOrNull(column: String): Boolean? {
     return if (wasNull()) null else value == 1
 }
 
+/**
+ * In-place upgrade of `suspendo_step_journal` for the per-step schema hash
+ * (D10 v2, issue #267): a pre-upgrade table gains the nullable
+ * [SCHEMA_HASH_COLUMN] via `ALTER TABLE ADD COLUMN` — the D19/D22 pattern,
+ * no rebuild. Existing rows keep NULL (a pre-guardrail completion never gains
+ * a hash); fresh databases are created at the final shape by the resource DDL
+ * and skip the upgrade. Idempotent: the column is added only when the table
+ * exists and lacks it.
+ */
+internal fun migrateStepJournalToSchemaHash(connection: Connection) {
+    val columns = connection.createStatement().use { statement ->
+        statement.executeQuery("PRAGMA table_info($TABLE_NAME)").use { rows ->
+            buildList {
+                while (rows.next()) add(rows.getString("name"))
+            }
+        }
+    }
+    if (columns.isEmpty() || SCHEMA_HASH_COLUMN in columns) return
+    connection.createStatement().use { statement ->
+        statement.execute("ALTER TABLE $TABLE_NAME ADD COLUMN $SCHEMA_HASH_COLUMN TEXT NULL")
+    }
+}
+
 internal fun ResultSet.toJournalRow(): JournalRow = JournalRow(
     status = getString("status"),
     payload = getString("payload"),
     errorMessage = getString("error_message"),
     retryable = booleanOrNull("retryable"),
     attempt = getInt("attempt"),
+    schemaHash = getString(SCHEMA_HASH_COLUMN),
 )
 
 /**

@@ -62,6 +62,24 @@ public abstract class AbstractJournalContract(
             journal.lookup(ref).shouldBeCompletedWithJson(COMPACT_PAYLOAD)
         }
 
+        test("a completed step round-trips its schema hash") {
+            // D10 v2 (issue #267): the completion protocol carries the step's
+            // schema hash beside the payload — stored, returned, never rewritten
+            val ref = newRef("charge")
+            journal.markRunning(ref)
+            journal.complete(ref, StepOutcome.Completed(COMPACT_PAYLOAD, SCHEMA_HASH))
+            journal.lookup(ref).shouldBeCompletedWithJson(COMPACT_PAYLOAD, SCHEMA_HASH)
+        }
+
+        test("a completion recorded without a schema hash stays NULL (pre-guardrail row)") {
+            // a pre-V12/pre-upgrade row never gains a hash: NULL means no schema
+            // identity was recorded, and no backend ever writes one in
+            val ref = newRef("legacy")
+            journal.complete(ref, StepOutcome.Completed(COMPACT_PAYLOAD))
+            val completed = journal.lookup(ref).shouldBeInstanceOf<StepOutcome.Completed>()
+            completed.schemaHash.shouldBeNull()
+        }
+
         test("a completed step with a null payload round-trips as null") {
             val ref = newRef("unit")
             journal.complete(ref, StepOutcome.Completed(null))
@@ -150,7 +168,19 @@ public abstract class AbstractJournalContract(
 
 /**
  * Asserts [this] is [StepOutcome.Completed] whose non-null payload parses to
- * the same JSON structure as [expectedJson] (design notes D13).
+ * the same JSON structure as [expectedJson] (design notes D13) and whose
+ * schema hash (design notes, D10 v2) equals [expectedSchemaHash].
+ */
+internal fun StepOutcome?.shouldBeCompletedWithJson(expectedJson: String, expectedSchemaHash: String) {
+    shouldBeCompletedWithJson(expectedJson)
+    shouldBeInstanceOf<StepOutcome.Completed>().schemaHash shouldBe expectedSchemaHash
+}
+
+/**
+ * Asserts [this] is [StepOutcome.Completed] whose non-null payload parses to
+ * the same JSON structure as [expectedJson] (design notes D13) — the schema
+ * hash (D10 v2) is not asserted: protocol cases store and expect hashes
+ * explicitly, engine-driven cases record them.
  */
 internal fun StepOutcome?.shouldBeCompletedWithJson(expectedJson: String) {
     val completed = this.shouldBeInstanceOf<StepOutcome.Completed>()
@@ -166,3 +196,8 @@ private const val RETRY_PAYLOAD = """{"attempt":2}"""
 private const val OTHER_PAYLOAD = """{"amount":7}"""
 private const val NON_JSON_PAYLOAD = "sent"
 private const val NUL_PAYLOAD = "before\u0000after"
+
+// A literal fingerprint — the protocol stores and returns the hash verbatim;
+// what the hash is computed from is the engine's business (D10 v2), pinned by
+// the engine-level schema-hash contract.
+private const val SCHEMA_HASH = "3f79bb7b435b05321651daefd374cdc681dc06faa65e374e38337b88ca7f2ead"

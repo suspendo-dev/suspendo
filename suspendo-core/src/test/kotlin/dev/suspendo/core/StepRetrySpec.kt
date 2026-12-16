@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.test.InMemoryJournal
 import dev.suspendo.test.VirtualClock
 import io.kotest.assertions.throwables.shouldThrowExactly
@@ -111,7 +112,7 @@ class StepRetrySpec : FunSpec({
             "running:charge",
             "completed:charge:charged",
         )
-        h.journal.lookup(StepRef(WorkflowId("wf-fixed"), "charge")) shouldBe StepOutcome.Completed("charged")
+        h.journal.lookup(StepRef(WorkflowId("wf-fixed"), "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "charged"
     }
 
     test("exponential backoff follows base * factor^(attempt-1) and handles null completion") {
@@ -130,7 +131,7 @@ class StepRetrySpec : FunSpec({
         calls shouldBe 4
         h.delays shouldBe listOf(100.milliseconds, 200.milliseconds, 400.milliseconds)
         h.clock.now() shouldBe Instant.ofEpochMilli(700)
-        h.journal.lookup(StepRef(WorkflowId("wf-exp"), "notify")) shouldBe StepOutcome.Completed(null)
+        h.journal.lookup(StepRef(WorkflowId("wf-exp"), "notify")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe null
     }
 
     test("exhausted retries journal final non-retryable failure and fail with aggregated cause") {

@@ -278,6 +278,6 @@ class QueuePollerSpec : FunSpec({
         completed.attempts shouldBe 1
         stepARuns shouldBe 1
         stepBRuns shouldBe 2
-        journal.lookup(StepRef(r1.workflowId, "a")) shouldBe StepOutcome.Completed("ORDER-7")
+        journal.lookup(StepRef(r1.workflowId, "a")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "ORDER-7"
     }
 })
