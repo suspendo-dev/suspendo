@@ -1,6 +1,7 @@
 package dev.suspendo.spring
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.SchemaMismatchPolicy
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import java.util.function.Supplier
@@ -47,6 +48,7 @@ class SuspendoSpringContextSpec : FunSpec({
                 mapOf<String, Any>(
                     "suspendo.workers" to 7,
                     "suspendo.drain-timeout-millis" to 500L,
+                    "suspendo.schema-mismatch-policy" to "FAIL_FAST",
                 ),
             ),
         )
@@ -57,6 +59,7 @@ class SuspendoSpringContextSpec : FunSpec({
         settings.workers shouldBe 7
         settings.drainTimeoutMillis shouldBe 500L
         settings.drainTimeout shouldBe 500.milliseconds
+        settings.schemaMismatchPolicy shouldBe SchemaMismatchPolicy.FAIL_FAST
 
         context.close()
     }
@@ -69,6 +72,7 @@ class SuspendoSpringContextSpec : FunSpec({
         val settings = context.getBean(SuspendoSettings::class.java)
         settings.workers shouldBe 4
         settings.drainTimeoutMillis shouldBe 30000L
+        settings.schemaMismatchPolicy shouldBe SchemaMismatchPolicy.WARN_AND_CONTINUE
 
         context.close()
     }
@@ -78,7 +82,13 @@ class SuspendoSpringContextSpec : FunSpec({
         // Spring's field injection overwrote supplier values with the
         // placeholder defaults — fixed with the @param: use-site target
         val settingsSupplier: Supplier<SuspendoSettings> =
-            Supplier { SuspendoSettings(workers = 2, drainTimeoutMillis = 500) }
+            Supplier {
+                SuspendoSettings(
+                    workers = 2,
+                    drainTimeoutMillis = 500,
+                    schemaMismatchPolicy = SchemaMismatchPolicy.IGNORE,
+                )
+            }
         val context = AnnotationConfigApplicationContext()
         context.registerBean("suspendoSettings", SuspendoSettings::class.java, settingsSupplier)
         context.refresh()
@@ -86,6 +96,7 @@ class SuspendoSpringContextSpec : FunSpec({
         val settings = context.getBean(SuspendoSettings::class.java)
         settings.workers shouldBe 2
         settings.drainTimeoutMillis shouldBe 500L
+        settings.schemaMismatchPolicy shouldBe SchemaMismatchPolicy.IGNORE
 
         context.close()
     }

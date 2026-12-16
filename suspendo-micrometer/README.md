@@ -62,3 +62,25 @@ table under the `table` tag (`runs`, `steps`, `timers`, `signals`,
 `signal_waits`, `side_effects`, `queue_items`, `events`), all created at bind
 time at zero. The journal must implement the `RetentionOps` capability, or the
 binding fails fast.
+
+## Schema mismatch counter
+
+`SuspendoSchemaMismatchMetrics(...)` binds the counter
+`suspendo.step.schema.mismatch` (design notes D10 v2): one increment per
+replayed step whose journaled schema hash differs from the hash the current
+code computes. The engine carries no metrics dependency — the counter is fed
+through `Suspendo.workflow`'s `onSchemaMismatch` hook, so bind the binder and
+pass its handler at the host's workflow call sites (the same host-fed posture
+as `incrementPruned`):
+
+```kotlin
+val mismatchMetrics = SuspendoSchemaMismatchMetrics(Tags.of("env", "prod"))
+mismatchMetrics.bindTo(registry)
+Suspendo.workflow(id, journal, onSchemaMismatch = mismatchMetrics::onSchemaMismatch) { ... }
+```
+
+Only `WARN_AND_CONTINUE` events increment — under `FAIL_FAST` the typed
+`StepSchemaMismatchException` is the signal, and `IGNORE` is the operator's
+requested silence (the hook still fires under every policy; the event carries
+the `policy` if you want your own count). Incrementing before `bindTo` fails
+fast, so no mismatch count is dropped silently.

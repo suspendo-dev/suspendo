@@ -68,6 +68,7 @@ public class SuspendoAutoConfiguration {
         SuspendoSettings(
             workers = properties.workers,
             drainTimeoutMillis = properties.drainTimeoutMillis,
+            schemaMismatchPolicy = properties.schemaMismatchPolicy,
         )
 
     /**

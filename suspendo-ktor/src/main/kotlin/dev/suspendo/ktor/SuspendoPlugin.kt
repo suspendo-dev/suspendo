@@ -7,6 +7,8 @@ import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.ScheduleJournal
+import dev.suspendo.core.SchemaMismatchEvent
+import dev.suspendo.core.SchemaMismatchPolicy
 import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.TimerPoller
 import dev.suspendo.core.TimerRecord
@@ -50,6 +52,16 @@ public val SuspendoWorkerHostKey: AttributeKey<WorkerHost> = AttributeKey("Suspe
  * stopped: `application.attributes[SuspendoDrainResultKey]`.
  */
 public val SuspendoDrainResultKey: AttributeKey<DrainResult> = AttributeKey("SuspendoDrainResult")
+
+/**
+ * Attribute key under which the plugin exposes its workflow-invocation knobs
+ * (design notes D10 v2) — the `workflow { ... }` [WorkflowConfig] hosts read
+ * at their own `Suspendo.workflow(...)` call sites:
+ * `application.attributes[SuspendoWorkflowKey]`. Present from plugin install
+ * on — the engine defaults hold when the block was not configured (workflow
+ * knobs have no "disabled" state, unlike the opt-in blocks).
+ */
+public val SuspendoWorkflowKey: AttributeKey<WorkflowConfig> = AttributeKey("SuspendoWorkflow")
 
 /**
  * Attribute key under which the plugin exposes the [kotlinx.coroutines.Job] of
@@ -100,6 +112,44 @@ public class TimersConfig {
 }
 
 /**
+ * Configuration of the workflow-invocation knobs (design notes D10 v2),
+ * enabled via `workflow { ... }` on [SuspendoConfig]. The plugin runs no
+ * workflow invocations of its own — the host owns the workflow bodies, the
+ * same split as the timer poller's `resume` callback — so the configured
+ * values are exposed back through [SuspendoWorkflowKey] for the host to
+ * thread into its own call sites:
+ *
+ * ```
+ * val workflow = application.attributes[SuspendoWorkflowKey]
+ * Suspendo.workflow(
+ *     id, journal,
+ *     schemaMismatchPolicy = workflow.schemaMismatchPolicy,
+ *     onSchemaMismatch = workflow.onSchemaMismatch,
+ * ) { ... }
+ * ```
+ */
+public class WorkflowConfig {
+
+    /**
+     * The replay-time schema-mismatch policy (design notes D10 v2) the host
+     * passes to [dev.suspendo.core.Suspendo.workflow]'s `schemaMismatchPolicy`
+     * knob — [dev.suspendo.core.SchemaMismatchPolicy.WARN_AND_CONTINUE] by
+     * default, the engine's own default, so reading the attribute without
+     * configuring the block reproduces the engine behaviour.
+     */
+    public var schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE
+
+    /**
+     * The mismatch hook the host passes to
+     * [dev.suspendo.core.Suspendo.workflow]'s `onSchemaMismatch` — for
+     * example the `suspendo.step.schema.mismatch` counter increment
+     * (suspendo-micrometer's `SuspendoSchemaMismatchMetrics`). Defaults to a
+     * no-op; the hook fires once per detected mismatch under every policy.
+     */
+    public var onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {}
+}
+
+/**
  * Configuration of the [Suspendo] plugin:
  *
  * ```
@@ -110,6 +160,11 @@ public class TimersConfig {
  * }
  * ```
  */
+// TooManyFunctions: the block DSL is the plugin's configuration surface —
+// every opt-in block (admin/timers/workflow/metrics/...) owns one pair on
+// this class; splitting them off would fragment the documented
+// `install(Suspendo) { ... }` shape (issue #269).
+@Suppress("TooManyFunctions")
 public class SuspendoConfig {
 
     /**
@@ -171,6 +226,21 @@ public class SuspendoConfig {
      */
     public fun timers(block: TimersConfig.() -> Unit) {
         timers = (timers ?: TimersConfig()).apply(block)
+    }
+
+    /** Workflow-invocation knob configuration (design notes D10 v2); see [WorkflowConfig]. */
+    public var workflow: WorkflowConfig? = null
+
+    /**
+     * Configures the workflow-invocation knobs (design notes D10 v2): the
+     * replay schema-mismatch policy and its counter hook. The plugin hosts no
+     * workflow call sites of its own (the host owns the bodies), so the
+     * configured values are exposed back through [SuspendoWorkflowKey] — the
+     * engine defaults hold for knobs the block leaves untouched. Repeat calls
+     * reconfigure the same [WorkflowConfig].
+     */
+    public fun workflow(block: WorkflowConfig.() -> Unit) {
+        workflow = (workflow ?: WorkflowConfig()).apply(block)
     }
 
     /**
@@ -330,6 +400,12 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
                 "(${journal::class.qualifiedName} does not) — use a capable backend or disable admin"
         }
     }
+
+    // Workflow knobs (design notes D10 v2) — always exposed: the engine
+    // defaults hold when the host did not configure the block, so
+    // SuspendoWorkflowKey is readable from plugin install on (unlike the
+    // opt-in blocks above, workflow knobs have no "disabled" state).
+    application.attributes.put(SuspendoWorkflowKey, config.workflow ?: WorkflowConfig())
 
     // Pollers (D4/D16/D17/D18) — wired BEFORE the worker subscriptions below so
     // their ApplicationStopping handlers cancel the scan loops first and the
