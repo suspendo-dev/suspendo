@@ -1,6 +1,7 @@
 package dev.suspendo.spring.boot
 
 import dev.suspendo.core.DEFAULT_PRUNE_BATCH_SIZE
+import dev.suspendo.core.SchemaMismatchPolicy
 import org.springframework.boot.context.properties.ConfigurationProperties
 
 /**
@@ -38,6 +39,18 @@ public class SuspendoProperties {
      * default.
      */
     public var drainTimeoutMillis: Long = 30000
+
+    /**
+     * The replay-time schema-mismatch policy (design notes D10 v2) carried on
+     * the autoconfigured [dev.suspendo.spring.SuspendoSettings] — a host
+     * passes it to `Suspendo.workflow`'s `schemaMismatchPolicy` knob at its
+     * own call sites (the hosts run no invocations through this module). The
+     * `suspendo.schema-mismatch-policy` property,
+     * [SchemaMismatchPolicy.WARN_AND_CONTINUE] by default (relaxed binding —
+     * `FAIL_FAST` or `fail_fast` in yaml both bind); an unknown name fails
+     * the binding at startup.
+     */
+    public var schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE
 
     /** Micrometer metrics settings (`suspendo.metrics.*`). */
     public val metrics: Metrics = Metrics()

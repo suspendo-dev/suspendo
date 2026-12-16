@@ -1,5 +1,6 @@
 package dev.suspendo.spring
 
+import dev.suspendo.core.SchemaMismatchPolicy
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.milliseconds
 import org.springframework.beans.factory.annotation.Value
@@ -41,6 +42,19 @@ public class SuspendoSettings(
      */
     @param:Value("\${suspendo.drain-timeout-millis:30000}")
     public val drainTimeoutMillis: Long,
+
+    /**
+     * The replay-time schema-mismatch policy (design notes D10 v2) a host
+     * passes to `Suspendo.workflow`'s `schemaMismatchPolicy` knob at its own
+     * call sites — the hosts run no invocations through this module, so the
+     * setting is a wiring knob, not an engine override. The
+     * `suspendo.schema-mismatch-policy` property, [SchemaMismatchPolicy.WARN_AND_CONTINUE]
+     * by default; the value is the enum name (`WARN_AND_CONTINUE`,
+     * `FAIL_FAST`, or `IGNORE`) — anything else fails the placeholder
+     * resolution at startup.
+     */
+    @param:Value("\${suspendo.schema-mismatch-policy:WARN_AND_CONTINUE}")
+    public val schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE,
 ) {
 
     init {

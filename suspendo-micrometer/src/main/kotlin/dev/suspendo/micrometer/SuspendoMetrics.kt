@@ -80,6 +80,14 @@ public object SuspendoMetrics {
     public const val TABLE_TAG: String = "table"
 
     /**
+     * Name of the replay-time schema-mismatch counter (design notes D10 v2,
+     * issue #269): incremented per detected mismatch through
+     * [dev.suspendo.core.Suspendo.workflow]'s `onSchemaMismatch` hook — see
+     * [SuspendoSchemaMismatchMetrics] for the binder and its policy filter.
+     */
+    public const val SCHEMA_MISMATCH_COUNTER: String = "suspendo.step.schema.mismatch"
+
+    /**
      * Binds the retention meters ([RETENTION_PRUNABLE_GAUGE] and the
      * table-tagged [RETENTION_PRUNED_COUNTER]) for a journal implementing
      * [RetentionOps] (issue #120, D20). The gauge counts with [retention] on

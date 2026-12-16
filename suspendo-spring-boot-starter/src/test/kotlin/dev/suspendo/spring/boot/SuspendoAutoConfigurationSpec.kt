@@ -6,6 +6,7 @@ import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.QueuePoller
 import dev.suspendo.core.QueueSpec
+import dev.suspendo.core.SchemaMismatchPolicy
 import dev.suspendo.core.SchedulePoller
 import dev.suspendo.core.SignalPoller
 import dev.suspendo.core.SignalWaitRecord
@@ -60,6 +61,7 @@ class SuspendoAutoConfigurationSpec : FunSpec({
             // defaults match the @Value placeholders of SuspendoSettings
             context.getBean(SuspendoSettings::class.java).workers shouldBe 4
             context.getBean(SuspendoSettings::class.java).drainTimeoutMillis shouldBe 30000L
+            context.getBean(SuspendoSettings::class.java).schemaMismatchPolicy shouldBe SchemaMismatchPolicy.WARN_AND_CONTINUE
             context.getBean(SuspendoProperties::class.java).workers shouldBe 4
         }
     }
@@ -70,11 +72,16 @@ class SuspendoAutoConfigurationSpec : FunSpec({
             .withPropertyValues(
                 "suspendo.workers=7",
                 "suspendo.drain-timeout-millis=1500",
+                "suspendo.schema-mismatch-policy=FAIL_FAST",
             )
             .run { context ->
                 context.getBean(SuspendoProperties::class.java).workers shouldBe 7
                 context.getBean(SuspendoSettings::class.java).workers shouldBe 7
                 context.getBean(SuspendoSettings::class.java).drainTimeoutMillis shouldBe 1500L
+                // relaxed binding: the enum name binds onto the settings the
+                // host reads at its workflow call sites (D10 v2, issue #269)
+                context.getBean(SuspendoProperties::class.java).schemaMismatchPolicy shouldBe SchemaMismatchPolicy.FAIL_FAST
+                context.getBean(SuspendoSettings::class.java).schemaMismatchPolicy shouldBe SchemaMismatchPolicy.FAIL_FAST
                 context.getBean(SuspendoLifecycle::class.java).isRunning() shouldBe true
             }
     }
