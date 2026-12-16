@@ -104,14 +104,17 @@ private val MARK_RUNNING = """
  * terminal — the re-attempt's completion supersedes it), while an existing
  * COMPLETED row is left untouched: a duplicate completion can never overwrite
  * the recorded result — the racing loser's DO UPDATE branch is filtered out
- * by the WHERE, and both writers read back the winner's payload.
+ * by the WHERE, and both writers read back the winner's payload. The
+ * completion carries the step's schema hash (D10 v2, issue #267): the
+ * nullable `schema_hash` fingerprint of the decoded shape, written with every
+ * new completion; a NULL hash stays legal only for pre-upgrade rows.
  */
 private val COMPLETE_STEP = """
-    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, updated_at)
-    VALUES (?, ?, '${StepStatus.COMPLETED.name}', ?, ?)
+    INSERT INTO $TABLE_NAME (workflow_id, step_name, status, payload, $SCHEMA_HASH_COLUMN, updated_at)
+    VALUES (?, ?, '${StepStatus.COMPLETED.name}', ?, ?, ?)
     ON CONFLICT (workflow_id, step_name) DO UPDATE
-    SET status = '${StepStatus.COMPLETED.name}', payload = ?, error_message = NULL, retryable = NULL,
-        updated_at = ?, leased_by = NULL, lease_until = NULL
+    SET status = '${StepStatus.COMPLETED.name}', payload = ?, $SCHEMA_HASH_COLUMN = ?, error_message = NULL,
+        retryable = NULL, updated_at = ?, leased_by = NULL, lease_until = NULL
     WHERE $TABLE_NAME.status <> '${StepStatus.COMPLETED.name}'
 """.trimIndent()
 
@@ -357,9 +360,11 @@ public class SqliteJournal(
                 statement.setString(1, ref.workflowId.value)
                 statement.setString(2, ref.name)
                 statement.setString(3, outcome.payload)
-                statement.setLong(4, now)
-                statement.setString(5, outcome.payload)
-                statement.setLong(6, now)
+                statement.setString(4, outcome.schemaHash)
+                statement.setLong(5, now)
+                statement.setString(6, outcome.payload)
+                statement.setString(7, outcome.schemaHash)
+                statement.setLong(8, now)
                 statement.executeUpdate()
             }
             readOutcome(database, ref)
@@ -1131,6 +1136,7 @@ internal fun ensureSqliteSchema(connection: Connection) {
     migrateQueueItemsToQueueControls(connection)
     migrateSignalTablesToUpdateReplies(connection)
     migrateWorkflowHeaderToFence(connection)
+    migrateStepJournalToSchemaHash(connection)
     val ddl = SqliteJournal::class.java.classLoader.getResourceAsStream(JOURNAL_DDL_RESOURCE)
         ?.use { stream -> stream.readBytes().decodeToString() }
         ?: error("missing classpath resource: $JOURNAL_DDL_RESOURCE")

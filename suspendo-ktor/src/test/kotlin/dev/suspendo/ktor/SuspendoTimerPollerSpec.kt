@@ -1,5 +1,6 @@
 package dev.suspendo.ktor
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.core.Journal
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
@@ -127,8 +128,10 @@ class SuspendoTimerPollerSpec : FunSpec({
             val delivered = runBlocking { withTimeout(10.seconds) { resumed.await() } }
 
             delivered.ref shouldBe ref
-            timerJournal.lookup(StepRef(WorkflowId("wf-timer"), "post-sleep")) shouldBe
-                StepOutcome.Completed("done")
+            timerJournal
+                .lookup(StepRef(WorkflowId("wf-timer"), "post-sleep"))
+                .shouldBeInstanceOf<StepOutcome.Completed>()
+                .payload shouldBe "done"
         } finally {
             runBlocking { app.stop() }
         }

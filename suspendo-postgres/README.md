@@ -81,6 +81,15 @@ the run before the write. Like V6, V7 and V10 the migration is rerunnable
 schema is a clean no-op, existing rows backfill at 0, and fencing begins at
 the first admin write after the upgrade.
 
+For the per-step schema hash (design notes D10 v2, issue #267), apply
+`src/main/resources/db/V12__add_step_schema_hash.sql`
+(`SCHEMA_HASH_DDL_RESOURCE`) after V1. No new table — one nullable column,
+`suspendo_step_journal.schema_hash text NULL`: the engine records the SHA-256
+fingerprint of each step's decoded shape with every new completion
+(default-on), while pre-V12 rows keep NULL forever. Like V6, V7, V10 and V11
+the migration is rerunnable (`ADD COLUMN IF NOT EXISTS`): replaying it
+against an upgraded schema is a clean no-op.
+
 Two columns extend the M1 draft schema (documented adjustment): a
 `COMPLETED` outcome carries its serialized result in `payload` (jsonb,
 nullable), while a `FAILED` outcome stores its detail in `error_message`

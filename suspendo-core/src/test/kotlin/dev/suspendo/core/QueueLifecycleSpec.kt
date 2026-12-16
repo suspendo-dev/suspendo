@@ -230,7 +230,7 @@ class QueueLifecycleSpec : FunSpec({
             }
         }
         journal.headers[r1.workflowId] shouldBe StepStatus.COMPLETED
-        journal.lookup(StepRef(r1.workflowId, "after-wait")) shouldBe StepOutcome.Completed("done")
+        journal.lookup(StepRef(r1.workflowId, "after-wait")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "done"
     }
 
     test("a parked item re-claims only after yieldRetryDelay, with the budget untouched") {

@@ -1,5 +1,6 @@
 package dev.suspendo.core
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.test.InMemoryJournal
 import io.kotest.assertions.throwables.shouldThrowExactly
 import io.kotest.core.spec.style.FunSpec
@@ -49,7 +50,7 @@ class StepEngineSpec : FunSpec({
         }
 
         result shouldBe "42"
-        journal.lookup(StepRef(workflowId, "charge")) shouldBe StepOutcome.Completed("42")
+        journal.lookup(StepRef(workflowId, "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
     }
 
     test("a step that was running at crash time re-executes its block on replay") {
@@ -81,7 +82,7 @@ class StepEngineSpec : FunSpec({
 
         replayed shouldBe "42"
         blockRuns shouldBe 2
-        crashing.lookup(StepRef(workflowId, "charge")) shouldBe StepOutcome.Completed("42")
+        crashing.lookup(StepRef(workflowId, "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
     }
 
     test("a failed step re-executes its block on replay and the new attempt supersedes the failed record") {
@@ -100,7 +101,7 @@ class StepEngineSpec : FunSpec({
 
         result shouldBe "42"
         blockRuns shouldBe 1
-        journal.lookup(ref) shouldBe StepOutcome.Completed("42")
+        journal.lookup(ref).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
     }
 
     test("a duplicate step name in one invocation fails fast") {
@@ -124,7 +125,7 @@ class StepEngineSpec : FunSpec({
             "Duplicate step name 'charge' in workflow 'wf-1' — step names must be unique per workflow run"
         secondBlockRan shouldBe false
         // the first attempt landed before the duplicate failed fast
-        journal.lookup(StepRef(workflowId, "charge")) shouldBe StepOutcome.Completed("42")
+        journal.lookup(StepRef(workflowId, "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
     }
 
     test("re-registering the same step name on a replay is not a duplicate") {
@@ -189,7 +190,7 @@ class StepEngineSpec : FunSpec({
             }
         }
         first shouldBe null
-        journal.lookup(ref) shouldBe StepOutcome.Completed(null)
+        journal.lookup(ref).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe null
 
         val replayed = Suspendo.workflow(workflowId, journal) {
             step("notify") {
@@ -218,7 +219,7 @@ class StepEngineSpec : FunSpec({
 
         result shouldBe "43"
         blockRuns shouldBe 1
-        journal.lookup(StepRef(WorkflowId("wf-1"), "charge")) shouldBe StepOutcome.Completed("42")
-        journal.lookup(StepRef(WorkflowId("wf-2"), "charge")) shouldBe StepOutcome.Completed("43")
+        journal.lookup(StepRef(WorkflowId("wf-1"), "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "42"
+        journal.lookup(StepRef(WorkflowId("wf-2"), "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "43"
     }
 })

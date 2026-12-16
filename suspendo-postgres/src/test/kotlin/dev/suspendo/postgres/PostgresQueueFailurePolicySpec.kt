@@ -128,7 +128,7 @@ class PostgresQueueFailurePolicySpec : FunSpec({
             // resumed run), its journal row was never duplicated, step b ran on both executions
             stepARuns shouldBe 1
             stepBRuns shouldBe 2
-            journal.lookup(StepRef(workflowId, "a")) shouldBe StepOutcome.Completed("\"ORDER-7\"")
+            journal.lookup(StepRef(workflowId, "a")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "\"ORDER-7\""
             TestPostgres.journalRowCount(StepRef(workflowId, "a")) shouldBe 1
         }
     }

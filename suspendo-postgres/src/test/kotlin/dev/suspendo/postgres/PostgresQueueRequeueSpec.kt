@@ -87,7 +87,7 @@ class PostgresQueueRequeueSpec : FunSpec({
             completed.attempts shouldBe 0
             stepARuns shouldBe 1
             stepBRuns shouldBe 3
-            journal.lookup(StepRef(workflowId, "a")) shouldBe StepOutcome.Completed("\"ORDER-7\"")
+            journal.lookup(StepRef(workflowId, "a")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "\"ORDER-7\""
             TestPostgres.journalRowCount(StepRef(workflowId, "a")) shouldBe 1
         }
 
@@ -184,8 +184,8 @@ class PostgresQueueRequeueSpec : FunSpec({
             journal.listQueueItems(q, QueueItemStatus.COMPLETED).map { it.itemId } shouldBe listOf(r1.itemId)
             stepARuns shouldBe 1
             stepBRuns shouldBe 3
-            journal.lookup(StepRef(workflowId, "a")) shouldBe StepOutcome.Completed("\"ORDER-9\"")
-            journal.lookup(StepRef(workflowId, "b")) shouldBe StepOutcome.Completed("\"b-done\"")
+            journal.lookup(StepRef(workflowId, "a")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "\"ORDER-9\""
+            journal.lookup(StepRef(workflowId, "b")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe "\"b-done\""
 
             // the resumed run re-executed the killed step: its markRunning upsert re-opened the
             // FAILED header to RUNNING mid-replay, and the successful invocation boundary

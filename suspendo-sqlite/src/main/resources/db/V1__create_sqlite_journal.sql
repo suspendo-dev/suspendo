@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS suspendo_step_journal (
     step_name     TEXT    NOT NULL,
     status        TEXT    NOT NULL CHECK (status IN ('RUNNING', 'COMPLETED', 'FAILED')),
     payload       TEXT    NULL,
+    schema_hash   TEXT    NULL,
     error_message TEXT    NULL,
     retryable     INTEGER NULL,
     attempt       INTEGER NOT NULL DEFAULT 1,

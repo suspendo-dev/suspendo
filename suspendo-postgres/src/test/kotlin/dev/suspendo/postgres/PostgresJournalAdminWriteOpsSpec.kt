@@ -1,5 +1,6 @@
 package dev.suspendo.postgres
 
+import io.kotest.matchers.types.shouldBeInstanceOf
 import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.StepOutcome
 import dev.suspendo.core.StepRef
@@ -45,8 +46,8 @@ class PostgresJournalAdminWriteOpsSpec : FunSpec({
         worker.adoptOnce().shouldNotBeNull().workflowId shouldBe wf
 
         executed shouldBe listOf("notify")
-        j.lookup(StepRef(wf, "charge")) shouldBe StepOutcome.Completed("""{"paid": true}""")
-        j.lookup(StepRef(wf, "notify")) shouldBe StepOutcome.Completed("""{"sent": true}""")
+        j.lookup(StepRef(wf, "charge")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe """{"paid": true}"""
+        j.lookup(StepRef(wf, "notify")).shouldBeInstanceOf<StepOutcome.Completed>().payload shouldBe """{"sent": true}"""
     }
 
     test("retry on an orphaned run clears the expired lease") {

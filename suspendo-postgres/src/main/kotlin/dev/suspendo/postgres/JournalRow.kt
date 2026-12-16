@@ -16,7 +16,7 @@ internal const val TABLE_NAME: String = "suspendo_step_journal"
 internal const val RAW_PAYLOAD_WRAPPER_KEY: String = "dev.suspendo.raw.v1"
 
 private val SELECT_OUTCOME = """
-    SELECT status, payload, error_message, retryable, attempt
+    SELECT status, payload, error_message, retryable, attempt, schema_hash
     FROM $TABLE_NAME
     WHERE workflow_id = ? AND step_name = ?
 """.trimIndent()
@@ -31,6 +31,7 @@ internal data class JournalRow(
     val errorMessage: String?,
     val retryable: Boolean?,
     val attempt: Int = 1,
+    val schemaHash: String? = null,
 ) {
     /**
      * Maps the stored row to the core protocol outcome. A RUNNING row has no
@@ -38,10 +39,11 @@ internal data class JournalRow(
      * other than this journal and fails loudly (corrupt-journal guard). The
      * completed payload is unwrapped (issue #173; every payload read unwraps
      * since #191) so every path returning a step payload answers the exact
-     * string the body completed.
+     * string the body completed. A NULL `schema_hash` is a pre-V12 row
+     * (D10 v2): the completion carries no schema identity.
      */
     internal fun toOutcome(): StepOutcome? = when (status) {
-        StepStatus.COMPLETED.name -> StepOutcome.Completed(payload?.let(::unwrapRawPayload))
+        StepStatus.COMPLETED.name -> StepOutcome.Completed(payload?.let(::unwrapRawPayload), schemaHash)
         StepStatus.FAILED.name -> StepOutcome.Failed(errorMessage, retryable == true, attempt)
         StepStatus.RUNNING.name -> null
         else -> error("corrupt journal row: unknown status '$status'")
@@ -108,6 +110,7 @@ internal fun ResultSet.toJournalRow(): JournalRow = JournalRow(
     errorMessage = getString("error_message"),
     retryable = getObject("retryable") as Boolean?,
     attempt = getInt("attempt"),
+    schemaHash = getString("schema_hash"),
 )
 
 internal fun ResultSet.toClaimedRun(): ClaimedRun = ClaimedRun(

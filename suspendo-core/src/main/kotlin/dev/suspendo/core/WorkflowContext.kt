@@ -132,6 +132,11 @@ public class WorkflowContext internal constructor(
      * a typed `step<String>` stores JSON (`"y"`), whereas this raw overload stores
      * plain text (`y`).
      *
+     * Every completion also records the step's schema hash (design notes, D10
+     * v2; issue #267) — for this overload always SHA-256 over
+     * `(name, version 1, "raw")`: the raw overload carries no `version` knob,
+     * so an intentional schema version lives on the typed [step] overloads.
+     *
      * A [WorkflowYieldedException] escaping [block] (a durable sleep started
      * inside a step) propagates immediately **without** journaling a failure
      * and **without** retrying — a yielded step is asleep, not failed; the
@@ -148,17 +153,7 @@ public class WorkflowContext internal constructor(
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         block: suspend () -> String?,
-    ): String? {
-        if (!declaredStepNames.add(name)) {
-            throw DuplicateStepException(workflowId, name)
-        }
-        val ref = StepRef(workflowId, name)
-        val recorded = guard.access { journal.lookup(ref) }
-        if (recorded is StepOutcome.Completed) {
-            return recorded.payload
-        }
-        return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, block)
-    }
+    ): String? = executeNamedStep(name, timeout, retry, StepSchemaHash.ofRaw(name, DEFAULT_SCHEMA_VERSION), block)
 
     /**
      * Typed durable step over [StepCodec] (design notes, D7 + D23): executes
@@ -179,23 +174,35 @@ public class WorkflowContext internal constructor(
      * into `T?` and throws [PayloadDecodeException] when read as non-nullable `T`.
      * [block] is `noinline`, so non-local `return` remains illegal just as in the
      * raw [step] overload.
+     *
+     * Every completion also records the step's schema hash (design notes, D10
+     * v2; issue #267): SHA-256 over `(name, [version],` the canonical
+     * `SerialDescriptor` tree of `T)`, computed from the decoded shape before
+     * any encoding — the [codec]'s wire format never participates. Bump
+     * [version] when the step's logic or result shape changes under the same
+     * name; the recorded hash is what the replay-time compatibility check
+     * (D10 v2 slice 2) compares.
      */
-    // LongParameterList: timeout, retry, and codec are independent opt-in knobs
-    // of a typed durable step (D7 + D8 + D11 + D23); defaults keep `step<T>(name) { ... }` concise.
+    // LongParameterList: timeout, retry, codec, and version are independent
+    // knobs of a typed durable step (D7 + D8 + D11 + D23 + D10 v2); defaults
+    // keep `step<T>(name) { ... }` concise and every existing call shape binding.
     @Suppress("LongParameterList")
     public suspend inline fun <reified T> step(
         name: String,
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         codec: StepCodec = JsonStepCodec(),
+        version: Int = 1,
         noinline block: suspend () -> T,
-    ): T = step(name, serializer<T>(), timeout, retry, codec, block)
+    ): T = step(name, serializer<T>(), timeout, retry, codec, version, block)
 
     /**
      * Explicit-serializer overload of typed [step] (design notes, D7 + D23) for
-     * callers holding a [KSerializer] directly.
+     * callers holding a [KSerializer] directly. Records the D10 v2 schema hash
+     * over `(name, [version], serializer.descriptor)` with every completion,
+     * exactly like the reified overload.
      */
-    // LongParameterList: explicit serializer plus the independent timeout, retry, and codec knobs.
+    // LongParameterList: explicit serializer plus the independent timeout, retry, codec, and version knobs.
     @Suppress("LongParameterList")
     public suspend fun <T> step(
         name: String,
@@ -203,12 +210,41 @@ public class WorkflowContext internal constructor(
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         codec: StepCodec = JsonStepCodec(),
+        version: Int = 1,
         block: suspend () -> T,
     ): T {
-        val payload: String? = step(name, timeout, retry) { codec.encode(block(), serializer) }
+        val schemaHash = StepSchemaHash.ofDescriptor(name, version, serializer.descriptor)
+        val payload: String? = executeNamedStep(name, timeout, retry, schemaHash) { codec.encode(block(), serializer) }
         return codec.decodePayload(payload, serializer) {
             "Step '$name' in workflow '${workflowId.value}' completed"
         }
+    }
+
+    /**
+     * The shared named-step path every `step` overload funnels through (D23):
+     * the per-invocation name registry ([DuplicateStepException]), the guarded
+     * replay lookup (D20), and the retry/timeout engine — with the overload's
+     * precomputed schema hash (D10 v2) threaded into the completion write.
+     */
+    // LongParameterList: timeout and retry are the step's independent opt-in knobs;
+    // schemaHash is the D10 v2 completion fingerprint threaded into journal.complete.
+    @Suppress("LongParameterList")
+    private suspend fun executeNamedStep(
+        name: String,
+        timeout: KotlinDuration,
+        retry: RetryPolicy,
+        schemaHash: String,
+        block: suspend () -> String?,
+    ): String? {
+        if (!declaredStepNames.add(name)) {
+            throw DuplicateStepException(workflowId, name)
+        }
+        val ref = StepRef(workflowId, name)
+        val recorded = guard.access { journal.lookup(ref) }
+        if (recorded is StepOutcome.Completed) {
+            return recorded.payload
+        }
+        return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, schemaHash, block)
     }
 
     /**
@@ -602,8 +638,16 @@ public class WorkflowContext internal constructor(
     }
 }
 
+/**
+ * The schema version the raw [WorkflowContext.step] overload always records
+ * (D10 v2): the raw overload keeps its exact signature and default behavior —
+ * no `version` knob — so its hash is SHA-256 over `(name, 1, "raw")`.
+ */
+private const val DEFAULT_SCHEMA_VERSION = 1
+
 // LongParameterList: private retry driver for WorkflowContext.step — threads
-// the replay guard, journal, delay functor, and independent opt-in step knobs untouched.
+// the replay guard, journal, delay functor, independent opt-in step knobs, and
+// the D10 v2 schema hash untouched.
 @Suppress("LongParameterList")
 private suspend fun executeStepWithRetries(
     guard: ReplayGuard,
@@ -612,6 +656,7 @@ private suspend fun executeStepWithRetries(
     ref: StepRef,
     timeout: KotlinDuration,
     retry: RetryPolicy,
+    schemaHash: String,
     block: suspend () -> String?,
 ): String? {
     val causes = mutableListOf<Throwable>()
@@ -627,7 +672,7 @@ private suspend fun executeStepWithRetries(
         guard.endAtMarkRunning()
         when (val result = runAttempt(timeout, block)) {
             is AttemptOutcome.Completed -> {
-                guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(result.payload)) }
+                guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(result.payload, schemaHash)) }
                 return result.payload
             }
             is AttemptOutcome.Failed -> {
