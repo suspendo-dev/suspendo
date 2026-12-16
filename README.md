@@ -56,7 +56,7 @@ dependencies {
 }
 ```
 
-Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V11`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
+Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V12`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
 
 ### Bleeding edge: build against library main
 
@@ -85,7 +85,7 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention | 0.10.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails | 0.10.0 |
 | `suspendo-postgres` | journal & lease storage on Postgres | 0.10.0 |
 | `suspendo-sqlite` | journal backend for tests and small deployments | 0.10.0 |
 | `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.10.0 |
@@ -138,7 +138,11 @@ the testkit as a published artifact (0.6.0), outbound workflow events
 (0.7.0), queue controls — priority, rate limits, bounded depth (0.8.0),
 the correctness release (0.8.1), the queue lifecycle & run-fencing
 release (0.9.0), and the public-API consistency release — Duration twins,
-typed steps, aligned Micrometer capability exceptions (0.10.0).
+typed steps, aligned Micrometer capability exceptions (0.10.0). The 0.11.0
+train adds the workflow-versioning guardrails ([D10 v2](https://suspendo-dev.github.io/suspendo-docs/workflow-versioning/)):
+every step completion records a per-step schema hash, and the replay-time
+`SchemaMismatchPolicy` check (warn by default, with `FAIL_FAST` and `IGNORE`
+opt-ins) surfaces payload drift before it reaches downstream steps.
 
 ## License
 
