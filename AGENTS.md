@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-16 — M16 (D10 v2 versioning guardrails) CLOSED; 0.10.0 current; 0.11.0 train queued)
+## Current state (2026-12-17 — M17 (D24 read-only query API + update-with-start) CLOSED; 0.11.0 releasing; 0.12.0 train queued)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -582,6 +582,32 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   (#263 dokka/wrapper, examples #42–#45). Both engine slices kept the
   raw `step` signature untouched and default behavior unchanged for
   existing users.
+- **M17 — read-only query API and update-with-start (D24): DONE**
+  (milestone #17 closed 4/4; all unreleased — ships in the 0.12.0 train).
+  Designed by D24
+  ([suspendo-docs#123](https://github.com/suspendo-dev/suspendo-docs/pull/123)
+  — both D19 deferrals decided GO; no other write API, no ad-hoc step
+  surgery, no cross-run search) and run as four slices: the `RunQuery`
+  read capability (#277, PR #281 — `Suspendo.queryRun`'s typed per-run
+  snapshot plus `Suspendo.readStepResult<T>` under the D23 codec rules;
+  read-only PROVEN in the contract — the fence and row counts come back
+  identical across a query, so dashboard polls never reset the retention
+  clock; no migration, PK-prefix reads only), the Ktor snapshot admin
+  route (#278, PR #283 — `GET {basePath}/runs/{workflowId}/snapshot`,
+  200/404/501 with the optional-capability table), `sendUpdateWithStart`
+  (#279, PR #282 — start-or-buffer-or-reject over the `UpdateJournal`:
+  one transaction claims the header by insert and parks the `PENDING`
+  update; `Started` runs the carried body in the caller's process whose
+  first `awaitUpdate` consumes it; terminal rejection stays the D17
+  check verbatim and reopen stays `AdminWriteOps.retry`; the start race
+  pinned on real Postgres), and the docs sweep (#270's pattern, #280,
+  [suspendo-docs#122](https://github.com/suspendo-dev/suspendo-docs/pull/122)'s
+  successor [suspendo-docs#124](https://github.com/suspendo-dev/suspendo-docs/pull/124)
+  — a new run-query page, the Update-with-start contract, the route
+  table, M17 truth — plus PR #284 for the library README). Read the
+  testkit's lock-order comment before touching `InMemoryJournal`'s
+  send path: the update insert deliberately runs under the store lock
+  because its terminal callback re-enters `scheduleLock` from inside.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -591,21 +617,19 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M16 are CLOSED**; **0.10.0** is the
-  current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.11.0-SNAPSHOT` carrying the unreleased M16 guardrails (the per-step
-  schema hash with `V12` — apply it when upgrading past 0.10.x —
-  `SchemaMismatchPolicy` with its host knobs, and the mismatch counter).
-  The **0.11.0 train** ships them (release PR → tag → repo1 → GitHub
-  Release → examples pin flip BEFORE the next-cycle PR → docs sweep —
-  the versioning page is already at shipped truth, so the sweep is
-  light). The next milestone is an owner decision between read-only
-  query API + update-with-start (D19 deferrals) and the web console.
-  Announcement publish stays the owner's call — the draft is refreshed
-  to 0.10.0
+- Entry point for a new session: **M1–M17 are CLOSED**; **0.11.0** is the
+  release in flight (tagged on `136f457`, gated run in progress — verify
+  repo1 9/9 and the GitHub Release before claiming it published); `main`
+  is at `0.12.0-SNAPSHOT`-to-be (the next-cycle PR) carrying the
+  unreleased M17 surface (`RunQuery`/`queryRun`/`readStepResult`, the
+  snapshot route, `sendUpdateWithStart`). The **0.12.0 train** ships M17
+  (same playbook; the docs sweep is already at shipped truth). Feature
+  candidates stay parked: the web console is the last named candidate
+  (everything else from the D24 menu has shipped); announcement publish
+  stays the owner's call — the draft is refreshed to 0.10.0
   ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119))
   and still draft-only. Release mechanics are stable: same playbook as
-  0.5.0–0.10.0; next train publishes the same 9 artifacts unless modules
+  0.5.0–0.11.0; next train publishes the same 9 artifacts unless modules
   change.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
