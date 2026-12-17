@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-15 — 0.10.0 released (M15 shipped); next milestone unsliced)
+## Current state (2026-12-16 — M16 (D10 v2 versioning guardrails) CLOSED; 0.10.0 current; 0.11.0 train queued)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -554,6 +554,34 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   splits per module under Kotlin's `internal` visibility. Coverage held
   (core 0.8082 after #261); every slice kept the raw `java.time` shapes
   and every existing call site binding unchanged.
+- **M16 — workflow versioning guardrails (D10 v2): DONE** (milestone #16
+  closed 4/4; all unreleased — ships in the 0.11.0 train, `V12` included).
+  Designed by D10 v2
+  ([suspendo-docs#121](https://github.com/suspendo-dev/suspendo-docs/pull/121)
+  — the Option (b)-lite half of the D10 proposal decided GO; version
+  routing explicitly rejected for 0.x) and run as four slices: the
+  per-step schema hash recorded on every completion (#267, PR #271 —
+  913 lines accepted over the ~400 target: a cross-module migration
+  slice — core hasher + Postgres `V12__add_step_schema_hash.sql` +
+  SQLite in-place + testkit + the three-backend contract; the hash is of
+  the decoded shape so D13-wrapped payloads hash identically; pre-V12
+  rows stay NULL and never mismatch), the replay compatibility check
+  under `SchemaMismatchPolicy` (#268, PR #272 — `WARN_AND_CONTINUE`
+  default / `FAIL_FAST` with the typed `StepSchemaMismatchException` /
+  `IGNORE`; compare-before-decode on the shared lookup branch,
+  NULL-on-either-side never mismatches; the `schemaMismatchPolicy` +
+  `onSchemaMismatch` knobs on `Suspendo.workflow`), the ops surface
+  (#269, PR #273 — the `suspendo.step.schema.mismatch` counter,
+  incrementing under WARN only, fed through `onSchemaMismatch` per the
+  `incrementPruned` precedent; the Ktor `workflow { }` block and the
+  Boot `suspendo.schema-mismatch-policy` property), and the docs sweep
+  (#270, [suspendo-docs#122](https://github.com/suspendo-dev/suspendo-docs/pull/122)
+  + PR #274 — the versioning page collapsed from proposal to shipped
+  contract, V12 across the migration inventories, the counter and knobs
+  documented). The weekly Dependabot batch rode along the way
+  (#263 dokka/wrapper, examples #42–#45). Both engine slices kept the
+  raw `step` signature untouched and default behavior unchanged for
+  existing users.
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -563,18 +591,22 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M15 are CLOSED**; **0.10.0** is the
+- Entry point for a new session: **M1–M16 are CLOSED**; **0.10.0** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.11.0-SNAPSHOT` with a fresh `Unreleased` (this change). The next
-  milestone is an owner decision among versioning tooling (D10's
-  deferred v2), read-only query API + update-with-start (D19 deferrals),
-  and the web console. Announcement publish stays the owner's call —
-  the draft is refreshed to 0.10.0
+  `0.11.0-SNAPSHOT` carrying the unreleased M16 guardrails (the per-step
+  schema hash with `V12` — apply it when upgrading past 0.10.x —
+  `SchemaMismatchPolicy` with its host knobs, and the mismatch counter).
+  The **0.11.0 train** ships them (release PR → tag → repo1 → GitHub
+  Release → examples pin flip BEFORE the next-cycle PR → docs sweep —
+  the versioning page is already at shipped truth, so the sweep is
+  light). The next milestone is an owner decision between read-only
+  query API + update-with-start (D19 deferrals) and the web console.
+  Announcement publish stays the owner's call — the draft is refreshed
+  to 0.10.0
   ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119))
   and still draft-only. Release mechanics are stable: same playbook as
-  0.5.0–0.10.0 (release PR → tag → repo1 → GitHub Release → examples pin
-  flip BEFORE the next-cycle PR → docs sweep); next train publishes the
-  same 9 artifacts unless modules change.
+  0.5.0–0.10.0; next train publishes the same 9 artifacts unless modules
+  change.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
