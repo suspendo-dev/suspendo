@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-17 — M17 (D24 read-only query API + update-with-start) CLOSED; 0.11.0 releasing; 0.12.0 train queued)
+## Current state (2026-12-17 — 0.11.0 released (M16 shipped); M17 (D24) queued for 0.12.0)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -531,6 +531,13 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   — all seven pins flipped with the six apps' step payloads migrated to
   typed steps, 7/7 local suites green, step names preserved; merged at
   examples `74d5549` with all 15 checks green).
+- **0.11.0 release train: DONE** (2026-12-17). Release PR #276 (CHANGELOG
+  headline + V12 upgrade note + README coordinates), tag `v0.11.0` on
+  `136f457`, gated release run 50055795258 green (publish job BUILD
+  SUCCESSFUL), repo1 verified **9/9** HTTP 200, [GitHub
+  Release](https://github.com/suspendo-dev/suspendo/releases/tag/v0.11.0)
+  published, next-cycle PR (this change: `0.12.0-SNAPSHOT` + fresh
+  `Unreleased`).
 - **M15 — public API consistency (D23): DONE** (milestone #15 closed
   4/4; all unreleased — ships in the 0.10.0 train). Designed by D23
   ([suspendo-docs#114](https://github.com/suspendo-dev/suspendo-docs/pull/114),
@@ -618,15 +625,14 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
 - Entry point for a new session: **M1–M17 are CLOSED**; **0.11.0** is the
-  release in flight (tagged on `136f457`, gated run in progress — verify
-  repo1 9/9 and the GitHub Release before claiming it published); `main`
-  is at `0.12.0-SNAPSHOT`-to-be (the next-cycle PR) carrying the
-  unreleased M17 surface (`RunQuery`/`queryRun`/`readStepResult`, the
-  snapshot route, `sendUpdateWithStart`). The **0.12.0 train** ships M17
-  (same playbook; the docs sweep is already at shipped truth). Feature
-  candidates stay parked: the web console is the last named candidate
-  (everything else from the D24 menu has shipped); announcement publish
-  stays the owner's call — the draft is refreshed to 0.10.0
+  current Maven Central release (**9 artifacts**, MIT); `main` is at
+  `0.12.0-SNAPSHOT` carrying the unreleased M17 surface
+  (`RunQuery`/`queryRun`/`readStepResult`, the Ktor snapshot route,
+  `sendUpdateWithStart`) — the **0.12.0 train** ships it (same playbook;
+  the docs sweep is already at shipped truth). Feature candidates stay
+  parked: the web console is the last named candidate (everything else
+  from the D24 menu has shipped); announcement publish stays the owner's
+  call — the draft is refreshed to 0.10.0
   ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119))
   and still draft-only. Release mechanics are stable: same playbook as
   0.5.0–0.11.0; next train publishes the same 9 artifacts unless modules
