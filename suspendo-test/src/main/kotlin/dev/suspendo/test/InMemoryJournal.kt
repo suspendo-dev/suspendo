@@ -31,6 +31,7 @@ import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.ScheduleStatus
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.SendUpdateWithStartResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -485,6 +486,47 @@ public class InMemoryJournal(
         is SendSignalResult.Accepted -> SendUpdateResult.Accepted(sent.signalId, UpdateHandle(sent.signalId, this))
         is SendSignalResult.Duplicate -> SendUpdateResult.Duplicate(sent.signalId, UpdateHandle(sent.signalId, this))
         is SendSignalResult.WorkflowAlreadyTerminal -> SendUpdateResult.WorkflowAlreadyTerminal(sent.workflowId)
+    }
+
+    /**
+     * Update-with-start (D24): the terminal check and the header claim (the in-memory
+     * `ON CONFLICT DO NOTHING` — `putIfAbsent`) run in one [scheduleLock] hold, so the
+     * racing-start decision is atomic exactly like the SQL claim; the D19 update-row
+     * insert then runs through the signal store's own lock, because the store's terminal
+     * callback re-enters [scheduleLock] from inside the store lock and no path may take
+     * the store lock under [scheduleLock]. The claim has already committed once
+     * [signalStore.send] runs, so on the claimed header every send outcome maps to
+     * [SendUpdateWithStartResult.Started] (a keyed dedup hit still names the original
+     * row — dedup rules unchanged; the body the caller runs on this arm consumes it); a
+     * claim loser maps byte-for-byte D19 to `Buffered` / `Duplicate`, and a terminal
+     * verdict that landed between the phases answers the typed rejection.
+     */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdateWithStart
+    override suspend fun sendUpdateWithStart(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateWithStartResult {
+        val claimed = synchronized(scheduleLock) {
+            val existing = workflowHeaders[workflowId]
+            if (existing?.status?.isTerminalStatus() == true) {
+                return SendUpdateWithStartResult.WorkflowAlreadyTerminal(workflowId)
+            }
+            // The claim: a pruned id (no row) starts again; an existing RUNNING header
+            // conflicts to "not claimed" — that loser reduces to the buffered arm.
+            workflowHeaders.putIfAbsent(workflowId, InMemoryRunHeader(StepStatus.RUNNING, clock.now())) == null
+        }
+        return when (val sent = signalStore.send(workflowId, updateName, payload, idempotencyKey, expiresAt)) {
+            is SendSignalResult.WorkflowAlreadyTerminal -> SendUpdateWithStartResult.WorkflowAlreadyTerminal(workflowId)
+            is SendSignalResult.Accepted ->
+                if (claimed) SendUpdateWithStartResult.Started(sent.signalId, UpdateHandle(sent.signalId, this))
+                else SendUpdateWithStartResult.Buffered(sent.signalId, UpdateHandle(sent.signalId, this))
+            is SendSignalResult.Duplicate ->
+                if (claimed) SendUpdateWithStartResult.Started(sent.signalId, UpdateHandle(sent.signalId, this))
+                else SendUpdateWithStartResult.Duplicate(sent.signalId, UpdateHandle(sent.signalId, this))
+        }
     }
 
     /** Records the reply onto the resolved wait row, first reply wins (D19). */

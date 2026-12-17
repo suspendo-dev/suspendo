@@ -112,6 +112,52 @@ public sealed interface SendUpdateResult {
 }
 
 /**
+ * Typed outcome of [Suspendo.sendUpdateWithStart] / [UpdateJournal.sendUpdateWithStart]
+ * (design notes, D24 part 2). A **new** sealed hierarchy, deliberately not a widening of
+ * [SendUpdateResult]: widening a sealed interface is a compile-time tax on every existing
+ * exhaustive `when` (D22 hard part 1), and update-with-start should tax only its adopters.
+ */
+public sealed interface SendUpdateWithStartResult {
+
+    /**
+     * No header existed for the workflow (never started, or pruned — a pruned id starting
+     * again is a first run per D20): the `RUNNING` header row was claimed by insert
+     * (`ON CONFLICT DO NOTHING` — the D16 exactly-once role) and the `PENDING` update row
+     * inserted in **one transaction**. Only the transaction that claimed the header sees
+     * this verdict, so the carried body can never double-run; [handle] polls the durable
+     * reply once the run consumes the update and replies.
+     */
+    public data class Started(public val updateId: Long, public val handle: UpdateHandle) : SendUpdateWithStartResult
+
+    /**
+     * The header was already `RUNNING`: the update row inserted as `PENDING` with
+     * byte-for-byte D19 [Suspendo.sendUpdate] semantics and the local body never runs —
+     * [SignalPoller] wakes the run at its next await point. A racing second start sees
+     * the claimed header in its own transaction and reduces to this arm (D24's race
+     * wording), so two racing starts cannot double-run the body.
+     */
+    public data class Buffered(public val updateId: Long, public val handle: UpdateHandle) : SendUpdateWithStartResult
+
+    /**
+     * An update with the same `(workflowId, updateName, idempotencyKey)` was already
+     * recorded (`PENDING` or consumed — the D19 dedup spans both); no duplicate row was
+     * inserted and [handle] points at the **original** update. A retried start-or-update
+     * lands here once the header exists — a retry after a crash cannot double-start (the
+     * header claim is the second exactly-once guard beside the D19 dedup).
+     */
+    public data class Duplicate(public val updateId: Long, public val handle: UpdateHandle) : SendUpdateWithStartResult
+
+    /**
+     * The target workflow already reached a terminal header (`COMPLETED` or `FAILED` in
+     * `suspendo_workflows`) — the D17 terminal check verbatim; the send was rejected
+     * without inserting an orphaned row or resurrecting a header, because restarting a
+     * finished run from a data-plane update would silently replay its journaled body.
+     * Deliberate reopen stays an operator act (`AdminWriteOps.retry`).
+     */
+    public data class WorkflowAlreadyTerminal(public val workflowId: WorkflowId) : SendUpdateWithStartResult
+}
+
+/**
  * Caller-side handle for one persisted update (design notes, D19): returned inside
  * [SendUpdateResult.Accepted] / [SendUpdateResult.Duplicate] by [Suspendo.sendUpdate],
  * and the only way to await the workflow's journaled reply.
@@ -284,6 +330,51 @@ public interface UpdateJournal : SignalJournal {
         idempotencyKey: String? = null,
         expiresAt: Instant? = null,
     ): SendUpdateResult
+
+    /**
+     * Update-with-start primitive (design notes, D24 part 2): one transaction decides
+     * between start, buffer, and reject by the target's header state, in a fixed
+     * transaction-local order — terminal check → header claim → update insert:
+     *
+     * - **No header** (never started, or pruned — a pruned id starting again is a first
+     *   run per D20) → **start** ([SendUpdateWithStartResult.Started]): the `RUNNING`
+     *   header row is claimed by insert (`ON CONFLICT DO NOTHING` — the same exactly-once
+     *   role D16's schedule-tick header insert plays) and the `PENDING` update row
+     *   inserted (the D19 dedup rules unchanged) in **one transaction**. Only the
+     *   transaction that claimed the header returns [SendUpdateWithStartResult.Started];
+     *   every other caller of the same id observes the claimed header and reduces to the
+     *   buffered arm, so the body can never double-run.
+     * - **Header `RUNNING`** → **buffer**: byte-for-byte the D19 [sendUpdate] semantics —
+     *   the update row inserts `PENDING` ([SendUpdateWithStartResult.Buffered]) or a
+     *   matching [idempotencyKey] returns the original row
+     *   ([SendUpdateWithStartResult.Duplicate]).
+     * - **Header terminal** (`COMPLETED`/`FAILED`) → **reject**
+     *   ([SendUpdateWithStartResult.WorkflowAlreadyTerminal], the D17 check verbatim) —
+     *   restarting a finished run from a data-plane update would silently replay its
+     *   journaled body; deliberate reopen stays `AdminWriteOps.retry`.
+     *
+     * The claim's interaction with retention (D20) is the transaction order itself: the
+     * prune selects terminal headers only, so it can never delete a `RUNNING` header a
+     * start just claimed; a start that observed a terminal header a tick before the
+     * prune committed answers the typed rejection, and the re-invocation after the prune
+     * is a clean start. A start that commits but whose carried body never journaled a
+     * step leaves the D20-accepted inert shape (a `RUNNING` header with zero step rows
+     * beside a `PENDING` update nobody scans for) — bounded by [expiresAt] and healed by
+     * re-invoking the id.
+     *
+     * Carrying the started body is deliberately **not** this primitive's job (D1's
+     * no-registry rule): the caller runs the body on
+     * [SendUpdateWithStartResult.Started] — the packaged shape is
+     * [Suspendo.sendUpdateWithStart].
+     */
+    @Suppress("LongParameterList") // D24 update-with-start primitive: sendUpdate's list, unchanged
+    public suspend fun sendUpdateWithStart(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String? = null,
+        expiresAt: Instant? = null,
+    ): SendUpdateWithStartResult
 
     /**
      * Records the workflow's reply for the update consumed at wait `(workflowId,
