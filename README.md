@@ -85,7 +85,7 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails | 0.11.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, update-with-start, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails, the read-only run-snapshot query API | 0.11.0 |
 | `suspendo-postgres` | journal & lease storage on Postgres | 0.11.0 |
 | `suspendo-sqlite` | journal backend for tests and small deployments | 0.11.0 |
 | `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.11.0 |
@@ -142,7 +142,14 @@ typed steps, aligned Micrometer capability exceptions (0.10.0). The 0.11.0
 train adds the workflow-versioning guardrails ([D10 v2](https://suspendo-dev.github.io/suspendo-docs/workflow-versioning/)):
 every step completion records a per-step schema hash, and the replay-time
 `SchemaMismatchPolicy` check (warn by default, with `FAIL_FAST` and `IGNORE`
-opt-ins) surfaces payload drift before it reaches downstream steps.
+opt-ins) surfaces payload drift before it reaches downstream steps. The 0.12.0
+train adds the D24 read surface ([D24](https://suspendo-dev.github.io/suspendo-docs/design-notes/)):
+the read-only run snapshot — `Suspendo.queryRun` answers one typed per-run
+view (header, payload-less step rows, pending timers, open waits), and
+`Suspendo.readStepResult<T>` reads one typed step result — never touching the
+run header, so dashboard polls cannot reset the retention clock; and
+`Suspendo.sendUpdateWithStart`, the update that starts an unstarted run,
+buffers into a running one, and never restarts a finished one.
 
 ## License
 
