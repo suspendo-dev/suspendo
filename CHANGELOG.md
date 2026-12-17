@@ -5,7 +5,30 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.11.0 (2026-12-17)
+
+The M16 release — the workflow-versioning guardrails (D10 v2). The headline:
+**the engine now fingerprints what every step decodes, and replay checks the
+fingerprint before it decodes** — every step completion records a per-step
+schema hash, default-on and computed over the **decoded shape** so a
+D13-wrapped payload hashes identically to an unwrapped one
+([#267](https://github.com/suspendo-dev/suspendo/issues/267)), and the
+replay-time compatibility check compares the journaled hash with the
+current code's hash **before any decode** under `SchemaMismatchPolicy` —
+`WARN_AND_CONTINUE` (default: one structured warning, then decode as
+normal), `FAIL_FAST` (the typed `StepSchemaMismatchException`), or
+`IGNORE` ([#268](https://github.com/suspendo-dev/suspendo/issues/268)) —
+with the `version: Int = 1` bump knob on the typed `step<T>` overloads and
+the `suspendo.step.schema.mismatch` Micrometer counter plus the
+`schemaMismatchPolicy` plumbing in the Ktor and Spring hosts
+([#269](https://github.com/suspendo-dev/suspendo/issues/269)).
+**Upgrade note:** Postgres users apply `V12__add_step_schema_hash.sql`
+(additive and rerunnable, like V6/V7/V10/V11) when upgrading past 0.10.x —
+Postgres is still never auto-migrated; SQLite upgrades in place; pre-V12
+rows stay NULL and never mismatch. **No source break, no behavior change
+by default:** the raw `step` signature is untouched, `WARN_AND_CONTINUE`
+changes no outcome, and every existing call shape and implementor compiles
+unchanged.
 
 ### Added
 

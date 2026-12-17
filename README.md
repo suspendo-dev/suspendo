@@ -5,7 +5,7 @@
 [![CI](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml/badge.svg)](https://github.com/suspendo-dev/suspendo/actions/workflows/ci.yml)
 [![Maven Central](https://img.shields.io/maven-central/v/io.github.suspendo-dev/suspendo-core)](https://central.sonatype.com/artifact/io.github.suspendo-dev/suspendo-core)
 
-**Status: v0.10.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
+**Status: v0.11.0 on Maven Central** (`io.github.suspendo-dev:suspendo-core`).
 See the [documentation site](https://suspendo-dev.github.io/suspendo-docs/) for
 the getting-started guide, design notes and roadmap.
 
@@ -50,9 +50,9 @@ repositories {
 }
 
 dependencies {
-    implementation("io.github.suspendo-dev:suspendo-core:0.10.0")
-    implementation("io.github.suspendo-dev:suspendo-postgres:0.10.0") // pulls in suspendo-core + the Postgres JDBC driver
-    implementation("io.github.suspendo-dev:suspendo-ktor:0.10.0")    // pulls in suspendo-core + ktor-server-core
+    implementation("io.github.suspendo-dev:suspendo-core:0.11.0")
+    implementation("io.github.suspendo-dev:suspendo-postgres:0.11.0") // pulls in suspendo-core + the Postgres JDBC driver
+    implementation("io.github.suspendo-dev:suspendo-ktor:0.11.0")    // pulls in suspendo-core + ktor-server-core
 }
 ```
 
@@ -85,14 +85,14 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails | 0.10.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.10.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.10.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.10.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.10.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.10.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.10.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.10.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails | 0.11.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.11.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.11.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.11.0 |
+| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.11.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.11.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.11.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.11.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks | internal |
 
 Runnable examples live in the separate
