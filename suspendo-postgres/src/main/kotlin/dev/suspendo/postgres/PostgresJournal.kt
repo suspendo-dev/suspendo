@@ -15,6 +15,8 @@ import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunQuery
+import dev.suspendo.core.RunSnapshot
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SendSignalResult
@@ -399,14 +401,14 @@ private val RUN_LISTING = """
  * worker construction instead.
  */
 // TooManyFunctions / LargeClass: the class implements Journal (steps + timers) plus optional
-// capabilities StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal,
+// capabilities StepStatusCounts, RunListing, RunQuery, AdminWriteOps, SideEffectJournal,
 // ScheduleJournal, SignalJournal, QueueJournal, UpdateJournal, EventJournal, and RetentionOps.
 @Suppress("TooManyFunctions", "LargeClass")
 public open class PostgresJournal(
     internal val dataSource: DataSource,
     public val workerId: WorkerId = WorkerId.random(),
     public val leaseDuration: Duration = LeasePolicy.DEFAULT_LEASE_DURATION,
-) : Journal, StepStatusCounts, RunListing, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
+) : Journal, StepStatusCounts, RunListing, RunQuery, AdminWriteOps, SideEffectJournal, SignalJournal, QueueJournal,
     UpdateJournal,
     EventJournal,
     RetentionOps,
@@ -736,6 +738,21 @@ public open class PostgresJournal(
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * The typed per-run snapshot over four per-table primary-key-prefix reads
+     * (design notes, D24; issue #277) — the read side of the optional
+     * [RunQuery] capability, pinned by the shared `AbstractRunQueryContract`.
+     * A pure read: no [touchWorkflowHeader] (a touch would reset the retention
+     * clock, D20 cost (b)), no fence check; `null` when no header and no child
+     * rows exist (never started). See `PostgresRunQueryStore` for the read
+     * shape.
+     */
+    override suspend fun queryRun(workflowId: WorkflowId): RunSnapshot? = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresRunQueryStore.queryRun(connection, workflowId)
         }
     }
 

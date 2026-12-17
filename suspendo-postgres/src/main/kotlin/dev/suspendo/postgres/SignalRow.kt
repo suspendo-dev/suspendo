@@ -303,7 +303,8 @@ private fun ResultSet.toSignalRecord(): SignalRecord = SignalRecord(
     consumedByWait = getString("consumed_by_wait"),
 )
 
-private fun ResultSet.toSignalWaitRecord(): SignalWaitRecord = SignalWaitRecord(
+/** Shared by the D17 machinery and the D24 snapshot's open-wait read (RunQueryRow.kt). */
+internal fun ResultSet.toSignalWaitRecord(): SignalWaitRecord = SignalWaitRecord(
     ref = SignalWaitRef(WorkflowId(getString("workflow_id")), getString("wait_name")),
     signalName = getString("signal_name"),
     deadline = getObject("deadline", OffsetDateTime::class.java)?.toInstant(),

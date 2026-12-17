@@ -60,6 +60,13 @@ internal class InMemorySignalStore(
 
     fun lookupWait(ref: SignalWaitRef): SignalWaitRecord? = synchronized(lock) { waits[ref] }
 
+    /** Every `WAITING` wait row of [workflowId] in wait-name order — the snapshot's open-wait read (D24). */
+    fun openWaitsFor(workflowId: WorkflowId): List<SignalWaitRecord> = synchronized(lock) {
+        waits.values
+            .filter { it.ref.workflowId == workflowId && it.status == SignalWaitStatus.WAITING }
+            .sortedBy { it.ref.waitName }
+    }
+
     @Suppress("LongParameterList") // mirrors SignalJournal.resolveOrRegisterWait
     fun resolveOrRegisterWait(
         ref: SignalWaitRef,

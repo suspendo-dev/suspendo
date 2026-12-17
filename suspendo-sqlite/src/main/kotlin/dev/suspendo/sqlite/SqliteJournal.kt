@@ -14,6 +14,8 @@ import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.RetentionOps
+import dev.suspendo.core.RunQuery
+import dev.suspendo.core.RunSnapshot
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
@@ -257,9 +259,10 @@ private val MARK_TIMER_FIRED = """
  */
 // TooManyFunctions: the class implements the full journal protocol (Journal,
 // which includes TimerJournal) plus the optional StepStatusCounts capability
-// (issue #20), the claim/renew lease surface, the RetentionOps prune surface
-// (D20), and the EventJournal outbound-events surface (D21) — the combined
-// optional-capability surface, not bloat.
+// (issue #20), the RunQuery snapshot capability (issue #277), the claim/renew
+// lease surface, the RetentionOps prune surface (D20), and the EventJournal
+// outbound-events surface (D21) — the combined optional-capability surface,
+// not bloat.
 @Suppress("TooManyFunctions", "LargeClass")
 public class SqliteJournal(
     /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
@@ -269,6 +272,7 @@ public class SqliteJournal(
     public val clock: Clock = Clock.system,
 ) : Journal,
     StepStatusCounts,
+    RunQuery,
     SideEffectJournal,
     SideEffectResolutionOps,
     ScheduleJournal,
@@ -490,6 +494,18 @@ public class SqliteJournal(
                 }
             }
         }
+    }
+
+    /**
+     * The typed per-run snapshot over four per-table primary-key-prefix reads
+     * (design notes, D24; issue #277) — the read side of the optional
+     * [RunQuery] capability, pinned by the shared `AbstractRunQueryContract`.
+     * A pure read: no [touchWorkflowHeader] (a touch would reset the retention
+     * clock, D20 cost (b)), no fence check; `null` when no header and no child
+     * rows exist (never started). See `SqliteRunQueryStore` for the read shape.
+     */
+    override suspend fun queryRun(workflowId: WorkflowId): RunSnapshot? = read { database ->
+        SqliteRunQueryStore.queryRun(database, workflowId)
     }
 
     /** Returns the timer recorded for [ref], or `null` if none was scheduled. */

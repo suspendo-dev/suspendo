@@ -298,7 +298,8 @@ private fun ResultSet.toSignalRecord(): SignalRecord = SignalRecord(
     consumedByWait = getString("consumed_by_wait"),
 )
 
-private fun ResultSet.toSignalWaitRecord(): SignalWaitRecord {
+/** Shared by the D17 machinery and the D24 snapshot's open-wait read (RunQueryRow.kt). */
+internal fun ResultSet.toSignalWaitRecord(): SignalWaitRecord {
     val deadlineObj = getObject("deadline")
     val deadline = (deadlineObj as? Number)?.toLong()?.let(Instant::ofEpochMilli)
     return SignalWaitRecord(

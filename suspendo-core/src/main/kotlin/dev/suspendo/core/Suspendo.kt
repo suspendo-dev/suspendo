@@ -819,6 +819,81 @@ public object Suspendo {
     }
 
     /**
+     * The typed per-run snapshot (design notes, D24; issue #277) for a caller
+     * that is **not** the workflow — an HTTP handler, webhook, or dashboard:
+     * the run header (status, `updatedAt`, `fence`), the payload-less step
+     * rows, the run's `SCHEDULED` timers, and its open `WAITING` signal/update
+     * waits, in one call. `null` means **never started** (no header and no
+     * child rows); a headerless run whose child rows exist answers a snapshot
+     * with a `null` header.
+     *
+     * Deliberately read-only (D24): the query never touches the workflow
+     * header — a touch would reset the retention clock (D20 cost (b)), so
+     * every dashboard poll would keep closed runs alive forever — and is never
+     * fence-checked (a stale read cannot resurrect anything). A prune
+     * committing mid-snapshot surfaces as a partial view (a terminal header
+     * beside some already-deleted children) or `null` on the next call — the
+     * D21 honesty: the snapshot answers exactly what the journal answers at
+     * read time. **Never call [queryRun] inside a workflow body**: a query is
+     * not journaled, so a crash-replayed workflow would re-query
+     * non-deterministically (D1/D2) — the same exclusion [pollEvent] documents.
+     *
+     * Fails fast with [UnsupportedOperationException] if [journal] does not
+     * implement [RunQuery].
+     */
+    public suspend fun queryRun(journal: Journal, workflowId: WorkflowId): RunSnapshot? {
+        val runQuery = journal as? RunQuery
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement RunQuery",
+            )
+        return runQuery.queryRun(workflowId)
+    }
+
+    /**
+     * "What did step [stepName] record?" (design notes, D24): the [pollEvent]
+     * shape applied to a completed step record — one primary-key lookup
+     * ([Journal.lookup], no optional capability needed), the recorded payload
+     * decoded through [codec] (D7) under the D23 codec rules verbatim: `null`
+     * when the step has not completed (absent, RUNNING, or FAILED — a
+     * failure's detail stays a row-level read via [queryRun], not a decode),
+     * a `null` payload decoding only into a nullable type, and payload drift
+     * surfacing as [PayloadDecodeException].
+     *
+     * **Never call [readStepResult] inside a workflow body**: a step's own
+     * replay returns its recorded value, and a mid-body read of *another*
+     * step's record is replay-nondeterministic (D1/D2) — the same exclusion
+     * [pollEvent] documents.
+     */
+    // LongParameterList: journal, workflow handle, step name, serializer, and codec are the
+    // independent D24/D7 read knobs with production defaults (same rationale as pollEvent).
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> readStepResult(
+        journal: Journal,
+        workflowId: WorkflowId,
+        stepName: String,
+        codec: StepCodec = JsonStepCodec(),
+    ): T? = readStepResult(journal, workflowId, stepName, serializer<T>(), codec)
+
+    /** Explicit-serializer overload of [readStepResult] (design notes, D7) for callers holding a [KSerializer] directly. */
+    // LongParameterList: mirrors the reified overload's independent knobs one-to-one.
+    @Suppress("LongParameterList")
+    public suspend fun <T> readStepResult(
+        journal: Journal,
+        workflowId: WorkflowId,
+        stepName: String,
+        serializer: KSerializer<T>,
+        codec: StepCodec = JsonStepCodec(),
+    ): T? {
+        require(stepName.isNotBlank()) { "stepName must not be blank" }
+        // The null check is on the outcome (not-completed -> null); a null payload still
+        // goes through the D7 decode rule (nullable type only, PayloadDecodeException else).
+        val outcome = journal.lookup(StepRef(workflowId, stepName)) as? StepOutcome.Completed ?: return null
+        return codec.decodePayload(outcome.payload, serializer) {
+            "step '$stepName' of workflow '$workflowId' completed"
+        }
+    }
+
+    /**
      * Shared poll loop behind [enqueueAndAwait] / [enqueueAndAwaitOrNull]: reads the
      * item row every [pollInterval] (paced through [delayFn], which is also the
      * virtual-time seam under test — the deadline itself is measured on [clock]);
