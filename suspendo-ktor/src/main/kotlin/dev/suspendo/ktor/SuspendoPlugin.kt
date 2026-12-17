@@ -5,6 +5,7 @@ import dev.suspendo.core.Clock
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SchemaMismatchEvent
@@ -200,7 +201,9 @@ public class SuspendoConfig {
     /**
      * Enables and configures the read-only admin routes (issue #28):
      * `GET {basePath}/runs` and `GET {basePath}/runs/{workflowId}` served
-     * from the journal's `RunListing` capability. Repeat calls reconfigure
+     * from the journal's `RunListing` capability, plus — on a journal that
+     * also implements `RunQuery` (D24) — `GET
+     * {basePath}/runs/{workflowId}/snapshot`. Repeat calls reconfigure
      * the same [AdminConfig]. Enabling with a journal that lacks the
      * capability fails fast at startup (see [Suspendo]).
      */
@@ -364,7 +367,7 @@ public class SuspendoConfig {
  * disabled by default. When enabled, the plugin fails fast here (install
  * time) unless the configured journal implements `dev.suspendo.core.RunListing`,
  * installs kotlinx-serialization JSON content negotiation, and mounts the
- * read-only listing routes under [AdminConfig.basePath] — see
+ * read-only run routes under [AdminConfig.basePath] — see
  * [suspendoAdminRoutes].
  *
  * Durable timers (design notes D4) are opt-in via `timers { scanInterval = ...;
@@ -429,6 +432,7 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
                 basePath = admin.basePath,
                 listing = journal as RunListing,
                 writeOps = journal as? AdminWriteOps,
+                query = journal as? RunQuery,
             )
             suspendoScheduleAdminRoutes(
                 basePath = admin.basePath,
