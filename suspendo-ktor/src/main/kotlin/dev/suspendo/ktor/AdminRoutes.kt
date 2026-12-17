@@ -5,6 +5,7 @@ import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
@@ -129,18 +130,28 @@ internal fun RunSummary.toDto(): RunSummaryDto = RunSummaryDto(
  *   [RunSummaryDto], in the journal's deterministic [RunListing] order;
  * - `GET {basePath}/runs/{workflowId}` — one run, or 404 when no listed run
  *   carries that id;
+ * - `GET {basePath}/runs/{workflowId}/snapshot` — the journal's per-run
+ *   [RunSnapshot] (`Suspendo.queryRun`'s answer) rendered as
+ *   [RunSnapshotDto], 404 when the id was never started, 501 when the
+ *   journal lacks [RunQuery] (D24);
  * - `POST {basePath}/runs/{workflowId}/retry` — clears an orphaned/failed
  *   run's lease so a worker adopts it (202 / 404 / 409 live lease / 501);
  * - `POST {basePath}/runs/{workflowId}/kill` — marks non-completed steps
  *   non-retryable FAILED and releases any expired lease so workers never adopt
  *   the run again (202 / 404 / 409 live lease / 501);
  * - 501 (Not Implemented) — the bound journal lacks the required capability
- *   ([RunListing] for reads, [AdminWriteOps] for writes).
+ *   ([RunListing] for reads, [RunQuery] for the snapshot, [AdminWriteOps]
+ *   for writes).
  */
+// LongParameterList: one nullable capability per admin feature set (listing /
+// query / writeOps) is the plugin's single-journal binding — the plugin casts
+// the same journal per capability, and each null keeps its routes' 501 answer.
+@Suppress("LongParameterList")
 internal fun Route.suspendoAdminRoutes(
     basePath: String,
     listing: RunListing?,
     writeOps: AdminWriteOps? = null,
+    query: RunQuery? = null,
 ) {
     route(basePath) {
         get("/runs") {
@@ -163,6 +174,10 @@ internal fun Route.suspendoAdminRoutes(
                 )
                 else -> call.respond(HttpStatusCode.OK, run.toDto())
             }
+        }
+
+        get("/runs/{workflowId}/snapshot") {
+            call.handleRunSnapshot(query)
         }
 
         post("/runs/{workflowId}/retry") {
