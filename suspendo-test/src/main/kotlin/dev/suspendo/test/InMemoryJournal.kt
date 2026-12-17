@@ -16,6 +16,10 @@ import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RetentionOps
 import dev.suspendo.core.RunListing
+import dev.suspendo.core.RunQuery
+import dev.suspendo.core.RunSnapshot
+import dev.suspendo.core.RunSnapshotHeader
+import dev.suspendo.core.RunStepRow
 import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleClaimDecision
 import dev.suspendo.core.ScheduleEvaluator
@@ -71,11 +75,11 @@ import java.util.concurrent.ConcurrentHashMap
  * contract: `pollDueTimers` delivers `SCHEDULED` timers at or after their
  * deadline without mutating them, and `markTimerFired` consumes a timer.
  *
- * Opts in to the optional [StepStatusCounts] (issue #20) and [RunListing]
- * (issue #26) capabilities, aggregating over the recorded outcomes:
- * [StepStatus.RUNNING] is never reported because [markRunning] records
- * nothing durable in-memory, and listed runs carry no timestamps or leases
- * for the same reason.
+ * Opts in to the optional [StepStatusCounts] (issue #20), [RunListing]
+ * (issue #26), and [RunQuery] (issue #277) capabilities, aggregating over the
+ * recorded outcomes: [StepStatus.RUNNING] is never reported because
+ * [markRunning] records nothing durable in-memory, and listed runs carry no
+ * timestamps or leases for the same reason.
  */
 // LargeClass: the testkit mirrors every backend capability on one in-memory
 // class (steps, timers, side effects, schedules, signals, updates, queues,
@@ -86,6 +90,7 @@ public class InMemoryJournal(
 ) : Journal,
     StepStatusCounts,
     RunListing,
+    RunQuery,
     SideEffectJournal,
     SideEffectResolutionOps,
     ScheduleJournal,
@@ -209,6 +214,53 @@ public class InMemoryJournal(
                 leaseUntil = null,
             )
         }.sortedBy { it.workflowId.value }
+
+    /**
+     * The typed per-run snapshot over the recorded rows (design notes, D24):
+     * a pure read — nothing is touched, so the header's `updatedAt` (the
+     * retention age) never moves. The in-memory journal records no durable
+     * RUNNING step rows (RUNNING is lease state, D5) and no per-row
+     * timestamps, so a mid-flight run answers a RUNNING header beside its
+     * recorded terminal step rows — the honest limitation [RunSummary]
+     * documents for this backend. Reads under [scheduleLock] (the header's
+     * lock, taken before the signal store's own lock — the prune path's
+     * order); `null` when no header and no child rows exist (never started).
+     */
+    override suspend fun queryRun(workflowId: WorkflowId): RunSnapshot? = synchronized(scheduleLock) {
+        val header = workflowHeaders[workflowId]?.let { RunSnapshotHeader(it.status, it.updatedAt, it.fence) }
+        val steps = entries.entries
+            .filter { it.key.workflowId == workflowId }
+            .map { (ref, outcome) ->
+                when (outcome) {
+                    is StepOutcome.Completed -> RunStepRow(
+                        name = ref.name,
+                        status = StepStatus.COMPLETED,
+                        attempt = 1,
+                        retryable = null,
+                        errorMessage = null,
+                        schemaHash = outcome.schemaHash,
+                        updatedAt = null,
+                    )
+                    is StepOutcome.Failed -> RunStepRow(
+                        name = ref.name,
+                        status = StepStatus.FAILED,
+                        attempt = outcome.attempt,
+                        retryable = outcome.retryable,
+                        errorMessage = outcome.message,
+                        schemaHash = null,
+                        updatedAt = null,
+                    )
+                }
+            }
+            .sortedBy { it.name }
+        val pendingTimers = timers.entries
+            .filter { it.key.workflowId == workflowId && it.value.status == TimerStatus.SCHEDULED }
+            .map { it.value }
+            .sortedBy { it.ref.name }
+        val openWaits = signalStore.openWaitsFor(workflowId)
+        val started = header != null || steps.isNotEmpty() || pendingTimers.isNotEmpty() || openWaits.isNotEmpty()
+        if (!started) null else RunSnapshot(workflowId, header, steps, pendingTimers, openWaits)
+    }
 
     override suspend fun lookupTimer(ref: TimerRef): TimerRecord? = timers[ref]
 
