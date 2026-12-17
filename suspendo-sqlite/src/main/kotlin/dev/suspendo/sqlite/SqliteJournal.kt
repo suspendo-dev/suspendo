@@ -22,6 +22,7 @@ import dev.suspendo.core.ScheduleRecord
 import dev.suspendo.core.ScheduleSpec
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.SendUpdateWithStartResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -719,6 +720,27 @@ public class SqliteJournal(
         expiresAt: Instant?,
     ): SendUpdateResult = write { database ->
         SqliteUpdateStore.send(
+            database,
+            this,
+            SqliteSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt, clock.now().toEpochMilli()),
+        )
+    }
+
+    /**
+     * Update-with-start (D24): the terminal check, the `RUNNING`-header claim, and the
+     * `PENDING` update insert in one serialized `BEGIN IMMEDIATE` transaction — the
+     * started run's carried body is the caller's job (D1), never executed cross-process
+     * here.
+     */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdateWithStart
+    override suspend fun sendUpdateWithStart(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateWithStartResult = write { database ->
+        SqliteUpdateStore.sendWithStart(
             database,
             this,
             SqliteSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt, clock.now().toEpochMilli()),

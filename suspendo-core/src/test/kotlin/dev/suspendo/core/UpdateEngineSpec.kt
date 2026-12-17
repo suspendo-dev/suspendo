@@ -248,10 +248,63 @@ class UpdateEngineSpec : FunSpec({
         }
     }
 
+    test("update-with-start arms on the raw journal: the four outcomes from the header state") {
+        val journal = InMemoryJournal()
+        // Omitted trailing defaults exercise the interface's default-argument bridges.
+        val started = journal.sendUpdateWithStart(wfId, "work", """{"n":1}""")
+        started.shouldBeInstanceOf<SendUpdateWithStartResult.Started>()
+
+        // Header now RUNNING: a second start buffers; a shared idempotency key duplicates.
+        val buffered = journal.sendUpdateWithStart(wfId, "work", """{"n":2}""", "k2")
+        buffered.shouldBeInstanceOf<SendUpdateWithStartResult.Buffered>()
+        val duplicate = journal.sendUpdateWithStart(wfId, "work", """{"n":3}""", "k2")
+        duplicate.shouldBeInstanceOf<SendUpdateWithStartResult.Duplicate>()
+        duplicate.updateId shouldBe buffered.updateId
+
+        // Terminal header: the typed rejection.
+        journal.markWorkflowCompleted(wfId)
+        journal.sendUpdateWithStart(wfId, "work", null) shouldBe
+            SendUpdateWithStartResult.WorkflowAlreadyTerminal(wfId)
+    }
+
+    test("update-with-start: the start arm runs the carried body in-process and consumes synchronously") {
+        val journal = InMemoryJournal()
+        var consumed: String? = null
+
+        val started = Suspendo.sendUpdateWithStart(journal, wfId, "approve", "yes") {
+            consumed = awaitUpdate<String>("approve")
+            replyUpdate("approve", "acked:$consumed")
+        }
+
+        started.shouldBeInstanceOf<SendUpdateWithStartResult.Started>()
+        consumed shouldBe "yes"
+        // The reply is already durable when the entry returns — the just-inserted
+        // PENDING row was consumed synchronously in-process, no poller round trip.
+        journal.lookupUpdateReply(started.updateId).shouldBeInstanceOf<UpdateReplyLookup.Replied>()
+    }
+
+    test("update-with-start: a body reaching an unresolved wait yields like every worker invocation") {
+        val journal = InMemoryJournal()
+
+        val yielded = shouldThrowExactly<WorkflowYieldedException> {
+            Suspendo.sendUpdateWithStart(journal, wfId, "wait-me", null as String?) {
+                awaitUpdate<String>("nothing-pending") // no row at this name — registers WAITING and yields
+            }
+        }
+
+        yielded.reason.shouldBeInstanceOf<YieldReason.Signal>()
+        // The start committed before the yield — the caller is the run's first worker,
+        // nothing parks in the caller's process (D24).
+        journal.touchWorkflowHeader(wfId).shouldNotBeNull()
+    }
+
     test("journals without UpdateJournal fail fast at every update surface") {
         val journal = JournalWithoutUpdates()
         shouldThrowExactly<UnsupportedOperationException> {
             Suspendo.sendUpdate(journal, wfId, "approve", "yes")
+        }
+        shouldThrowExactly<UnsupportedOperationException> {
+            Suspendo.sendUpdateWithStart(journal, wfId, "approve", "yes") { awaitUpdate<String>("approve") }
         }
         shouldThrowExactly<UnsupportedOperationException> {
             Suspendo.workflow(wfId, journal) { awaitUpdate<String>("approve") }
@@ -259,5 +312,18 @@ class UpdateEngineSpec : FunSpec({
         shouldThrowExactly<UnsupportedOperationException> {
             Suspendo.workflow(wfId, journal) { replyUpdate("approve", "ack") }
         }
+    }
+
+    test("blank updateName and idempotencyKey are rejected before any journal write (D24 twin of D19)") {
+        val journal = InMemoryJournal()
+        shouldThrowExactly<IllegalArgumentException> {
+            Suspendo.sendUpdateWithStart(journal, wfId, " ", "yes") { Unit }
+        }
+        shouldThrowExactly<IllegalArgumentException> {
+            Suspendo.sendUpdateWithStart(journal, wfId, "approve", "yes", idempotencyKey = " ") { Unit }
+        }
+        // Nothing was started and nothing was inserted by the refused calls.
+        journal.listSignals(wfId) shouldBe emptyList()
+        journal.touchWorkflowHeader(wfId).shouldBeNull()
     }
 })

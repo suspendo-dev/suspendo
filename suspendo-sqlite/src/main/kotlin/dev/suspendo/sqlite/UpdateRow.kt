@@ -1,8 +1,10 @@
 package dev.suspendo.sqlite
 
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.SendUpdateWithStartResult
 import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitStatus
+import dev.suspendo.core.StepStatus
 import dev.suspendo.core.UpdateHandle
 import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
@@ -28,6 +30,18 @@ private val SELECT_UPDATE_ID_BY_KEY = """
     SELECT signal_id
     FROM $SIGNALS_TABLE_NAME
     WHERE workflow_id = ? AND signal_name = ? AND idempotency_key = ?
+""".trimIndent()
+
+/**
+ * The D24 start claim (the D16 exactly-once pattern): inserts the `RUNNING` run-header
+ * row only when none exists, answering whether **this transaction** created it — the
+ * arm decider of [SqliteUpdateStore.sendWithStart]. A pruned id (no row) starts again;
+ * an existing header of any status conflicts to "not claimed".
+ */
+private val INSERT_WORKFLOW_HEADER_IF_ABSENT = """
+    INSERT INTO $WORKFLOW_TABLE_NAME (workflow_id, status, updated_at)
+    VALUES (?, '${StepStatus.RUNNING.name}', ?)
+    ON CONFLICT (workflow_id) DO NOTHING
 """.trimIndent()
 
 private val RECORD_UPDATE_REPLY = """
@@ -89,26 +103,41 @@ internal object SqliteUpdateStore {
         if (duplicateId != null) {
             return SendUpdateResult.Duplicate(duplicateId, UpdateHandle(duplicateId, journal))
         }
-        connection.prepareStatement(INSERT_UPDATE).use { statement ->
-            statement.setString(1, write.workflowId.value)
-            statement.setString(2, write.updateName)
-            statement.setString(3, write.idempotencyKey)
-            statement.setString(4, write.payload)
-            statement.setLong(5, write.nowMs)
-            if (write.expiresAt != null) {
-                statement.setLong(6, write.expiresAt.toEpochMilli())
-            } else {
-                statement.setNull(6, Types.INTEGER)
-            }
-            statement.executeUpdate()
-        }
-        val updateId = connection.prepareStatement(SELECT_LAST_INSERT_ROWID).use { statement ->
-            statement.executeQuery().use { rows ->
-                check(rows.next()) { "last_insert_rowid() returned no row after update insert" }
-                rows.getLong("signal_id")
-            }
-        }
+        val updateId = connection.insertUpdate(write)
         return SendUpdateResult.Accepted(updateId, UpdateHandle(updateId, journal))
+    }
+
+    /**
+     * The D24 update-with-start transaction, in the fixed local order — terminal check →
+     * header claim → update insert (the single `BEGIN IMMEDIATE` write serializes the
+     * whole decision on SQLite): the D17 terminal check verbatim; the
+     * [D16][INSERT_WORKFLOW_HEADER_IF_ABSENT] claim deciding the arm; the D19 dedup
+     * pre-select and insert unchanged. On the claimed header every outcome is
+     * [SendUpdateWithStartResult.Started] — the body runs regardless of a keyed dedup
+     * hit, since the claim already committed; a claim loser gets byte-for-byte [send]
+     * semantics ([SendUpdateWithStartResult.Buffered] or the keyed dedup's
+     * [SendUpdateWithStartResult.Duplicate]), the loser's terminal re-read being folded
+     * into the claim decision the serialized write makes atomic.
+     */
+    internal fun sendWithStart(
+        connection: Connection,
+        journal: UpdateJournal,
+        write: SqliteSendUpdateWrite,
+    ): SendUpdateWithStartResult {
+        if (connection.isTerminalWorkflow(write.workflowId)) {
+            return SendUpdateWithStartResult.WorkflowAlreadyTerminal(write.workflowId)
+        }
+        val claimed = connection.insertWorkflowHeaderIfAbsent(write.workflowId, write.nowMs)
+        val duplicateId = write.idempotencyKey?.let { key ->
+            connection.findUpdateIdByKey(write.workflowId, write.updateName, key)
+        }
+        val updateId = duplicateId ?: connection.insertUpdate(write)
+        val handle = UpdateHandle(updateId, journal)
+        return when {
+            claimed -> SendUpdateWithStartResult.Started(updateId, handle)
+            duplicateId != null -> SendUpdateWithStartResult.Duplicate(updateId, handle)
+            else -> SendUpdateWithStartResult.Buffered(updateId, handle)
+        }
     }
 
     /** First reply wins onto the resolved wait row; replays land on `ALREADY_REPLIED` untouched (D2/D19). */
@@ -156,6 +185,37 @@ private fun Connection.isTerminalWorkflow(workflowId: WorkflowId): Boolean =
             rows.next() && rows.getString("status") in TERMINAL_WORKFLOW_STATUSES
         }
     }
+
+/** The D24 claim: `executeUpdate() == 1` answers whether this transaction created the header. */
+private fun Connection.insertWorkflowHeaderIfAbsent(workflowId: WorkflowId, nowMs: Long): Boolean =
+    prepareStatement(INSERT_WORKFLOW_HEADER_IF_ABSENT).use { statement ->
+        statement.setString(1, workflowId.value)
+        statement.setLong(2, nowMs)
+        statement.executeUpdate() == 1
+    }
+
+/** The D19 insert plus the `last_insert_rowid()` read-back, shared by [SqliteUpdateStore.send] and `sendWithStart`. */
+private fun Connection.insertUpdate(write: SqliteSendUpdateWrite): Long {
+    prepareStatement(INSERT_UPDATE).use { statement ->
+        statement.setString(1, write.workflowId.value)
+        statement.setString(2, write.updateName)
+        statement.setString(3, write.idempotencyKey)
+        statement.setString(4, write.payload)
+        statement.setLong(5, write.nowMs)
+        if (write.expiresAt != null) {
+            statement.setLong(6, write.expiresAt.toEpochMilli())
+        } else {
+            statement.setNull(6, Types.INTEGER)
+        }
+        statement.executeUpdate()
+    }
+    return prepareStatement(SELECT_LAST_INSERT_ROWID).use { statement ->
+        statement.executeQuery().use { rows ->
+            check(rows.next()) { "last_insert_rowid() returned no row after update insert" }
+            rows.getLong("signal_id")
+        }
+    }
+}
 
 private fun Connection.findUpdateIdByKey(workflowId: WorkflowId, updateName: String, idempotencyKey: String): Long? =
     prepareStatement(SELECT_UPDATE_ID_BY_KEY).use { statement ->

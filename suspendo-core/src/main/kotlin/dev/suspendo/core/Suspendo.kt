@@ -311,6 +311,101 @@ public object Suspendo {
     }
 
     /**
+     * Update-with-start (design notes, D24 part 2): the same parameter list as
+     * [sendUpdate] plus the workflow **body** carried at the call site, answering one of
+     * the four [SendUpdateWithStartResult] outcomes decided by the target's header state
+     * in one journal transaction ([UpdateJournal.sendUpdateWithStart]):
+     *
+     * - **No header** → `Started` — the run header was claimed and the update inserted
+     *   `PENDING` in one transaction, and **the caller's process runs [block]** as a
+     *   plain [workflow] call: the caller is the first worker (the `enqueueAndAwait`
+     *   caller-side posture; D1's no-registry rule means the poller cannot consult any
+     *   registry, so the start arm must carry the body). Because the just-inserted row
+     *   is the earliest `PENDING` candidate at [updateName], the body's first
+     *   `awaitUpdate` consumes it **synchronously in-process** — no poller round trip.
+     *   A body that later reaches an unresolved wait ends this call with a
+     *   [WorkflowYieldedException] like every worker invocation — nothing parks here.
+     * - **Header `RUNNING`** → `Buffered` — the update buffers exactly as [sendUpdate]
+     *   and the local body never runs; a racing second start reduces to this arm, so
+     *   two racing starts cannot double-run the body.
+     * - **Duplicate [idempotencyKey]** (once a header exists) → `Duplicate` — a retry
+     *   after a crash cannot double-start.
+     * - **Header terminal** → [SendUpdateWithStartResult.WorkflowAlreadyTerminal] — the
+     *   D17 rejection; reopen stays an operator act (`AdminWriteOps.retry`).
+     *
+     * The result is returned after the start arm's body finishes or yields; the
+     * `Started.handle` polls the durable reply the body (or a later wake) writes via
+     * [WorkflowContext.replyUpdate]. Fails fast with
+     * [UnsupportedOperationException] if [journal] does not implement [UpdateJournal].
+     *
+     * Structural exclusions (documented on [UpdateHandle]): never call this inside a
+     * workflow body — the carried body is a workflow invocation and the caller-side
+     * entry re-enters the journal outside any run (D1/D2).
+     */
+    // LongParameterList: sendUpdate's producer knobs plus the carried body — the D24
+    // signature; callers use named arguments (same rationale as sendUpdate).
+    @Suppress("LongParameterList")
+    public suspend inline fun <reified T> sendUpdateWithStart(
+        journal: Journal,
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: T?,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        expiresAt: Instant? = null,
+        noinline block: suspend WorkflowContext.() -> Unit,
+    ): SendUpdateWithStartResult = sendUpdateWithStart(
+        journal = journal,
+        workflowId = workflowId,
+        updateName = updateName,
+        payload = payload,
+        serializer = serializer(),
+        idempotencyKey = idempotencyKey,
+        codec = codec,
+        expiresAt = expiresAt,
+        block = block,
+    )
+
+    /**
+     * Explicit-serializer overload of [sendUpdateWithStart] (design notes, D7 + D24) for
+     * callers holding a [KSerializer] directly; the carried [block] semantics are the
+     * reified overload's.
+     */
+    // LongParameterList: explicit serializer plus the D24 producer knobs and the body.
+    @Suppress("LongParameterList")
+    public suspend fun <T> sendUpdateWithStart(
+        journal: Journal,
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: T?,
+        serializer: KSerializer<T>,
+        idempotencyKey: String? = null,
+        codec: StepCodec = JsonStepCodec(),
+        expiresAt: Instant? = null,
+        block: suspend WorkflowContext.() -> Unit,
+    ): SendUpdateWithStartResult {
+        require(updateName.isNotBlank()) { "updateName must not be blank" }
+        require(idempotencyKey == null || idempotencyKey.isNotBlank()) {
+            "idempotencyKey must not be blank when provided"
+        }
+        val updateJournal = journal as? UpdateJournal
+            ?: throw UnsupportedOperationException(
+                "this journal backend (${journal::class.qualifiedName}) does not implement UpdateJournal",
+            )
+        val encoded = codec.encode(payload, serializer)
+        val outcome = updateJournal.sendUpdateWithStart(workflowId, updateName, encoded, idempotencyKey, expiresAt)
+        // The start arm's body runs in the caller's process (D1: there is no registry a
+        // poller could consult) — this caller is the run's first worker. The just-inserted
+        // PENDING row is the earliest candidate at the name, so the body's first
+        // awaitUpdate consumes it synchronously in-process. A yielding body surfaces its
+        // WorkflowYieldedException here, after the start transaction committed.
+        if (outcome is SendUpdateWithStartResult.Started) {
+            workflow(workflowId, journal) { block() }
+        }
+        return outcome
+    }
+
+    /**
      * Enqueues a durable work item onto [queueName] carrying [payload] serialized via [codec]
      * (design notes, D7 + D18).
      *

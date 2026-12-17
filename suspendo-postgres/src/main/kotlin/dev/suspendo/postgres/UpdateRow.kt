@@ -1,8 +1,10 @@
 package dev.suspendo.postgres
 
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.SendUpdateWithStartResult
 import dev.suspendo.core.SignalStatus
 import dev.suspendo.core.SignalWaitStatus
+import dev.suspendo.core.StepStatus
 import dev.suspendo.core.UpdateHandle
 import dev.suspendo.core.UpdateJournal
 import dev.suspendo.core.UpdateReplyLookup
@@ -31,6 +33,19 @@ private val SELECT_UPDATE_ID_BY_KEY = """
     SELECT signal_id
     FROM $SIGNALS_TABLE_NAME
     WHERE workflow_id = ? AND signal_name = ? AND idempotency_key = ?
+""".trimIndent()
+
+/**
+ * The D24 start claim (the D16 exactly-once pattern): inserts the `RUNNING` run-header
+ * row only when none exists, answering whether **this transaction** created it — the
+ * arm decider of [PostgresUpdateStore.sendWithStart]. Like the schedule-tick claim this
+ * statement rides, the insert never resurrects a terminal verdict: a pruned id (no row)
+ * starts again, an existing header of any status conflicts to "not claimed".
+ */
+private val INSERT_WORKFLOW_HEADER_IF_ABSENT = """
+    INSERT INTO $WORKFLOW_TABLE_NAME (workflow_id, status, updated_at)
+    VALUES (?, '${StepStatus.RUNNING.name}', now())
+    ON CONFLICT (workflow_id) DO NOTHING
 """.trimIndent()
 
 private val RECORD_UPDATE_REPLY = """
@@ -79,21 +94,51 @@ internal object PostgresUpdateStore {
         if (connection.isTerminalWorkflow(write.workflowId)) {
             return SendUpdateResult.WorkflowAlreadyTerminal(write.workflowId)
         }
-        val insertedId = connection.prepareStatement(INSERT_UPDATE).use { statement ->
-            statement.setString(1, write.workflowId.value)
-            statement.setString(2, write.updateName)
-            statement.setString(3, write.idempotencyKey)
-            statement.setString(4, write.payload)
-            if (write.expiresAt != null) {
-                statement.setObject(5, OffsetDateTime.ofInstant(write.expiresAt, ZoneOffset.UTC))
-            } else {
-                statement.setNull(5, Types.TIMESTAMP_WITH_TIMEZONE)
-            }
-            statement.executeQuery().use { rows -> if (rows.next()) rows.getLong("signal_id") else null }
-        }
+        val insertedId = connection.insertUpdate(write)
         val updateId = insertedId
             ?: connection.findUpdateIdByKey(write.workflowId, write.updateName, checkNotNull(write.idempotencyKey))
         return toSendUpdateResult(updateId, insertedId != null, journal)
+    }
+
+    /**
+     * The D24 update-with-start transaction, in the fixed local order — terminal check →
+     * header claim → update insert:
+     *
+     * 1. the D17 terminal check verbatim answers the typed rejection without touching
+     *    the header (a start that observed a terminal header a tick before a prune
+     *    committed rejects here, and the re-invocation is a clean start);
+     * 2. the [D16][INSERT_WORKFLOW_HEADER_IF_ABSENT] claim — one transaction owns the
+     *    start, so a racing second start always conflicts and reduces below;
+     * 3. a claim loser re-reads the header in this transaction: a run that finalized
+     *    between the check and the claim still answers the typed rejection, never a
+     *    buffered row onto a dead run;
+     * 4. the update insert is the D19 statement unchanged (dedup rules unchanged): on
+     *    the claimed header every outcome is [SendUpdateWithStartResult.Started] — the
+     *    body runs regardless of a keyed dedup hit, since the claim already committed —
+     *    while a loser gets byte-for-byte [send] semantics
+     *    ([SendUpdateWithStartResult.Buffered] / [SendUpdateWithStartResult.Duplicate]).
+     */
+    internal fun sendWithStart(
+        connection: Connection,
+        journal: UpdateJournal,
+        write: PostgresSendUpdateWrite,
+    ): SendUpdateWithStartResult {
+        if (connection.isTerminalWorkflow(write.workflowId)) {
+            return SendUpdateWithStartResult.WorkflowAlreadyTerminal(write.workflowId)
+        }
+        val claimed = connection.insertWorkflowHeaderIfAbsent(write.workflowId)
+        if (!claimed && connection.isTerminalWorkflow(write.workflowId)) {
+            return SendUpdateWithStartResult.WorkflowAlreadyTerminal(write.workflowId)
+        }
+        val insertedId = connection.insertUpdate(write)
+        val updateId = insertedId
+            ?: connection.findUpdateIdByKey(write.workflowId, write.updateName, checkNotNull(write.idempotencyKey))
+        val handle = UpdateHandle(updateId, journal)
+        return when {
+            claimed -> SendUpdateWithStartResult.Started(updateId, handle)
+            insertedId != null -> SendUpdateWithStartResult.Buffered(updateId, handle)
+            else -> SendUpdateWithStartResult.Duplicate(updateId, handle)
+        }
     }
 
     /** First reply wins onto the resolved wait row; replays land on `ALREADY_REPLIED` untouched (D2/D19). */
@@ -146,6 +191,28 @@ private fun Connection.isTerminalWorkflow(workflowId: WorkflowId): Boolean =
         statement.executeQuery().use { rows ->
             rows.next() && rows.getString("status") in TERMINAL_WORKFLOW_STATUSES
         }
+    }
+
+/** The D24 claim: `executeUpdate() == 1` answers whether this transaction created the header. */
+private fun Connection.insertWorkflowHeaderIfAbsent(workflowId: WorkflowId): Boolean =
+    prepareStatement(INSERT_WORKFLOW_HEADER_IF_ABSENT).use { statement ->
+        statement.setString(1, workflowId.value)
+        statement.executeUpdate() == 1
+    }
+
+/** The D19 insert statement shared by [PostgresUpdateStore.send] and `sendWithStart`; `null` on a keyed dedup hit. */
+private fun Connection.insertUpdate(write: PostgresSendUpdateWrite): Long? =
+    prepareStatement(INSERT_UPDATE).use { statement ->
+        statement.setString(1, write.workflowId.value)
+        statement.setString(2, write.updateName)
+        statement.setString(3, write.idempotencyKey)
+        statement.setString(4, write.payload)
+        if (write.expiresAt != null) {
+            statement.setObject(5, OffsetDateTime.ofInstant(write.expiresAt, ZoneOffset.UTC))
+        } else {
+            statement.setNull(5, Types.TIMESTAMP_WITH_TIMEZONE)
+        }
+        statement.executeQuery().use { rows -> if (rows.next()) rows.getLong("signal_id") else null }
     }
 
 private fun Connection.findUpdateIdByKey(workflowId: WorkflowId, updateName: String, idempotencyKey: String): Long =

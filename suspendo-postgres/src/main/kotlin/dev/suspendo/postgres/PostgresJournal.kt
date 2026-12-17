@@ -21,6 +21,7 @@ import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SendSignalResult
 import dev.suspendo.core.SendUpdateResult
+import dev.suspendo.core.SendUpdateWithStartResult
 import dev.suspendo.core.SideEffectJournal
 import dev.suspendo.core.SideEffectRecord
 import dev.suspendo.core.SideEffectResolutionOps
@@ -855,6 +856,26 @@ public open class PostgresJournal(
         expiresAt: Instant?,
     ): SendUpdateResult = transactionWithPayload(dataSource, payload) { connection, payload ->
         PostgresUpdateStore.send(
+            connection,
+            this,
+            PostgresSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt),
+        )
+    }
+
+    /**
+     * Update-with-start (D24): the terminal check, the `RUNNING`-header claim, and the
+     * `PENDING` update insert in one [transactionWithPayload] — the started run's
+     * carried body is the caller's job (D1), never executed cross-process here.
+     */
+    @Suppress("LongParameterList") // overrides UpdateJournal.sendUpdateWithStart
+    override suspend fun sendUpdateWithStart(
+        workflowId: WorkflowId,
+        updateName: String,
+        payload: String?,
+        idempotencyKey: String?,
+        expiresAt: Instant?,
+    ): SendUpdateWithStartResult = transactionWithPayload(dataSource, payload) { connection, payload ->
+        PostgresUpdateStore.sendWithStart(
             connection,
             this,
             PostgresSendUpdateWrite(workflowId, updateName, payload, idempotencyKey, expiresAt),
