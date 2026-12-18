@@ -69,18 +69,21 @@ class SuspendoRuleSetConfigSpec : FunSpec({
         provider.shouldNotBeNull()
         val ruleSet = provider.instance(Config.empty)
         ruleSet.id shouldBe "suspendo"
-        ruleSet.rules.shouldHaveSize(1)
-        ruleSet.rules.single().ruleId shouldBe "NonDeterministicCallInWorkflow"
+        ruleSet.rules.shouldHaveSize(2)
+        ruleSet.rules[0].ruleId shouldBe "NonDeterministicCallInWorkflow"
+        ruleSet.rules[1].ruleId shouldBe "BlockingCallInWorkflow"
     }
 
-    test("rule is active by default and respects active=false") {
+    test("rules are active by default and respect active=false") {
         NonDeterministicCallInWorkflow(Config.empty).active.shouldBeTrue()
         NonDeterministicCallInWorkflow(TestConfig("active" to false)).active.shouldBeFalse()
+        BlockingCallInWorkflow(Config.empty).active.shouldBeTrue()
+        BlockingCallInWorkflow(TestConfig("active" to false)).active.shouldBeFalse()
 
         val bundled = yamlConfig("config/config.yml")
         val ruleSetConfig = bundled.subConfig(SuspendoRuleSetProvider.RULE_SET_ID)
-        val ruleFromBundled = NonDeterministicCallInWorkflow(ruleSetConfig)
-        ruleFromBundled.active.shouldBeTrue()
+        NonDeterministicCallInWorkflow(ruleSetConfig).active.shouldBeTrue()
+        BlockingCallInWorkflow(ruleSetConfig).active.shouldBeTrue()
     }
 
     test("ignoredCalls config suppresses matching calls by FQN or short suffix without hiding others") {
@@ -174,6 +177,61 @@ class SuspendoRuleSetConfigSpec : FunSpec({
                   warningsAsErrors: true
                 suspendo:
                   NonDeterministicCallInWorkflow:
+                    active: false
+            """.trimIndent(),
+        )
+        disabledMessages.shouldBeEmpty()
+    }
+
+    test("end-to-end detekt engine flags runBlocking in a workflow body and respects BlockingCallInWorkflow config") {
+        val fixture = """
+            package example
+
+            import kotlinx.coroutines.runBlocking
+
+            suspend fun orderWorkflow() {
+                Suspendo.workflow(id, journal) {
+                    runBlocking { step("charge") { } }
+                    step("persist") { }
+                }
+            }
+        """.trimIndent()
+
+        val defaultMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+            """.trimIndent(),
+        )
+        defaultMessages.shouldHaveSize(1)
+        defaultMessages.single().shouldContain("kotlinx.coroutines.runBlocking")
+        defaultMessages.single().shouldContain("deadlock")
+
+        val ignoredRunBlockingMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+                suspendo:
+                  BlockingCallInWorkflow:
+                    active: true
+                    ignoredCalls:
+                      - runBlocking
+            """.trimIndent(),
+        )
+        ignoredRunBlockingMessages.shouldBeEmpty()
+
+        val disabledMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+                suspendo:
+                  BlockingCallInWorkflow:
                     active: false
             """.trimIndent(),
         )

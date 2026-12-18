@@ -3,3 +3,6 @@ suspendo:
   NonDeterministicCallInWorkflow:
     active: true
     ignoredCalls: []
+  BlockingCallInWorkflow:
+    active: true
+    ignoredCalls: []
