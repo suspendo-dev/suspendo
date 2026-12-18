@@ -2,6 +2,7 @@ package dev.suspendo.console
 
 import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueSpec
+import kotlin.time.Duration as KotlinDuration
 
 /**
  * Configuration of the [SuspendoConsole] plugin:
@@ -45,4 +46,18 @@ public class ConsoleConfig {
      * empty list renders the empty state.
      */
     public val queueSpecs: MutableList<QueueSpec<*>> = mutableListOf()
+
+    /**
+     * The host-declared `maxKeyAge` guardrail the Side effects page marks its
+     * aged keys against (design notes D25 slice 6). The engine's `maxKeyAge`
+     * is a per-call knob declared at each `sideEffect { ... }` call site and is
+     * not persisted on the journal row, so the console cannot read it back —
+     * the host declares here the oldest intent age its side-effect keys accept
+     * (the smallest `maxKeyAge` its call sites use, or the one they share).
+     * Unknown-outcome keys older than this — and keys without a recorded
+     * creation time, which the engine treats the same way — are called out in
+     * the list. `null` (default) renders ages with no callout. Must be
+     * positive and finite when provided (the install fails fast otherwise).
+     */
+    public var sideEffectMaxKeyAge: KotlinDuration? = null
 }
