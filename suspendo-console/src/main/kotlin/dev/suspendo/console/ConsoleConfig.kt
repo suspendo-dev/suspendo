@@ -45,4 +45,13 @@ public class ConsoleConfig {
      * empty list renders the empty state.
      */
     public val queueSpecs: MutableList<QueueSpec<*>> = mutableListOf()
+
+    /**
+     * The opt-in typed result peek registrations (design notes D25 surface 4,
+     * issue #299) — the Run detail page's `(stepName, KSerializer)` domain,
+     * served through `Suspendo.readStepResult`. Empty by default: without a
+     * registration the detail page renders exactly the payload-less step rows
+     * it always did; the console never browses raw payloads.
+     */
+    public val stepPeeks: MutableList<StepResultPeek> = mutableListOf()
 }
