@@ -4,14 +4,21 @@
 
 package dev.suspendo.console
 
+import dev.suspendo.core.AdminWriteOps
+import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.Journal
+import dev.suspendo.core.PayloadDecodeException
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSnapshot
 import dev.suspendo.core.RunSummary
+import dev.suspendo.core.StepRef
 import dev.suspendo.core.StepStatus
+import dev.suspendo.core.Suspendo
 import dev.suspendo.core.WorkflowId
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.html.respondHtml
+import io.ktor.server.request.receiveParameters
 import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import kotlinx.html.ButtonType
@@ -24,6 +31,7 @@ import kotlinx.html.button
 import kotlinx.html.form
 import kotlinx.html.h1
 import kotlinx.html.h2
+import kotlinx.html.hiddenInput
 import kotlinx.html.input
 import kotlinx.html.label
 import kotlinx.html.option
@@ -35,6 +43,7 @@ import kotlinx.html.td
 import kotlinx.html.th
 import kotlinx.html.thead
 import kotlinx.html.tr
+import kotlinx.serialization.KSerializer
 
 private const val RUNS_PATH = "runs"
 
@@ -42,6 +51,9 @@ private const val RUNS_PATH = "runs"
 private const val RUN_DETAIL_PATH = "runs/{workflowId}"
 
 private const val RUN_ID_PARAM = "workflowId"
+
+/** The form field naming which run action a detail-page form post applies. */
+private const val ACTION_PARAM = "action"
 
 /**
  * The listing pages' page-size ceiling (design notes D25): the configured
@@ -83,14 +95,17 @@ internal val runsListingPage = ConsolePage(
 )
 
 /**
- * The run detail page (design notes D25 slice 2, issue #298): the D24
- * [RunQuery.queryRun] snapshot rendered whole — the run header, the
- * payload-less step rows (with `schemaHash`), the `SCHEDULED` timers, and the
- * open waits — with the two honest states: a `null` snapshot (no header and no
- * child rows) renders the never-started not-found page, and a journal without
+ * The run detail page (design notes D25 slices 2–3, issues #298/#299): the D24
+ * [RunQuery.queryRun] snapshot rendered whole — with the two honest states (a
+ * `null` snapshot renders the never-started not-found page; a journal without
  * `RunQuery` answers the registry's 501-equivalent notice before this handler
- * runs. Read-only: no action forms (slice 3), and the read never touches the
- * header (D24's no-guarded-touch rule), stated on the page itself.
+ * runs) — plus the slice-3 surfaces: the opt-in typed result peek column on
+ * the steps table, and the retry/kill forms over [AdminWriteOps], answered
+ * 303-back-to-self with the typed outcome as the flash (post/redirect/get).
+ * The snapshot read never touches the header (D24's no-guarded-touch rule);
+ * the forms are explicit operator writes, rendered only when the journal
+ * backs them (never a button it cannot back), and a hand-addressed post
+ * without the capability answers the admin write routes' 501 posture.
  */
 internal val runDetailPage = ConsolePage(
     id = "run",
@@ -105,10 +120,84 @@ internal val runDetailPage = ConsolePage(
         if (snapshot == null) {
             respondHtml(HttpStatusCode.NotFound) { consoleLayout(context) { renderNeverStarted(context, id) } }
         } else {
-            respondHtml { consoleLayout(context) { renderSnapshot(context, snapshot) } }
+            val peeks = stepPeekAnswers(context, snapshot)
+            respondHtml { consoleLayout(context) { renderSnapshot(context, snapshot, peeks) } }
+        }
+    },
+    handlePost = { context ->
+        val id = WorkflowId(requireNotNull(parameters[RUN_ID_PARAM]) { "the route provides the workflow id segment" })
+        val writeOps = context.journal as? AdminWriteOps
+        if (writeOps == null) {
+            respondHtml(HttpStatusCode.NotImplemented) {
+                consoleLayout(context) {
+                    h1 { +"Run ${id.value}" }
+                    p {
+                        +("This form needs a journal implementing dev.suspendo.core.AdminWriteOps — " +
+                            "the bound journal does not provide it.")
+                    }
+                }
+            }
+        } else {
+            val form = receiveParameters()
+            val flash = when (form["action"]) {
+                "retry" -> runActionFlash(id, applied = "retried") { writeOps.retry(id) }
+                "kill" -> runActionFlash(id, applied = "killed") { writeOps.kill(id) }
+                else -> "unsupported run action '${form["action"].orEmpty()}'"
+            }
+            respondSeeOther(runDetailHref(context, id), flash = flash)
         }
     },
 )
+
+/**
+ * One registered step's precomputed peek answer — the exact text the opt-in
+ * Result column renders (the decoded value, the `PayloadDecodeException`'s
+ * drift message, or the honest not-completed/valueless states). `null` (no
+ * map entry) means the step carries no [StepResultPeek] registration and
+ * stays payload-less — the honest default.
+ */
+internal data class StepPeekAnswer(val text: String)
+
+/**
+ * Computes the peek answers for the snapshot's registered step rows via
+ * `Suspendo.readStepResult` — the suspend reads happen here, in the handler,
+ * so the renderer stays pure (the queues page's precomputed-summary shape).
+ * A non-`COMPLETED` row answers without touching the journal: there is no
+ * completed record to read.
+ */
+private suspend fun stepPeekAnswers(context: ConsoleContext, snapshot: RunSnapshot): Map<String, StepPeekAnswer> =
+    snapshot.steps.mapNotNull { row ->
+        val peek = context.stepPeeks.firstOrNull { it.stepName == row.name } ?: return@mapNotNull null
+        if (row.status != StepStatus.COMPLETED) return@mapNotNull row.name to StepPeekAnswer("not completed")
+        row.name to readPeek(context.journal, StepRef(snapshot.workflowId, row.name), peek)
+    }.toMap()
+
+// Any? is the honest projection: the registered serializer is exactly this
+// step's result type — the peek only renders the decoded value's text, never
+// re-serializes or reshapes it.
+@Suppress("UNCHECKED_CAST")
+private suspend fun readPeek(journal: Journal, ref: StepRef, peek: StepResultPeek): StepPeekAnswer = try {
+    val serializer = peek.serializer as KSerializer<Any?>
+    Suspendo.readStepResult(journal, ref.workflowId, ref.name, serializer)
+        ?.let { StepPeekAnswer(it.toString()) } ?: StepPeekAnswer("completed without a value")
+} catch (e: PayloadDecodeException) {
+    StepPeekAnswer(requireNotNull(e.message) { "PayloadDecodeException always carries a message" })
+}
+
+/**
+ * Maps [AdminWriteOps]'s typed outcomes 1:1 onto the flash — the Ktor admin
+ * write routes' mapping: `NOT_FOUND` → the route's 404 wording, `LIVE_LEASE`
+ * → its 409 wording. No silent success: a refused mutation names its reason.
+ */
+private suspend fun runActionFlash(
+    id: WorkflowId,
+    applied: String,
+    op: suspend () -> AdminWriteResult,
+): String = when (op()) {
+    AdminWriteResult.ACCEPTED -> "run '${id.value}' $applied"
+    AdminWriteResult.NOT_FOUND -> "no run with workflow id '${id.value}'"
+    AdminWriteResult.LIVE_LEASE -> "run '${id.value}' currently holds a live lease"
+}
 
 /** What one render of the runs listing shows — the handler's computed slice. */
 // LongParameterList: one view bundle is what the listing's renderer reads —
@@ -216,17 +305,41 @@ private fun FlowContent.renderNeverStarted(context: ConsoleContext, id: Workflow
     p { a(href = runsHref(context)) { +"Back to the runs list" } }
 }
 
-private fun FlowContent.renderSnapshot(context: ConsoleContext, snapshot: RunSnapshot) {
+private fun FlowContent.renderSnapshot(
+    context: ConsoleContext,
+    snapshot: RunSnapshot,
+    peeks: Map<String, StepPeekAnswer>,
+) {
     h1 { +"Run ${snapshot.workflowId.value}" }
     p(classes = "note") {
-        +("Read-only — this page never touches the run's header (design note D24's no-guarded-touch rule): viewing a " +
-            "run never moves its retention clock. Run actions land in the console's next slice.")
+        +("The snapshot read never touches the run's header (design note D24's no-guarded-touch rule): viewing a run " +
+            "never moves its retention clock. The forms below are explicit operator writes — retry and kill over " +
+            "AdminWriteOps, the Ktor admin write routes' typed outcomes rendered as the flash.")
     }
     renderHeaderSection(snapshot)
-    renderStepsSection(snapshot)
+    renderStepsSection(context, snapshot, peeks)
     renderTimersSection(snapshot)
     renderWaitsSection(snapshot)
+    renderRunActions(context, snapshot.workflowId)
     p { a(href = runsHref(context)) { +"Back to the runs list" } }
+}
+
+/**
+ * The run actions (design notes D25 surface 3): retry and kill as plain forms
+ * posting to this page's own path — rendered only when the bound journal
+ * implements [AdminWriteOps]; the console never shows a button it cannot back.
+ */
+private fun FlowContent.renderRunActions(context: ConsoleContext, id: WorkflowId) {
+    if (context.journal !is AdminWriteOps) return
+    h2 { +"Run actions" }
+    form(action = runDetailHref(context, id), method = FormMethod.post) {
+        hiddenInput(name = ACTION_PARAM) { attributes["value"] = "retry" }
+        button(type = ButtonType.submit) { +"Retry run" }
+    }
+    form(action = runDetailHref(context, id), method = FormMethod.post) {
+        hiddenInput(name = ACTION_PARAM) { attributes["value"] = "kill" }
+        button(type = ButtonType.submit) { +"Kill run" }
+    }
 }
 
 private fun FlowContent.renderHeaderSection(snapshot: RunSnapshot) {
@@ -241,12 +354,22 @@ private fun FlowContent.renderHeaderSection(snapshot: RunSnapshot) {
     }
 }
 
-private fun FlowContent.renderStepsSection(snapshot: RunSnapshot) {
+/**
+ * The steps table: the D24 payload-less rows, plus — only when the host
+ * registered any [StepResultPeek] — the opt-in Result column; unregistered
+ * steps stay payload-less ("—"), exactly as before.
+ */
+private fun FlowContent.renderStepsSection(
+    context: ConsoleContext,
+    snapshot: RunSnapshot,
+    peeks: Map<String, StepPeekAnswer>,
+) {
     h2 { +"Steps" }
     if (snapshot.steps.isEmpty()) {
         p { +"No journaled steps." }
         return
     }
+    val peekColumn = context.stepPeeks.isNotEmpty()
     table {
         thead {
             tr {
@@ -257,6 +380,7 @@ private fun FlowContent.renderStepsSection(snapshot: RunSnapshot) {
                 th { +"Error" }
                 th { +"Schema hash" }
                 th { +"Updated at" }
+                if (peekColumn) th { +"Result" }
             }
         }
         tbody {
@@ -269,10 +393,16 @@ private fun FlowContent.renderStepsSection(snapshot: RunSnapshot) {
                     td { +(row.errorMessage ?: "—") }
                     td { +(row.schemaHash ?: "pre-guardrail") }
                     td { +(row.updatedAt?.toString() ?: "—") }
+                    if (peekColumn) renderPeekCell(peeks[row.name])
                 }
             }
         }
     }
+}
+
+/** One step row's Result cell — the precomputed peek answer, or "—" when the step carries no registration. */
+private fun TR.renderPeekCell(answer: StepPeekAnswer?) {
+    td { +(answer?.text ?: "—") }
 }
 
 private fun FlowContent.renderTimersSection(snapshot: RunSnapshot) {
