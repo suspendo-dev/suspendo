@@ -149,6 +149,45 @@ class PostgresQueueMigrationRerunnabilitySpec : FunSpec({
                 }
             }
         }
+
+        test("V13 applies cleanly a second time and the pause flag survives a flag write") {
+            TestPostgres.withConnection { connection ->
+                connection.createStatement().use { statement ->
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_queue_pause_rerun CASCADE")
+                    statement.execute("CREATE SCHEMA suspendo_queue_pause_rerun")
+                    statement.execute("SET search_path TO suspendo_queue_pause_rerun")
+
+                    // first apply: the controls table lands
+                    apply(statement, "db/V13__queue_pause.sql")
+
+                    // an operator pause write committed between the two applies:
+                    // the replayed apply must keep it (a clean no-op, not a reset)
+                    statement.execute(
+                        "INSERT INTO suspendo_queue_controls (queue_name, paused) VALUES ('jobs', true)",
+                    )
+
+                    // second apply: a replayed chain must be a clean no-op
+                    apply(statement, "db/V13__queue_pause.sql")
+
+                    // the converged schema: one controls table, one flag — still paused
+                    statement.executeQuery(
+                        "SELECT count(*) FROM information_schema.tables " +
+                            "WHERE table_schema = 'suspendo_queue_pause_rerun' AND table_name = 'suspendo_queue_controls'",
+                    ).use { rs ->
+                        check(rs.next())
+                        rs.getInt(1) shouldBe 1
+                    }
+                    statement.executeQuery(
+                        "SELECT paused FROM suspendo_queue_controls WHERE queue_name = 'jobs'",
+                    ).use { rs ->
+                        check(rs.next())
+                        rs.getBoolean("paused") shouldBe true
+                    }
+
+                    statement.execute("DROP SCHEMA IF EXISTS suspendo_queue_pause_rerun CASCADE")
+                }
+            }
+        }
     }
 })
 

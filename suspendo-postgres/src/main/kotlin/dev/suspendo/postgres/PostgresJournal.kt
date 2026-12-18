@@ -91,6 +91,9 @@ public const val RUN_FENCE_DDL_RESOURCE: String = "db/V11__run_fence.sql"
 /** Classpath location of the V12 DDL adding the step journal's schema-hash column (D10 v2, issue #267); apply after V1. */
 public const val SCHEMA_HASH_DDL_RESOURCE: String = "db/V12__add_step_schema_hash.sql"
 
+/** Classpath location of the V13 DDL adding the queue pause controls table (issue #291); apply after V12. */
+public const val QUEUE_PAUSE_DDL_RESOURCE: String = "db/V13__queue_pause.sql"
+
 /** Name of the timer journal table created by [JOURNAL_DDL_RESOURCE] (design notes, D4). */
 internal const val TIMER_TABLE_NAME: String = "suspendo_timer_journal"
 
@@ -1051,6 +1054,27 @@ public open class PostgresJournal(
     /** Returns a terminal FAILED/DEAD item to PENDING at the FIFO tail (issue #122). */
     override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = transaction(dataSource) { connection ->
         PostgresQueueStore.requeueItem(connection, itemId)
+    }
+
+    /**
+     * Pauses claiming in [queueName] — the dispatch gate inside [claimNextItem]
+     * (issue #291): the pause writes under the claim path's per-queue advisory lock,
+     * so no claim reads a stale flag; enqueue stays unbounded.
+     */
+    override suspend fun pauseQueue(queueName: String): Boolean = transaction(dataSource) { connection ->
+        PostgresQueueStore.pauseQueue(connection, queueName)
+    }
+
+    /** Clears [queueName]'s pause flag so claiming resumes (issue #291). */
+    override suspend fun resumeQueue(queueName: String): Boolean = transaction(dataSource) { connection ->
+        PostgresQueueStore.resumeQueue(connection, queueName)
+    }
+
+    /** The persisted pause flag read — an absent control row reads as not paused (issue #291). */
+    override suspend fun isQueuePaused(queueName: String): Boolean = withContext(Dispatchers.IO) {
+        dataSource.connection.use { connection ->
+            PostgresQueueStore.isPaused(connection, queueName)
+        }
     }
 
     /** Bounded per-status item count for gauges and admin listings (issue #122). */

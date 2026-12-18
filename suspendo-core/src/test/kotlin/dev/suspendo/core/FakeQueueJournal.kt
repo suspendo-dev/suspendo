@@ -88,6 +88,8 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         maxLaunchesPerSecond: Int?,
     ): QueueItemRecord? {
         val now = Instant.now()
+        // The pause gate (issue #291): a paused queue claims nothing.
+        if (pausedQueues[queueName] == true) return null
         val gated = countActiveRunning(queueName) >= maxConcurrency || rateGateFull(queueName, now, maxLaunchesPerSecond)
         val next = if (gated) {
             null
@@ -109,6 +111,24 @@ internal open class FakeQueueJournal : Journal, QueueJournal {
         items[claimed.itemId] = claimed
         return claimed
     }
+
+    // The pause gate (issue #291): same shape as the real backends — judged inside the
+    // claim, `false` for a queue the fake holds no trace of.
+    private val pausedQueues = mutableMapOf<String, Boolean>()
+
+    override suspend fun pauseQueue(queueName: String): Boolean {
+        if (!pausedQueues.containsKey(queueName) && items.values.none { it.queueName == queueName }) return false
+        pausedQueues[queueName] = true
+        return true
+    }
+
+    override suspend fun resumeQueue(queueName: String): Boolean {
+        if (!pausedQueues.containsKey(queueName) && items.values.none { it.queueName == queueName }) return false
+        pausedQueues[queueName] = false
+        return true
+    }
+
+    override suspend fun isQueuePaused(queueName: String): Boolean = pausedQueues[queueName] == true
 
     private fun countActiveRunning(queueName: String): Int =
         items.values.count { it.queueName == queueName && it.status == QueueItemStatus.RUNNING }
