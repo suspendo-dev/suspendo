@@ -1,12 +1,14 @@
 package dev.suspendo.console
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueSpec
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.html.respondHtml
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
+import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlin.reflect.KClass
 import kotlinx.html.FlowContent
@@ -48,6 +50,13 @@ internal class ConsoleContext(
     /** The console's page registry; the navigation renders from it. */
     val pages: List<ConsolePage>,
 
+    /**
+     * The registered queue-spec domain ([ConsoleConfig.queueSpecs]) the Queues
+     * page binds its per-spec summary to — the same host-declared list the
+     * admin `GET {basePath}/queues` summary is built from.
+     */
+    val queueSpecs: List<QueueSpec<*>> = emptyList(),
+
     /** The one-shot message carried on this request's URL, if any. */
     val flash: String? = null,
 ) {
@@ -59,7 +68,7 @@ internal class ConsoleContext(
 
     /** The same context with the request's flash message attached. */
     fun withFlash(message: String?): ConsoleContext =
-        ConsoleContext(basePath, journal, pageSize, pages, message)
+        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, message)
 }
 
 /**
@@ -95,6 +104,14 @@ internal class ConsolePage(
      * [respondSeeOther]. Only invoked when the capability is present.
      */
     val handle: suspend ApplicationCall.(ConsoleContext) -> Unit,
+
+    /**
+     * The page's form-post handler — a `<form method="post">` to the page's own
+     * path, answered through [respondSeeOther] (post/redirect/get). `null`
+     * mounts no post route; a present handler is gated by the same capability
+     * check as [handle].
+     */
+    val handlePost: (suspend ApplicationCall.(ConsoleContext) -> Unit)? = null,
 ) {
     /** Whether the bound journal provides this page's capability. */
     fun availableOn(journal: Journal): Boolean =
@@ -112,8 +129,8 @@ private val consoleHome = ConsolePage(
     },
 )
 
-/** The console's page registry — the home shell until the later slices land. */
-internal val defaultConsolePages: List<ConsolePage> = listOf(consoleHome)
+/** The console's page registry — the home shell plus the slices landed so far. */
+internal val defaultConsolePages: List<ConsolePage> = listOf(consoleHome, consoleQueuesPage)
 
 /**
  * Mounts the console's routes ([ConsoleContext.pages] through the
@@ -136,10 +153,29 @@ private fun Route.consolePage(context: ConsoleContext, page: ConsolePage) {
         if (page.availableOn(pageContext.journal)) {
             page.handle(call, pageContext)
         } else {
-            call.respondHtml(HttpStatusCode.NotImplemented) {
-                consoleLayout(pageContext) { capabilityNotice(page) }
+            call.respondCapabilityNotice(pageContext, page)
+        }
+    }
+    page.handlePost?.let { handler ->
+        post(context.href(page)) {
+            val pageContext = context.withFlash(call.flashMessage())
+            if (page.availableOn(pageContext.journal)) {
+                handler(call, pageContext)
+            } else {
+                call.respondCapabilityNotice(pageContext, page)
             }
         }
+    }
+}
+
+/**
+ * The capability-missing notice answered with HTTP 501 — the admin routes'
+ * response, in the console's HTML shape. Shared by the page's get and post
+ * routes.
+ */
+private suspend fun ApplicationCall.respondCapabilityNotice(context: ConsoleContext, page: ConsolePage) {
+    respondHtml(HttpStatusCode.NotImplemented) {
+        consoleLayout(context) { capabilityNotice(page) }
     }
 }
 
@@ -152,6 +188,9 @@ nav ul { display: flex; gap: 1rem; list-style: none; margin: 0; padding: 0; }
 nav a { color: #f9fafb; text-decoration: none; }
 main { padding: 1rem; }
 .flash { background: #ecfdf5; border: 1px solid #10b981; margin: 1rem; padding: 0.5rem 1rem; }
+table { border-collapse: collapse; margin: 0.5rem 0; }
+th, td { border: 1px solid #d1d5db; padding: 0.25rem 0.75rem; text-align: left; }
+td form { display: inline; margin: 0; }
 """
 
 /**

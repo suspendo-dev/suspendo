@@ -1,6 +1,7 @@
 package dev.suspendo.console
 
 import dev.suspendo.core.Journal
+import dev.suspendo.core.QueueSpec
 
 /**
  * Configuration of the [SuspendoConsole] plugin:
@@ -33,4 +34,15 @@ public class ConsoleConfig {
      * cap at 500 (the queue-items route's limits, design notes D25).
      */
     public var pageSize: Int = 50
+
+    /**
+     * The host's registered queue specs — the Queues page's spec domain (design
+     * notes D25 slice 4). The console is deliberately independent of
+     * `install(Suspendo)`, so the host declares here the same [QueueSpec]s it
+     * registered on the queue poller — this list is the console's
+     * `SuspendoQueueSpecs`-equivalent, the domain the admin `GET {basePath}/queues`
+     * summary is built from. One summary row renders per declared spec; an
+     * empty list renders the empty state.
+     */
+    public val queueSpecs: MutableList<QueueSpec<*>> = mutableListOf()
 }
