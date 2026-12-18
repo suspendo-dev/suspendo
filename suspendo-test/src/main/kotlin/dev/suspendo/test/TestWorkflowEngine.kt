@@ -177,6 +177,7 @@ public class WorkflowRun internal constructor(
      * Runs or replays one write-ahead side effect (design notes D12) through the real
      * [Suspendo.workflow] engine so [simulateCrash] inside [block] leaves the persisted
      * intent in [TestWorkflowEngine.journal] and triggers replay on a fresh incarnation.
+     * `isOutcomeKnownFailed` mirrors [dev.suspendo.core.WorkflowContext.sideEffect] (issue #290).
      */
     // LongParameterList: mirrors WorkflowContext.sideEffect so test workflows share the exact API shape.
     @Suppress("LongParameterList")
@@ -187,10 +188,11 @@ public class WorkflowRun internal constructor(
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         maxKeyAge: KotlinDuration? = null,
+        isOutcomeKnownFailed: (Throwable) -> Boolean = { false },
         block: suspend (persistedKey: String) -> String?,
     ): String? = try {
         Suspendo.workflow(workflowId, engine.journal, engine.clock) {
-            sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry, maxKeyAge) { persistedKey ->
+            sideEffect(name, idempotencyKey, onUnknownOutcome, timeout, retry, maxKeyAge, isOutcomeKnownFailed) { persistedKey ->
                 try {
                     block(persistedKey)
                 } catch (crash: SimulatedCrashException) {

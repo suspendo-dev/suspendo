@@ -307,15 +307,27 @@ public class WorkflowContext internal constructor(
      *   expired remote key.
      * - `FAILED` → throws [SideEffectFailedException] without re-running [block].
      *
+     * Known-failed outcomes (issue #290): when [block] throws and [isOutcomeKnownFailed]
+     * matches the failure under [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION], the
+     * engine commits [SideEffectStatus.FAILED] via [SideEffectJournal.failSideEffect] and
+     * throws [SideEffectFailedException] instead of escalating — the caller has declared the
+     * outcome definitively known (the remote state is settled), so the record ends terminal
+     * and replays keep failing with the same exception. The predicate is consulted only for
+     * a deterministic body failure — never an engine timeout (the remote outcome is unknown
+     * by definition), never a cancellation, and not on replay of an `INTENT_RECORDED` row
+     * (nothing in-process to classify) — and it is out of scope under
+     * [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY] entirely. Defaults to `{ false }`: without
+     * a predicate, every failure escalates exactly as before.
+     *
      * Fails fast with [UnsupportedOperationException] if the backing [Journal] does not
      * implement [SideEffectJournal], with [IllegalArgumentException] if [idempotencyKey] is
      * blank, [maxKeyAge] is non-positive, or [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION]
      * is combined with `retry.maxAttempts > 1`, and with [DuplicateStepException] if [name]
      * collides with another step or side effect in this invocation.
      */
-    // LongParameterList: idempotencyKey, onUnknownOutcome, timeout, retry, and maxKeyAge are
-    // independent opt-in knobs of a durable side effect (D12); defaults keep the
-    // plain `sideEffect(name, idempotencyKey) { ... }` call site concise.
+    // LongParameterList: idempotencyKey, onUnknownOutcome, timeout, retry, maxKeyAge, and
+    // isOutcomeKnownFailed are independent opt-in knobs of a durable side effect (D12);
+    // defaults keep the plain `sideEffect(name, idempotencyKey) { ... }` call site concise.
     @Suppress("LongParameterList")
     public suspend fun sideEffect(
         name: String,
@@ -324,6 +336,7 @@ public class WorkflowContext internal constructor(
         timeout: KotlinDuration = KotlinDuration.INFINITE,
         retry: RetryPolicy = RetryPolicy.none,
         maxKeyAge: KotlinDuration? = null,
+        isOutcomeKnownFailed: (Throwable) -> Boolean = { false },
         block: suspend (persistedKey: String) -> String?,
     ): String? {
         require(idempotencyKey.isNotBlank()) { "idempotencyKey must not be blank" }
@@ -352,6 +365,7 @@ public class WorkflowContext internal constructor(
                 timeout = timeout,
                 retry = retry,
                 maxKeyAge = maxKeyAge,
+                isOutcomeKnownFailed = isOutcomeKnownFailed,
                 delayFn = delayFn,
             ),
             guard = guard,

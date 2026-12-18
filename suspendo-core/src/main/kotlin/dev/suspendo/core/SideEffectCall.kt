@@ -19,6 +19,7 @@ internal data class SideEffectCall(
     val timeout: KotlinDuration,
     val retry: RetryPolicy,
     val maxKeyAge: KotlinDuration?,
+    val isOutcomeKnownFailed: (Throwable) -> Boolean = { false },
     val delayFn: suspend (KotlinDuration) -> Unit,
 )
 
@@ -35,7 +36,10 @@ internal data class SideEffectCall(
  * - `FAILED` throws [SideEffectFailedException];
  * - `INTENT_RECORDED` fails closed under [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION]
  *   when already present (`created = false`) or on any non-cancellation failure/timeout, or
- *   re-executes with the canonical persisted key under [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY].
+ *   re-executes with the canonical persisted key under [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY];
+ * - a body failure matching [WorkflowContext.sideEffect]'s `isOutcomeKnownFailed` (issue #290)
+ *   commits the `FAILED` verdict via [SideEffectJournal.failSideEffect] and throws
+ *   [SideEffectFailedException] instead of escalating to manual resolution.
  */
 internal suspend fun executeSideEffect(
     call: SideEffectCall,
@@ -107,7 +111,7 @@ private suspend fun dispatchIntent(
                 return result.payload
             }
             is AttemptOutcome.Failed -> {
-                causes += handleAttemptFailure(call, persistedKey, result.failure, result.kind)
+                causes += handleAttemptFailure(call, guard, persistedKey, result.failure, result.kind)
                 if (attempt < call.retry.maxAttempts) {
                     call.delayFn(call.retry.delayAfter(attempt))
                 }
@@ -119,24 +123,60 @@ private suspend fun dispatchIntent(
 
 /**
  * Classifies one failed side-effect attempt: rethrows external cancellation / yield
- * unchanged (D9), wraps any non-cancellation failure into [SideEffectOutcomeUnknownException]
- * under [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION], or returns the effective
- * failure for retry accounting under [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY].
+ * unchanged (D9), or under [SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION] either
+ * records the known-failed verdict and throws [SideEffectFailedException] when the call's
+ * [WorkflowContext.sideEffect] `isOutcomeKnownFailed` predicate matches the body failure
+ * (issue #290 — consulted only for [AttemptOutcome.FailureKind.BODY_FAILURE], never an
+ * engine timeout, whose remote outcome stays unknown by definition, and never a
+ * cancellation, which [classifyFailure] has already rethrown), or wraps any other
+ * non-cancellation failure into [SideEffectOutcomeUnknownException]; under
+ * [SideEffectRecoveryPolicy.IDEMPOTENT_RETRY] returns the effective failure for retry
+ * accounting, predicate out of scope.
  */
-// LongParameterList: private classifier threading the call's knobs plus the attempt's
-// failure kind — one caller, named arguments at the call site.
+// LongParameterList: private classifier threading the call's knobs, the replay guard for
+// the known-failed verdict write, plus the attempt's failure kind — one caller, named
+// arguments at the call site.
 @Suppress("LongParameterList")
 private suspend fun handleAttemptFailure(
     call: SideEffectCall,
+    guard: ReplayGuard,
     persistedKey: String,
     failure: Throwable,
     kind: AttemptOutcome.FailureKind,
 ): Throwable {
     val effectiveFailure = classifyFailure(failure, call.ref, call.timeout, kind) ?: throw failure
-    if (call.onUnknownOutcome == SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION) {
-        throw SideEffectOutcomeUnknownException(call.ref.workflowId, call.ref.name, persistedKey, cause = effectiveFailure)
+    if (call.onUnknownOutcome != SideEffectRecoveryPolicy.FAIL_WITH_MANUAL_RESOLUTION) {
+        return effectiveFailure
     }
-    return effectiveFailure
+    if (kind == AttemptOutcome.FailureKind.BODY_FAILURE && call.isOutcomeKnownFailed(effectiveFailure)) {
+        recordKnownFailed(call, guard, persistedKey, effectiveFailure)
+    }
+    throw SideEffectOutcomeUnknownException(call.ref.workflowId, call.ref.name, persistedKey, cause = effectiveFailure)
+}
+
+/**
+ * Commits the guarded known-failed verdict (issue #290) and throws
+ * [SideEffectFailedException] — never returns. Guarded like every journaled
+ * write (D20): the body definitively failed before any recorded outcome, a
+ * prune committing under the guard aborts this write, and the surviving
+ * `INTENT_RECORDED` row stays the D12 evidence.
+ */
+// LongParameterList: private verdict writer threading the call, the replay guard, the
+// persisted key, and the classified failure — one caller, named arguments at the call site.
+@Suppress("LongParameterList")
+private suspend fun recordKnownFailed(
+    call: SideEffectCall,
+    guard: ReplayGuard,
+    persistedKey: String,
+    failure: Throwable,
+): Nothing {
+    guard.access { call.journal.failSideEffect(call.ref, failure.message) }
+    throw SideEffectFailedException(
+        workflowId = call.ref.workflowId,
+        stepName = call.ref.name,
+        idempotencyKey = persistedKey,
+        errorMessage = failure.message,
+    )
 }
 
 /**
