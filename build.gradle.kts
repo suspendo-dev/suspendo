@@ -21,11 +21,16 @@ plugins {
 // Publishable modules. `suspendo-test` joins as the 9th artifact (#125):
 // the testkit is consumer-facing (docs/testkit.md) and its API is carried
 // by the contract-spec abstract classes, stable since M1.
+// `suspendo-console` joins as the 10th (D25, issue #297): the opt-in web
+// console is "a separate published artifact nobody downloads until they
+// opt in", and its one new dependency (ktor-server-html-builder) stays on
+// the console module alone.
 val publishedModules = setOf(
     "suspendo-core",
     "suspendo-postgres",
     "suspendo-sqlite",
     "suspendo-ktor",
+    "suspendo-console",
     "suspendo-micrometer",
     "suspendo-spring",
     "suspendo-spring-boot-starter",
