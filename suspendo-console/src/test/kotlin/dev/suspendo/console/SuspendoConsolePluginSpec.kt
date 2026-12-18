@@ -10,6 +10,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.server.application.install
 import io.ktor.server.testing.TestApplication
 import kotlinx.coroutines.runBlocking
+import kotlin.time.Duration
+import kotlin.time.Duration.Companion.seconds
 
 /**
  * The `SuspendoConsole` plugin (issue #297, design notes D25 slice 1):
@@ -18,11 +20,12 @@ import kotlinx.coroutines.runBlocking
  */
 class SuspendoConsolePluginSpec : FunSpec({
 
-    test("configuration defaults: /console basePath, page size 50, no journal") {
+    test("configuration defaults: /console basePath, page size 50, no journal, no maxKeyAge guardrail") {
         val config = ConsoleConfig()
         config.basePath shouldBe "/console"
         config.pageSize shouldBe 50
         config.journal shouldBe null
+        config.sideEffectMaxKeyAge shouldBe null
     }
 
     test("config overrides: basePath and pageSize rebind") {
@@ -56,11 +59,14 @@ class SuspendoConsolePluginSpec : FunSpec({
         }
     }
 
-    test("a non-positive page size or a blank basePath fails fast at startup") {
+    test("a non-positive page size, a blank basePath, or a bad maxKeyAge guardrail fails fast at startup") {
         for (invalid in listOf<ConsoleConfig.() -> Unit>(
             { pageSize = 0 },
             { pageSize = -1 },
             { basePath = " " },
+            { sideEffectMaxKeyAge = 0.seconds },
+            { sideEffectMaxKeyAge = (-1).seconds },
+            { sideEffectMaxKeyAge = Duration.INFINITE },
         )) {
             val app = TestApplication {
                 application {

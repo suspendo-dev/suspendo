@@ -44,6 +44,14 @@ public val SuspendoConsole: ApplicationPlugin<ConsoleConfig> = createApplication
 
     require(config.pageSize > 0) { "Suspendo Console `pageSize` must be positive, got ${config.pageSize}" }
     require(config.basePath.isNotBlank()) { "Suspendo Console `basePath` must not be blank, got ${config.basePath}" }
+    // The same require the engine's sideEffect { } makes on its maxKeyAge knob; finite because
+    // the guardrail's age comparison and its rendering convert to java.time, which cannot carry
+    // an infinite span.
+    config.sideEffectMaxKeyAge?.let { maxKeyAge ->
+        require(maxKeyAge.isFinite() && maxKeyAge.isPositive()) {
+            "Suspendo Console `sideEffectMaxKeyAge` must be positive and finite, got $maxKeyAge"
+        }
+    }
     val journal: Journal = checkNotNull(config.journal) {
         "Suspendo Console requires a journal — set `journal = ...` inside install(SuspendoConsole) { ... }"
     }
@@ -59,6 +67,7 @@ public val SuspendoConsole: ApplicationPlugin<ConsoleConfig> = createApplication
             pageSize = config.pageSize,
             pages = defaultConsolePages,
             queueSpecs = config.queueSpecs,
+            sideEffectMaxKeyAge = config.sideEffectMaxKeyAge,
         ),
     )
 }
