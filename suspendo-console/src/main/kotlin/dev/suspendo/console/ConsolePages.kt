@@ -57,6 +57,12 @@ internal class ConsoleContext(
      */
     val queueSpecs: List<QueueSpec<*>> = emptyList(),
 
+    /**
+     * The opt-in typed result peek registrations ([ConsoleConfig.stepPeeks])
+     * the Run detail page serves through `Suspendo.readStepResult`.
+     */
+    val stepPeeks: List<StepResultPeek> = emptyList(),
+
     /** The one-shot message carried on this request's URL, if any. */
     val flash: String? = null,
 ) {
@@ -68,7 +74,7 @@ internal class ConsoleContext(
 
     /** The same context with the request's flash message attached. */
     fun withFlash(message: String?): ConsoleContext =
-        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, message)
+        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, stepPeeks, message)
 }
 
 /**
