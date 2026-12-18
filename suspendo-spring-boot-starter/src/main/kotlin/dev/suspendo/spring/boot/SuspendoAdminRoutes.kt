@@ -41,7 +41,9 @@ private const val RETENTION_COUNT_UNAVAILABLE =
 /**
  * The read-only Boot admin endpoints (issue #293) — the Spring Boot
  * counterpart of the Ktor `admin { ... }` routes, served as one functional
- * MVC [RouterFunction] the application's own dispatcher renders:
+ * MVC [RouterFunction] the application's own dispatcher renders (the write
+ * endpoints, issue #294, live in [SuspendoAdminWriteRoutes]; the
+ * autoconfiguration composes the two routers into the single gated bean):
  *
  * - `GET {basePath}/runs` — every listed run as a JSON array of
  *   [RunSummaryDto], in the journal's deterministic [RunListing] order;

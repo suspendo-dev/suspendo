@@ -1,5 +1,6 @@
 package dev.suspendo.spring.boot
 
+import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueItemRecord
 import dev.suspendo.core.RunSnapshot
 import dev.suspendo.core.RunSnapshotHeader
@@ -30,6 +31,47 @@ internal data class RunSummaryDto(
 
 /** Body of every non-2xx admin response: one `error` field with a human-readable reason. */
 internal data class AdminErrorDto(val error: String)
+
+/**
+ * Body of an accepted run admin write (`POST .../retry` or `POST .../kill`,
+ * issue #294) — echoes the target workflow id, the action name, and the
+ * status; the Ktor `AdminActionDto` of the same name.
+ */
+internal data class AdminActionDto(
+    val workflowId: String,
+    val action: String,
+    val status: String,
+)
+
+/**
+ * Body of an accepted queue item operator action (`POST .../requeue` or
+ * `POST .../dead-letter`, issue #294); the Ktor `QueueItemActionDto` of the
+ * same name.
+ */
+internal data class QueueItemActionDto(
+    val itemId: Long,
+    val queueName: String,
+    val action: String,
+    val status: String,
+)
+
+/**
+ * The bounded prune's honest per-table outcome (`POST
+ * {basePath}/retention/prune`, issue #294); the Ktor `RetentionPruneDto`
+ * extended with `eventsDeleted` — the D21 outbound-event count the Ktor route
+ * predates (its DTO still renders the pre-D21 field set, silently dropping a
+ * table's deletions), while this DTO renders the current [PruneResult] whole.
+ */
+internal data class RetentionPruneDto(
+    val prunedRuns: Int,
+    val stepsDeleted: Int,
+    val timersDeleted: Int,
+    val signalsDeleted: Int,
+    val signalWaitsDeleted: Int,
+    val sideEffectsDeleted: Int,
+    val queueItemsDeleted: Int,
+    val eventsDeleted: Int,
+)
 
 /**
  * The per-run snapshot ([RunSnapshot]) rendered whole: header, payload-less
@@ -163,4 +205,20 @@ internal fun QueueItemRecord.toDto(): QueueItemDto = QueueItemDto(
     leaseUntil = leaseUntil?.toString(),
     enqueuedAt = enqueuedAt?.toString(),
     attempts = attempts,
+)
+
+/**
+ * Flattens the engine's [PruneResult] to its admin wire format (see
+ * [RetentionPruneDto]): every count is rows actually deleted, one field per
+ * journal table (D20).
+ */
+internal fun PruneResult.toDto(): RetentionPruneDto = RetentionPruneDto(
+    prunedRuns = prunedRuns,
+    stepsDeleted = stepsDeleted,
+    timersDeleted = timersDeleted,
+    signalsDeleted = signalsDeleted,
+    signalWaitsDeleted = signalWaitsDeleted,
+    sideEffectsDeleted = sideEffectsDeleted,
+    queueItemsDeleted = queueItemsDeleted,
+    eventsDeleted = eventsDeleted,
 )
