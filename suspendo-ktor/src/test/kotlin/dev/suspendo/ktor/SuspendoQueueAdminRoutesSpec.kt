@@ -140,6 +140,57 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
         }
     }
 
+    test("POST pause and resume map 202, flag the listing, and refuse unknown queues with 404 (issue #291)") {
+        val journal = NoClaimQueueJournal()
+        runBlocking { seed(journal, "emails", "a") }
+
+        adminTest({
+            this.journal = journal
+            admin { }
+            queues {
+                scanInterval = 60.seconds
+                specs += QueueSpec<String>(name = "emails", maxConcurrency = 2) { }
+            }
+        }) {
+            // the listing starts not-paused
+            val before = client.get("/admin/queues")
+            before.status.value shouldBe 200
+            Json.parseToJsonElement(before.bodyAsText()).jsonArray
+                .single { it.jsonObject["name"]?.jsonPrimitive?.content == "emails" }
+                .jsonObject["paused"]?.jsonPrimitive?.content shouldBe "false"
+
+            // pause: accepted, and the flag shows on the next listing
+            val paused = client.post("/admin/queues/emails/pause")
+            paused.status.value shouldBe 202
+            val pausedBody = Json.parseToJsonElement(paused.bodyAsText()).jsonObject
+            pausedBody["queueName"]?.jsonPrimitive?.content shouldBe "emails"
+            pausedBody["action"]?.jsonPrimitive?.content shouldBe "pause"
+            pausedBody["status"]?.jsonPrimitive?.content shouldBe "paused"
+            runBlocking { journal.isQueuePaused("emails") } shouldBe true
+
+            val during = client.get("/admin/queues")
+            Json.parseToJsonElement(during.bodyAsText()).jsonArray
+                .single { it.jsonObject["name"]?.jsonPrimitive?.content == "emails" }
+                .jsonObject["paused"]?.jsonPrimitive?.content shouldBe "true"
+
+            // pausing an already-paused queue is an idempotent 202 (no conflict arm)
+            client.post("/admin/queues/emails/pause").status.value shouldBe 202
+
+            // resume: accepted, the flag clears
+            val resumed = client.post("/admin/queues/emails/resume")
+            resumed.status.value shouldBe 202
+            Json.parseToJsonElement(resumed.bodyAsText()).jsonObject["status"]?.jsonPrimitive?.content shouldBe "active"
+            runBlocking { journal.isQueuePaused("emails") } shouldBe false
+
+            // unregistered queue: refused before the journal is consulted (the listing's rule)
+            val unregistered = client.post("/admin/queues/nope/pause")
+            unregistered.status.value shouldBe 404
+            Json.parseToJsonElement(unregistered.bodyAsText()).jsonObject["error"]?.jsonPrimitive?.content shouldContain
+                "no queue 'nope' registered on this host"
+            client.post("/admin/queues/nope/resume").status.value shouldBe 404
+        }
+    }
+
     test("GET queue items lists bounded items, filters by status, and refuses unknown queue, bad status, bad limit") {
         val journal = NoClaimQueueJournal()
         val ids = runBlocking { seed(journal, "emails", "hello", "welcome") }
@@ -288,6 +339,8 @@ class SuspendoQueueAdminRoutesSpec : FunSpec({
             client.get("/admin/queues/emails/items").status.value shouldBe 501
             client.post("/admin/queues/emails/items/1/requeue").status.value shouldBe 501
             client.post("/admin/queues/emails/items/1/dead-letter").status.value shouldBe 501
+            client.post("/admin/queues/emails/pause").status.value shouldBe 501
+            client.post("/admin/queues/emails/resume").status.value shouldBe 501
         }
     }
 })

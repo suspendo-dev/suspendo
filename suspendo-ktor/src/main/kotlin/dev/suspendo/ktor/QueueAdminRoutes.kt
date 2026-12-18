@@ -35,6 +35,7 @@ internal data class QueueSummaryDto(
     val name: String,
     val depth: Long,
     val dead: Long,
+    val paused: Boolean,
 )
 
 /** JSON wire format of a persisted queue item (`GET {basePath}/queues/{queueName}/items`, issue #124). */
@@ -56,6 +57,14 @@ internal data class QueueItemDto(
 @Serializable
 internal data class QueueItemActionDto(
     val itemId: Long,
+    val queueName: String,
+    val action: String,
+    val status: String,
+)
+
+/** JSON body of an accepted queue-level pause action (`POST .../pause` or `POST .../resume`, issue #291). */
+@Serializable
+internal data class QueuePauseActionDto(
     val queueName: String,
     val action: String,
     val status: String,
@@ -85,8 +94,8 @@ internal fun QueueItemRecord.toDto(): QueueItemDto = QueueItemDto(
  * Queue operator admin routes mounted under [basePath] when `admin { ... }` is enabled
  * (issue #124):
  *
- * - `GET {basePath}/queues` — the host's registered [QueueSpec]s with PENDING `depth`
- *   and `dead` counts from `countQueueItems` (200 / 501);
+ * - `GET {basePath}/queues` — the host's registered [QueueSpec]s with PENDING `depth`,
+ *   `dead` counts, and the pause gate's `paused` flag from `isQueuePaused` (200 / 501);
  * - `GET {basePath}/queues/{queueName}/items?status=&limit=` — bounded item listing from
  *   `listQueueItems`, `limit` defaulting to 50 and capped at 500 — the resolved `limit`
  *   is passed down and applied by the journal's backend query, never by `take()` on an
@@ -94,7 +103,12 @@ internal fun QueueItemRecord.toDto(): QueueItemDto = QueueItemDto(
  * - `POST {basePath}/queues/{queueName}/items/{itemId}/requeue` — maps `requeueItem`
  *   1:1 (202 REQUEUED / 404 NOT_FOUND / 409 NOT_TERMINAL);
  * - `POST {basePath}/queues/{queueName}/items/{itemId}/dead-letter` — applies
- *   `deadLetterItem` (202 / 404 unknown item / 409 already-terminal no-op).
+ *   `deadLetterItem` (202 / 404 unknown item / 409 already-terminal no-op);
+ * - `POST {basePath}/queues/{queueName}/pause` — the issue-#291 dispatch gate:
+ *   maps `pauseQueue` (202 / 404, the schedule-action mapping minus its conflict arm —
+ *   pausing an already-paused queue is an idempotent 202);
+ * - `POST {basePath}/queues/{queueName}/resume` — the gate's release, mapping
+ *   `resumeQueue` (202 / 404).
  *
  * 501 (Not Implemented) — the bound journal lacks the [QueueJournal] capability,
  * mirroring the side-effect and schedule admin routes.
@@ -114,6 +128,7 @@ internal fun Route.suspendoQueueAdminRoutes(
                         name = spec.name,
                         depth = queueJournal.countQueueItems(spec.name, QueueItemStatus.PENDING),
                         dead = queueJournal.countQueueItems(spec.name, QueueItemStatus.DEAD),
+                        paused = queueJournal.isQueuePaused(spec.name),
                     )
                 }
                 call.respond(HttpStatusCode.OK, summaries)
@@ -130,6 +145,14 @@ internal fun Route.suspendoQueueAdminRoutes(
 
         post("/queues/{queueName}/items/{itemId}/dead-letter") {
             call.handleQueueItemDeadLetter(queueJournal)
+        }
+
+        post("/queues/{queueName}/pause") {
+            call.handleQueuePauseAction(queueJournal, specs, action = "pause") { pauseQueue(it) }
+        }
+
+        post("/queues/{queueName}/resume") {
+            call.handleQueuePauseAction(queueJournal, specs, action = "resume") { resumeQueue(it) }
         }
     }
 }
@@ -223,6 +246,52 @@ private suspend fun ApplicationCall.handleQueueItemDeadLetter(queueJournal: Queu
                 QueueItemActionDto(itemId = itemId, queueName = queueName, action = "dead-letter", status = "dead"),
             )
         }
+    }
+}
+
+/**
+ * Serves one queue-level pause action (issue #291) with the schedule-action
+ * mapping: `501` without the [QueueJournal] capability, `404` for a queue not
+ * registered on this host (the same rule as the item listing — the check runs
+ * before the journal is consulted), `202` on the applied write, and `404` again
+ * when the journal itself holds no trace of the queue (a host registration no
+ * journal row backs — e.g. a second host whose store never saw the queue).
+ * The journal's pause/resume is idempotent, so there is no conflict arm: a
+ * pause of an already-paused queue is an accepted `202`, like the schedule
+ * routes' transition arms collapsed into one.
+ */
+// LongParameterList: the schedule-action handler's shape — capability, host specs,
+// the action verb, and the journal operation it maps.
+@Suppress("LongParameterList")
+private suspend fun ApplicationCall.handleQueuePauseAction(
+    queueJournal: QueueJournal?,
+    specs: List<QueueSpec<*>>,
+    action: String,
+    op: suspend QueueJournal.(String) -> Boolean,
+) {
+    if (queueJournal == null) {
+        respondQueueCapabilityMissing("queue $action")
+        return
+    }
+    val queueName = parameters["queueName"].orEmpty()
+    if (specs.none { it.name == queueName }) {
+        respond(HttpStatusCode.NotFound, AdminErrorDto("no queue '$queueName' registered on this host"))
+        return
+    }
+    if (queueJournal.op(queueName)) {
+        respond(
+            HttpStatusCode.Accepted,
+            QueuePauseActionDto(
+                queueName = queueName,
+                action = action,
+                status = if (action == "pause") "paused" else "active",
+            ),
+        )
+    } else {
+        respond(
+            HttpStatusCode.NotFound,
+            AdminErrorDto("no queue '$queueName' known to this journal"),
+        )
     }
 }
 
