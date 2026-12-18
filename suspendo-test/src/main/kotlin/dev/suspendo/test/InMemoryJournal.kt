@@ -15,6 +15,7 @@ import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RetentionOps
+import dev.suspendo.core.RunListFilter
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSnapshot
@@ -199,9 +200,23 @@ public class InMemoryJournal(
         }
     }.eachCount()
 
-    /** Lists the recorded outcomes grouped per run; no timestamps or leases exist in-memory. */
-    override suspend fun runs(): List<RunSummary> =
-        entries.entries.groupBy({ it.key.workflowId }) { (_, outcome) ->
+    /**
+     * Lists the recorded outcomes grouped per run; no timestamps or leases
+     * exist in-memory. The issue-#287 [filter] applies the same way the SQL
+     * backends apply theirs — in the listing itself, never by trimming an
+     * unbounded result — with the documented honest divergence on the cursor:
+     * this store records no timestamps, so no run can date itself strictly
+     * after a [RunListFilter.since] and a cursor-filtered listing is empty
+     * (a fabricated date would break the keyset-pagination contract the
+     * filter documents). A [RunListFilter.limit] bounds the grouped listing
+     * to the first rows of the same workflow-id order; the store's list is
+     * already in memory, so the bound is a plain take — the SQL backends'
+     * `LIMIT ?` has no in-memory analogue to forego.
+     */
+    override suspend fun runs(filter: RunListFilter): List<RunSummary> {
+        val since = filter.since
+        if (since != null) return emptyList()
+        val runs = entries.entries.groupBy({ it.key.workflowId }) { (_, outcome) ->
             when (outcome) {
                 is StepOutcome.Completed -> StepStatus.COMPLETED
                 is StepOutcome.Failed -> StepStatus.FAILED
@@ -215,6 +230,9 @@ public class InMemoryJournal(
                 leaseUntil = null,
             )
         }.sortedBy { it.workflowId.value }
+        val limit = filter.limit
+        return if (limit != null) runs.take(limit) else runs
+    }
 
     /**
      * The typed per-run snapshot over the recorded rows (design notes, D24):

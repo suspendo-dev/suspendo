@@ -14,8 +14,11 @@ import dev.suspendo.core.PruneResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.RetentionOps
+import dev.suspendo.core.RunListFilter
+import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSnapshot
+import dev.suspendo.core.RunSummary
 import dev.suspendo.core.ScheduleId
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleRecord
@@ -53,6 +56,7 @@ import kotlinx.coroutines.withContext
 import org.sqlite.SQLiteConfig
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
 import kotlin.time.Duration
@@ -193,6 +197,80 @@ private val STATUS_COUNTS = """
     GROUP BY status
 """.trimIndent()
 
+/**
+ * One row per workflow run — the read side of the optional [RunListing]
+ * capability (issue #26; the SQLite backend gains it with the issue-#287
+ * filters): pivoted per-status counts (`FILTER`, so statuses without rows
+ * come back as 0 and are dropped in Kotlin), the latest row write as last
+ * activity, and the run's lease judged by this journal's own [Clock] — the
+ * embedded clock contract, the `?` instants bound as epoch millis. Only
+ * unexpired leases surface, mirroring the Postgres listing's `now()` filter.
+ * `ORDER BY workflow_id` pins the deterministic listing order.
+ *
+ * The issue-#287 filter variants apply the cursor and the row cap **in this
+ * query** — `HAVING max(updated_at) > ?` (the aggregate `last_activity_at`
+ * is not a column, so the cursor filters the grouped result, not the rows)
+ * and `LIMIT ?` — never by trimming an unbounded result in Kotlin (the #136
+ * rule). Parameter order is fixed: the two lease-cursor instants bound in the
+ * `FILTER` clauses first, then the `since` instant, then the limit. Every
+ * variant keeps the same deterministic order.
+ */
+internal val RUN_LISTING = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > ?) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > ?) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    ORDER BY workflow_id ASC
+""".trimIndent()
+
+internal val RUN_LISTING_SINCE = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > ?) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > ?) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    HAVING max(updated_at) > ?
+    ORDER BY workflow_id ASC
+""".trimIndent()
+
+internal val RUN_LISTING_LIMITED = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > ?) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > ?) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    ORDER BY workflow_id ASC
+    LIMIT ?
+""".trimIndent()
+
+internal val RUN_LISTING_SINCE_LIMITED = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > ?) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > ?) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    HAVING max(updated_at) > ?
+    ORDER BY workflow_id ASC
+    LIMIT ?
+""".trimIndent()
+
 /** Stores the record as given — the upsert replaces any prior record at the same timer ref. */
 private val SCHEDULE_TIMER = """
     INSERT INTO $TIMER_TABLE_NAME (workflow_id, timer_name, due_at, status)
@@ -260,10 +338,10 @@ private val MARK_TIMER_FIRED = """
  */
 // TooManyFunctions: the class implements the full journal protocol (Journal,
 // which includes TimerJournal) plus the optional StepStatusCounts capability
-// (issue #20), the RunQuery snapshot capability (issue #277), the claim/renew
-// lease surface, the RetentionOps prune surface (D20), and the EventJournal
-// outbound-events surface (D21) — the combined optional-capability surface,
-// not bloat.
+// (issue #20), the RunListing capability with its #287 filters, the RunQuery
+// snapshot capability (issue #277), the claim/renew lease surface, the
+// RetentionOps prune surface (D20), and the EventJournal outbound-events
+// surface (D21) — the combined optional-capability surface, not bloat.
 @Suppress("TooManyFunctions", "LargeClass")
 public class SqliteJournal(
     /** JDBC url of the database, e.g. `jdbc:sqlite::memory:` or a file path. */
@@ -273,6 +351,7 @@ public class SqliteJournal(
     public val clock: Clock = Clock.system,
 ) : Journal,
     StepStatusCounts,
+    RunListing,
     RunQuery,
     SideEffectJournal,
     SideEffectResolutionOps,
@@ -507,6 +586,42 @@ public class SqliteJournal(
      */
     override suspend fun queryRun(workflowId: WorkflowId): RunSnapshot? = read { database ->
         SqliteRunQueryStore.queryRun(database, workflowId)
+    }
+
+    /**
+     * Lists every run in one grouped scan — the read side of the optional
+     * [RunListing] capability (issue #26; this backend gains it together with
+     * the issue-#287 filters). Statuses without rows are absent from a run's
+     * counts (SQL `GROUP BY` semantics); the lease pair reflects only
+     * unexpired leases judged by this journal's [Clock] (the embedded clock
+     * contract), and runs are ordered by workflow id ascending.
+     *
+     * The [filter] rides the same grouped scan (issue #287): the cursor is a
+     * `HAVING max(updated_at) > ?` on the aggregate (the last activity is not
+     * a column of the row table) and the cap a `LIMIT ?` — the query bounds
+     * the result, the #136 rule; a non-positive [RunListFilter.limit] has
+     * already failed fast in the filter's construction.
+     */
+    override suspend fun runs(filter: RunListFilter): List<RunSummary> = read { database ->
+        val now = clock.now().toEpochMilli()
+        database.prepareStatement(runListingSql(filter)).use { statement ->
+            var index = 1
+            statement.setLong(index++, now)
+            statement.setLong(index++, now)
+            filter.since?.let { statement.setLong(index++, it.toEpochMilli()) }
+            filter.limit?.let { statement.setInt(index++, it) }
+            statement.executeQuery().use { rows ->
+                buildList { while (rows.next()) add(rows.toRunSummary()) }
+            }
+        }
+    }
+
+    /** The listing statement for the `(since, limit)` filter shape: every variant orders by `workflow_id ASC`. */
+    private fun runListingSql(filter: RunListFilter): String = when {
+        filter.since != null && filter.limit != null -> RUN_LISTING_SINCE_LIMITED
+        filter.since != null -> RUN_LISTING_SINCE
+        filter.limit != null -> RUN_LISTING_LIMITED
+        else -> RUN_LISTING
     }
 
     /** Returns the timer recorded for [ref], or `null` if none was scheduled. */

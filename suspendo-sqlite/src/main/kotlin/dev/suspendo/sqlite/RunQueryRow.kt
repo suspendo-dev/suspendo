@@ -3,6 +3,7 @@ package dev.suspendo.sqlite
 import dev.suspendo.core.RunSnapshot
 import dev.suspendo.core.RunSnapshotHeader
 import dev.suspendo.core.RunStepRow
+import dev.suspendo.core.RunSummary
 import dev.suspendo.core.SignalWaitRecord
 import dev.suspendo.core.SignalWaitStatus
 import dev.suspendo.core.StepStatus
@@ -97,6 +98,26 @@ private fun ResultSet.toRunStepRow(): RunStepRow = RunStepRow(
     errorMessage = getString("error_message"),
     schemaHash = getString(SCHEMA_HASH_COLUMN),
     updatedAt = Instant.ofEpochMilli(getLong("updated_at")),
+)
+
+/**
+ * One grouped listing row ([RUN_LISTING] and its issue-#287 filter variants)
+ * as a [RunSummary]: statuses without rows are absent (the pivoted counts
+ * come back 0 and are dropped), mirroring the [StepStatusCounts] convention;
+ * the lease pair is null when no unexpired lease surfaced (`max` over an
+ * empty `FILTER` arm is NULL — the SQLite analogue of the Postgres listing's
+ * `now()` filter).
+ */
+internal fun ResultSet.toRunSummary(): RunSummary = RunSummary(
+    workflowId = WorkflowId(getString("workflow_id")),
+    statusCounts = buildMap {
+        getInt("running_count").takeIf { it > 0 }?.let { put(StepStatus.RUNNING, it) }
+        getInt("completed_count").takeIf { it > 0 }?.let { put(StepStatus.COMPLETED, it) }
+        getInt("failed_count").takeIf { it > 0 }?.let { put(StepStatus.FAILED, it) }
+    },
+    lastActivityAt = Instant.ofEpochMilli(getLong("last_activity_at")),
+    leasedBy = getString("leased_by"),
+    leaseUntil = (getObject("lease_until") as Number?)?.toLong()?.let(Instant::ofEpochMilli),
 )
 
 /** Corrupt-row guard shared by the snapshot's status columns (mirrors JournalRow.toOutcome). */

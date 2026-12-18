@@ -3,7 +3,8 @@
 `dev.suspendo.sqlite.SqliteJournal` — the SQLite implementation of the Suspendo
 step journal (`dev.suspendo.core.Journal`, design notes D3): durable timers
 (D4), step leases with claim/renew (D5), and the optional `StepStatusCounts`
-capability (issue #20). The "try Suspendo without a server" backend — one
+(issue #20) and `RunListing` (issue #26, with the #287 `since`/`limit`
+filters) capabilities. The "try Suspendo without a server" backend — one
 dependency, one file, no Docker, no migrations to run.
 
 ## Schema
@@ -142,9 +143,10 @@ prunable by the injected-clock retention cutoff.
 ## Tests
 
 - The shared contract specs (`AbstractJournalContract`,
-  `AbstractTimerJournalContract`, `AbstractStepStatusCountsContract` from
-  suspendo-test) run on in-memory SQLite — one fresh `:memory:` database per
-  case, so the counts contract needs no truncation.
+  `AbstractTimerJournalContract`, `AbstractStepStatusCountsContract`,
+  `AbstractRunListingContract` from suspendo-test) run on in-memory SQLite —
+  one fresh `:memory:` database per case, so the counts and run-listing
+  contracts need no truncation.
 - Claim/lease semantics (`SqliteJournalClaimSpec`) run on a file-backed
   database with a `VirtualClock` — expiry is simulated by moving the clock.
 - `SqliteJournalConcurrencySpec` races two instances on one file — the

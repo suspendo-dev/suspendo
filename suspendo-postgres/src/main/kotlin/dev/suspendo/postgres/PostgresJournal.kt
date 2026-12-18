@@ -14,6 +14,7 @@ import dev.suspendo.core.QueueItemStatus
 import dev.suspendo.core.RequeueResult
 import dev.suspendo.core.QueueJournal
 import dev.suspendo.core.RetentionOps
+import dev.suspendo.core.RunListFilter
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSnapshot
@@ -45,6 +46,7 @@ import dev.suspendo.core.WorkflowId
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.time.Instant
@@ -336,7 +338,7 @@ private val STATUS_COUNTS = """
  * unexpired leases (`lease_until > now()`) surface. `ORDER BY workflow_id`
  * pins the deterministic listing order.
  */
-private val RUN_LISTING = """
+internal val RUN_LISTING = """
     SELECT workflow_id,
            count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
            count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
@@ -347,6 +349,58 @@ private val RUN_LISTING = """
     FROM $TABLE_NAME
     GROUP BY workflow_id
     ORDER BY workflow_id ASC
+""".trimIndent()
+
+/**
+ * The issue-#287 filter variants of [RUN_LISTING] — the cursor and the row
+ * cap are applied **by this query** (`HAVING max(updated_at) > ?` — the
+ * aggregate `last_activity_at` is not a column, so the cursor filters the
+ * grouped result, not the rows — and `LIMIT ?`), never by trimming an
+ * unbounded result in Kotlin (the #136 rule). Every variant keeps
+ * [RUN_LISTING]'s `ORDER BY workflow_id ASC`, so a filtered listing returns
+ * the first rows of the same deterministic order.
+ */
+internal val RUN_LISTING_SINCE = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > now()) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > now()) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    HAVING max(updated_at) > ?
+    ORDER BY workflow_id ASC
+""".trimIndent()
+
+internal val RUN_LISTING_LIMITED = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > now()) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > now()) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    ORDER BY workflow_id ASC
+    LIMIT ?
+""".trimIndent()
+
+internal val RUN_LISTING_SINCE_LIMITED = """
+    SELECT workflow_id,
+           count(*) FILTER (WHERE status = '${StepStatus.RUNNING.name}') AS running_count,
+           count(*) FILTER (WHERE status = '${StepStatus.COMPLETED.name}') AS completed_count,
+           count(*) FILTER (WHERE status = '${StepStatus.FAILED.name}') AS failed_count,
+           max(updated_at) AS last_activity_at,
+           max(leased_by) FILTER (WHERE lease_until > now()) AS leased_by,
+           max(lease_until) FILTER (WHERE lease_until > now()) AS lease_until
+    FROM $TABLE_NAME
+    GROUP BY workflow_id
+    HAVING max(updated_at) > ?
+    ORDER BY workflow_id ASC
+    LIMIT ?
 """.trimIndent()
 
 /**
@@ -715,31 +769,42 @@ public open class PostgresJournal(
      * from a run's counts (SQL `GROUP BY` semantics); the lease pair reflects
      * only unexpired leases (judged by Postgres `now()`, the database clock
      * contract), and runs are ordered by workflow id ascending.
+     *
+     * The [filter] rides the same grouped scan (issue #287): the cursor is a
+     * `HAVING max(updated_at) > ?` on the aggregate (the last activity is not
+     * a column of the row table) and the cap a `LIMIT ?` — the query bounds
+     * the result, the #136 rule; a non-positive [RunListFilter.limit] has
+     * already failed fast in the filter's construction.
      */
-    override suspend fun runs(): List<RunSummary> = withContext(Dispatchers.IO) {
+    override suspend fun runs(filter: RunListFilter): List<RunSummary> = withContext(Dispatchers.IO) {
         dataSource.connection.use { connection ->
-            connection.prepareStatement(RUN_LISTING).use { statement ->
+            connection.prepareStatement(runListingSql(filter)).use { statement ->
+                statement.bindRunListingFilter(filter)
                 statement.executeQuery().use { rows ->
                     buildList {
-                        while (rows.next()) {
-                            add(
-                                RunSummary(
-                                    workflowId = WorkflowId(rows.getString("workflow_id")),
-                                    statusCounts = buildMap {
-                                        rows.getInt("running_count").takeIf { it > 0 }?.let { put(StepStatus.RUNNING, it) }
-                                        rows.getInt("completed_count").takeIf { it > 0 }?.let { put(StepStatus.COMPLETED, it) }
-                                        rows.getInt("failed_count").takeIf { it > 0 }?.let { put(StepStatus.FAILED, it) }
-                                    },
-                                    lastActivityAt = rows.getObject("last_activity_at", OffsetDateTime::class.java).toInstant(),
-                                    leasedBy = rows.getString("leased_by"),
-                                    leaseUntil = rows.getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),
-                                ),
-                            )
-                        }
+                        while (rows.next()) add(rows.toRunSummary())
                     }
                 }
             }
         }
+    }
+
+    /** The listing statement for the `(since, limit)` filter shape: every variant orders by `workflow_id ASC`. */
+    private fun runListingSql(filter: RunListFilter): String = when {
+        filter.since != null && filter.limit != null -> RUN_LISTING_SINCE_LIMITED
+        filter.since != null -> RUN_LISTING_SINCE
+        filter.limit != null -> RUN_LISTING_LIMITED
+        else -> RUN_LISTING
+    }
+
+    /**
+     * Binds the `[filter]`'s parameters in statement order — the cursor
+     * (when the variant has one), then the limit (when the variant has one).
+     */
+    private fun PreparedStatement.bindRunListingFilter(filter: RunListFilter) {
+        var index = 1
+        filter.since?.let { setObject(index++, OffsetDateTime.ofInstant(it, ZoneOffset.UTC)) }
+        filter.limit?.let { setInt(index++, it) }
     }
 
     /**
@@ -1219,6 +1284,23 @@ private data class AdminWritePlan(
 
 /** The step-row lease lock's scan result: how many rows locked, and whether any lease is unexpired. */
 private data class LeaseScan(val rows: Int, val hasLiveLease: Boolean)
+
+/**
+ * One grouped listing row ([RUN_LISTING] and its issue-#287 filter variants)
+ * as a [RunSummary]: statuses without rows are absent (the pivoted counts
+ * come back 0 and are dropped), mirroring the [StepStatusCounts] convention.
+ */
+internal fun ResultSet.toRunSummary(): RunSummary = RunSummary(
+    workflowId = WorkflowId(getString("workflow_id")),
+    statusCounts = buildMap {
+        getInt("running_count").takeIf { it > 0 }?.let { put(StepStatus.RUNNING, it) }
+        getInt("completed_count").takeIf { it > 0 }?.let { put(StepStatus.COMPLETED, it) }
+        getInt("failed_count").takeIf { it > 0 }?.let { put(StepStatus.FAILED, it) }
+    },
+    lastActivityAt = getObject("last_activity_at", OffsetDateTime::class.java).toInstant(),
+    leasedBy = getString("leased_by"),
+    leaseUntil = getObject("lease_until", OffsetDateTime::class.java)?.toInstant(),
+)
 
 private val RETRY_RUN_PLAN = AdminWritePlan(
     RETRY_RUN,

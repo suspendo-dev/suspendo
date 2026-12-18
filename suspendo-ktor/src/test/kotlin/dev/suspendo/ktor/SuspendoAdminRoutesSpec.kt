@@ -180,4 +180,85 @@ class SuspendoAdminRoutesSpec : FunSpec({
             runBlocking { app.stop() }
         }
     }
+
+    test("a limit query bounds the listing over HTTP (issue #287)") {
+        val journal = InMemoryJournal()
+        journal.complete(StepRef(WorkflowId("wf-page-a"), "charge"), StepOutcome.Completed(null))
+        journal.complete(StepRef(WorkflowId("wf-page-b"), "charge"), StepOutcome.Completed(null))
+        journal.complete(StepRef(WorkflowId("wf-page-c"), "charge"), StepOutcome.Completed(null))
+        val app = adminApp {
+            this.journal = journal
+            admin { }
+        }
+        try {
+            runBlocking { app.start() }
+            val response = app.client.get("/admin/runs?limit=2")
+            response.status.value shouldBe 200
+            val runs = Json.parseToJsonElement(response.bodyAsText()).jsonArray
+            runs.size shouldBe 2
+            runs.first().jsonObject["workflowId"]?.jsonPrimitive?.content shouldBe "wf-page-a"
+            runs.last().jsonObject["workflowId"]?.jsonPrimitive?.content shouldBe "wf-page-b"
+        } finally {
+            runBlocking { app.stop() }
+        }
+    }
+
+    test("a since query filters the listing over HTTP (issue #287)") {
+        // The in-memory journal records no timestamps, so no run can date
+        // itself strictly after the cursor — the honest empty answer the
+        // contract pins, observed end to end over HTTP.
+        val journal = InMemoryJournal()
+        journal.complete(StepRef(WorkflowId("wf-since-a"), "charge"), StepOutcome.Completed(null))
+        val app = adminApp {
+            this.journal = journal
+            admin { }
+        }
+        try {
+            runBlocking { app.start() }
+            val response = app.client.get("/admin/runs?since=2026-01-01T00:00:00Z")
+            response.status.value shouldBe 200
+            Json.parseToJsonElement(response.bodyAsText()).jsonArray shouldBe emptyList()
+            // both filters together: still 200, still the backend's answer
+            val combined = app.client.get("/admin/runs?since=2026-01-01T00:00:00Z&limit=5")
+            combined.status.value shouldBe 200
+            Json.parseToJsonElement(combined.bodyAsText()).jsonArray shouldBe emptyList()
+        } finally {
+            runBlocking { app.stop() }
+        }
+    }
+
+    test("an invalid since query is 400 with a reason (issue #287)") {
+        val app = adminApp {
+            journal = InMemoryJournal()
+            admin { }
+        }
+        try {
+            runBlocking { app.start() }
+            val response = app.client.get("/admin/runs?since=yesterday")
+            response.status.value shouldBe 400
+            val error = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+            error["error"]?.jsonPrimitive?.content shouldContain "since"
+            error["error"]?.jsonPrimitive?.content shouldContain "ISO-8601"
+        } finally {
+            runBlocking { app.stop() }
+        }
+    }
+
+    test("an invalid limit query is 400 with a reason (issue #287)") {
+        val app = adminApp {
+            journal = InMemoryJournal()
+            admin { }
+        }
+        try {
+            runBlocking { app.start() }
+            for (raw in listOf("nope", "0", "-2")) {
+                val response = app.client.get("/admin/runs?limit=$raw")
+                response.status.value shouldBe 400
+                val error = Json.parseToJsonElement(response.bodyAsText()).jsonObject
+                error["error"]?.jsonPrimitive?.content shouldContain "limit"
+            }
+        } finally {
+            runBlocking { app.stop() }
+        }
+    }
 })
