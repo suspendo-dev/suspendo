@@ -88,6 +88,16 @@ public object SuspendoMetrics {
     public const val SCHEMA_MISMATCH_COUNTER: String = "suspendo.step.schema.mismatch"
 
     /**
+     * Name of the step-duration histogram (design notes, M19; issue #288):
+     * one [io.micrometer.core.instrument.Timer] record per **first-run** step
+     * completion, fed through [dev.suspendo.core.Suspendo.workflow]'s
+     * `onStepCompleted` hook — see [SuspendoStepDurationMetrics] for the
+     * binder and its cardinality-honesty posture (a single untagged histogram
+     * by default; step names are user-defined and never become tags).
+     */
+    public const val STEP_DURATION_TIMER: String = "suspendo.step.duration"
+
+    /**
      * Binds the retention meters ([RETENTION_PRUNABLE_GAUGE] and the
      * table-tagged [RETENTION_PRUNED_COUNTER]) for a journal implementing
      * [RetentionOps] (issue #120, D20). The gauge counts with [retention] on

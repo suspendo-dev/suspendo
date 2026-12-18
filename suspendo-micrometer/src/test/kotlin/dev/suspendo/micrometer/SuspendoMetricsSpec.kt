@@ -39,8 +39,16 @@ class SuspendoMetricsSpec : FunSpec({
 
     test("every step status gets a gauge, reporting zero on an empty journal") {
         val registry = SimpleMeterRegistry()
-        SuspendoMetrics.journalStatusCounts(InMemoryJournal(), registry)
+        // Micrometer gauges reference their source weakly, so a journal the test
+        // stops touching after binding can be collected mid-assertion and the
+        // gauge answers NaN instead of 0.0 — the module run grew (issue #288)
+        // and the extra GC pressure found exactly that. Scrape the journal the
+        // way the gauge itself does: the local stays strongly reachable for the
+        // weak ref through every assertion.
+        val journal = InMemoryJournal()
+        SuspendoMetrics.journalStatusCounts(journal, registry)
         StepStatus.entries.forEach { status ->
+            kotlinx.coroutines.runBlocking { journal.statusCounts() }
             registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE)
                 .tag(SuspendoMetrics.STATUS_TAG, status.name)
                 .gauge()
