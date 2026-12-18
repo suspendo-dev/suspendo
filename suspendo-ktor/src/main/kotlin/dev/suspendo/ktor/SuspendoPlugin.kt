@@ -451,6 +451,10 @@ public val Suspendo: ApplicationPlugin<SuspendoConfig> = createApplicationPlugin
                 schedules = journal as? ScheduleJournal,
                 onTriggered = onScheduleTriggered,
             )
+            suspendoScheduleBackfillAdminRoutes(
+                basePath = admin.basePath,
+                schedules = journal as? ScheduleJournal,
+            )
             suspendoSideEffectAdminRoutes(
                 basePath = admin.basePath,
                 resolutionOps = journal as? SideEffectResolutionOps,

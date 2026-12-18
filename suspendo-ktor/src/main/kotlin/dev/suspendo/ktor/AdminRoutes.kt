@@ -97,6 +97,18 @@ internal data class ScheduleTriggerDto(
     val scheduledAt: String,
 )
 
+/**
+ * JSON wire format of one claimed backfill tick (`POST .../backfill`, issue #292):
+ * the [ScheduleTriggerDto] shape extended to a list — one entry per claimed
+ * `ClaimedSchedule` with its deterministic workflow id and the tick's instant.
+ */
+@Serializable
+internal data class ScheduleBackfillTickDto(
+    val scheduleId: String,
+    val workflowId: String,
+    val scheduledAt: String,
+)
+
 internal fun ScheduleRecord.toDto(): ScheduleRecordDto = ScheduleRecordDto(
     scheduleId = spec.id.value,
     triggerType = when (spec.trigger) {
@@ -206,6 +218,27 @@ internal fun Route.suspendoAdminRoutes(
     }
 }
 
+/**
+ * The schedule admin routes mounted under [basePath] when `admin { ... }` is
+ * enabled on a [ScheduleJournal]-capable journal:
+ *
+ * - `GET {basePath}/schedules` — every persisted schedule as a JSON array of
+ *   [ScheduleRecordDto] (200 / 501);
+ * - `POST {basePath}/schedules/{scheduleId}/pause` — the schedule-action
+ *   mapping over `pauseSchedule` (202 / 404 / 409 not ACTIVE / 501);
+ * - `POST {basePath}/schedules/{scheduleId}/resume` — the same mapping over
+ *   `resumeSchedule` (202 / 404 / 409 not PAUSED / 501);
+ * - `POST {basePath}/schedules/{scheduleId}/trigger` — claims the next due
+ *   tick on demand (202 / 404 / 409 / 501);
+ * - `POST {basePath}/schedules/{scheduleId}/delete` — the schedule-action
+ *   mapping minus its conflict arm over `deleteSchedule` (202 / 404 / 501,
+ *   issue #292).
+ *
+ * 501 (Not Implemented) — the bound journal lacks the [ScheduleJournal]
+ * capability, mirroring the other capability-scoped admin route families.
+ * The schedule backfill route (issue #292) is mounted separately — see
+ * [suspendoScheduleBackfillAdminRoutes].
+ */
 internal fun Route.suspendoScheduleAdminRoutes(
     basePath: String,
     schedules: ScheduleJournal?,
@@ -235,6 +268,32 @@ internal fun Route.suspendoScheduleAdminRoutes(
 
         post("/schedules/{scheduleId}/trigger") {
             call.handleScheduleTrigger(schedules, Clock.system, onTriggered)
+        }
+
+        post("/schedules/{scheduleId}/delete") {
+            // The schedule-action mapping minus its conflict arm (the #291 queue-pause
+            // precedent): `deleteSchedule` is legal from both ACTIVE and PAUSED — the row
+            // is removed so no future ticks fire while already-started runs continue — so
+            // a `false` answer can only mean an absent row.
+            if (schedules == null) {
+                call.respond(
+                    HttpStatusCode.NotImplemented,
+                    AdminErrorDto("journal does not implement dev.suspendo.core.ScheduleJournal — schedule delete is unavailable"),
+                )
+            } else {
+                val rawId = call.parameters["scheduleId"].orEmpty()
+                if (schedules.deleteSchedule(ScheduleId(rawId))) {
+                    call.respond(
+                        HttpStatusCode.Accepted,
+                        ScheduleActionDto(scheduleId = rawId, action = "delete", status = "deleted"),
+                    )
+                } else {
+                    call.respond(
+                        HttpStatusCode.NotFound,
+                        AdminErrorDto("no schedule with id '$rawId'"),
+                    )
+                }
+            }
         }
     }
 }
