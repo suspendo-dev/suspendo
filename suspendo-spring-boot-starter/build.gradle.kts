@@ -30,6 +30,17 @@ dependencies {
     // do not add suspendo-micrometer are never forced the jar.
     compileOnly(project(":suspendo-micrometer"))
 
+    // Read-only admin endpoints (issue #293): functional MVC RouterFunction
+    // beans. compileOnly: the @ConditionalOnClass gate backs off when the
+    // consumer serves no servlet web stack (no dispatcher to serve a router),
+    // so the starter never forces spring-webmvc on anyone. Version aligned
+    // with suspendo-spring's spring-context 6.2.19 (Boot 3.5.x manages 6.2.x).
+    compileOnly("org.springframework:spring-webmvc:6.2.19")
+    // The admin handlers bridge the journals' suspend reads onto the servlet
+    // thread with runBlocking (same bridge suspendo-spring makes for the drain);
+    // coroutines-core is `implementation` upstream, so the starter needs its own.
+    implementation("org.jetbrains.kotlinx:kotlinx-coroutines-core:1.11.0")
+
     // Configuration metadata for the `suspendo.*` properties (IDE
     // autocomplete). The processor must run over Kotlin sources, so it needs
     // kapt — the annotationProcessor configuration only hooks javac, which
@@ -46,6 +57,20 @@ dependencies {
     // Queue gauge tests run against the testkit InMemoryJournal, which opts in
     // to the QueueJournal capability (same dogfooding as suspendo-micrometer).
     testImplementation(project(":suspendo-test"))
+    // The admin router (issue #293): the spec drives the RouterFunction bean
+    // with spring-test's mock servlet requests, and Jackson renders the DTOs
+    // the way the app's own functional MVC converters would. Plain
+    // jackson-databind — deliberately NOT spring-boot-starter-json, whose
+    // `spring-boot-starter` tail would put logback on the test classpath and
+    // steal the autoconfiguration's commons-logging output away from the JUL
+    // capture the signal-poller spec asserts against. Version is the one Boot
+    // 3.5.16 manages.
+    testImplementation("org.springframework:spring-webmvc:6.2.19")
+    testImplementation("org.springframework:spring-test:6.2.19")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.21.4")
+    // spring-test's mock servlet requests (the admin router spec) need the
+    // servlet API spring-webmvc 6.2 is built against; compileOnly upstream.
+    testImplementation("jakarta.servlet:jakarta.servlet-api:6.0.0")
     // spring-boot-test marks assertj optional, but AssertableApplicationContext
     // (the runner's context type) extends AssertProvider — it must be present
     // for Kotlin to resolve the type at all.

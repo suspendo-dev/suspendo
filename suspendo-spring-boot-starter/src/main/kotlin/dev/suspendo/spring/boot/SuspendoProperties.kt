@@ -67,6 +67,9 @@ public class SuspendoProperties {
     /** Retention prune-loop settings (`suspendo.retention.*`, D20). */
     public val retention: Retention = Retention()
 
+    /** Read-only admin endpoint settings (`suspendo.admin.*`, issue #293). */
+    public val admin: Admin = Admin()
+
     /** Nested properties for Micrometer metrics auto-binding (`suspendo.metrics.*`). */
     public class Metrics {
 
@@ -138,5 +141,29 @@ public class SuspendoProperties {
          * only bounds how long a run lingers past its cutoff). Must be positive.
          */
         public var pruneIntervalMillis: Long = 300000
+    }
+
+    /**
+     * Read-only admin endpoint settings (`suspendo.admin.*`, issue #293) for
+     * [SuspendoAdminAutoConfiguration]. Disabled by default — the security-first
+     * opt-in mirrors the Ktor `admin { ... }` block: an operator enables the
+     * endpoints deliberately and fronts them with their usual auth.
+     */
+    public class Admin {
+
+        /**
+         * Enables the read-only admin endpoints ([SuspendoAdminAutoConfiguration]):
+         * the run listing, the run snapshot, the queue views, and the retention
+         * count; the `suspendo.admin.enabled` property, `false` by default — with
+         * the property absent or `false`, no admin router is registered.
+         */
+        public var enabled: Boolean = false
+
+        /**
+         * Path prefix the admin endpoints mount under; the
+         * `suspendo.admin.base-path` property, `/admin` by default (matching the
+         * Ktor `admin { ... }` block's default base path).
+         */
+        public var basePath: String = "/admin"
     }
 }

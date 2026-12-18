@@ -1,2 +1,3 @@
 dev.suspendo.spring.boot.SuspendoAutoConfiguration
+dev.suspendo.spring.boot.SuspendoAdminAutoConfiguration
 dev.suspendo.spring.boot.SuspendoMetricsAutoConfiguration
