@@ -605,6 +605,15 @@ public class InMemoryJournal(
     /** Returns a terminal `FAILED`/`DEAD` item to `PENDING` at the FIFO tail (issue #122). */
     override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = queueStore.requeueItem(itemId)
 
+    /** Pauses claiming in [queueName] — the dispatch gate inside [claimNextItem] (issue #291). */
+    override suspend fun pauseQueue(queueName: String): Boolean = queueStore.pauseQueue(queueName)
+
+    /** Clears [queueName]'s pause flag so claiming resumes (issue #291). */
+    override suspend fun resumeQueue(queueName: String): Boolean = queueStore.resumeQueue(queueName)
+
+    /** The persisted pause flag read — `false` for unknown and never-paused queues (issue #291). */
+    override suspend fun isQueuePaused(queueName: String): Boolean = queueStore.isQueuePaused(queueName)
+
     /** Bounded per-status item count for gauges and admin listings (issue #122). */
     override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long =
         queueStore.countQueueItems(queueName, status)

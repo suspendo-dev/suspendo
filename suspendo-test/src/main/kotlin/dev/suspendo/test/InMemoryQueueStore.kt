@@ -28,6 +28,14 @@ internal class InMemoryQueueStore(
     private val items = LinkedHashMap<QueueItemId, QueueItemRecord>()
     private val dedupIndex = HashMap<Pair<String, String>, QueueItemId>()
 
+    /**
+     * The persisted pause flags (issue #291) — the in-memory twin of the SQL backends'
+     * `suspendo_queue_controls` rows: an entry exists only once a pause/resume write
+     * created it (a queue the journal never wrote stays unknown), and the entry — not
+     * the item rows — carries the state, so it outlives item churn.
+     */
+    private val queueControls = HashMap<String, Boolean>()
+
     // LongParameterList: internal store helper matching QueueJournal.enqueue.
     @Suppress("LongParameterList")
     fun enqueue(
@@ -89,13 +97,15 @@ internal class InMemoryQueueStore(
         require(leaseDuration.toMillis() > 0) { "leaseDuration must be positive, got $leaseDuration" }
         return synchronized(lock) {
             val now = clock.now()
+            // The operator pause gate (issue #291): judged inside the same lock as the
+            // claim, before the concurrency and rate gates — a paused queue claims
+            // nothing, while in-flight RUNNING items keep their leases and verdicts.
             // Dispatch rate gate (D22, issue #167): the trailing one-second launch
             // window on the injected clock, inside the same lock as the claim.
-            if (countActiveRunning(queueName, now) >= maxConcurrency ||
+            val gated = queueControls[queueName] == true ||
+                countActiveRunning(queueName, now) >= maxConcurrency ||
                 (maxLaunchesPerSecond != null && recentLaunchCount(queueName, now) >= maxLaunchesPerSecond)
-            ) {
-                return null
-            }
+            if (gated) return null
             val candidate = findCandidate(queueName, now) ?: return null
             val claimed = candidate.copy(
                 status = QueueItemStatus.RUNNING,
@@ -262,6 +272,41 @@ internal class InMemoryQueueStore(
                 item.queueName == queueName && item.status == status
             }.toLong()
         }
+
+    /**
+     * Pauses claiming in [queueName] (issue #291): `false` when the store holds no
+     * trace of the queue — no item row in any status and no control entry — `true`
+     * once the flag is set (idempotent). Enqueue is untouched: the depth gate keeps
+     * its own path, so items still persist while paused.
+     */
+    fun pauseQueue(queueName: String): Boolean = synchronized(lock) {
+        if (!queueIsKnown(queueName)) return false
+        queueControls[queueName] = true
+        true
+    }
+
+    /**
+     * Clears [queueName]'s pause flag (issue #291): `false` unknown by the same rule
+     * as [pauseQueue], `true` once cleared (idempotent on a not-paused queue).
+     */
+    fun resumeQueue(queueName: String): Boolean = synchronized(lock) {
+        if (!queueIsKnown(queueName)) return false
+        queueControls[queueName] = false
+        true
+    }
+
+    /** The persisted pause flag read (issue #291): `false` for unknown and never-paused queues. */
+    fun isQueuePaused(queueName: String): Boolean = synchronized(lock) {
+        queueControls[queueName] == true
+    }
+
+    /**
+     * True when the store holds any persisted trace of [queueName] — an item row in
+     * any status, or a control entry a previous pause/resume write created (which
+     * outlives item churn, mirroring the SQL controls table).
+     */
+    private fun queueIsKnown(queueName: String): Boolean =
+        queueControls.containsKey(queueName) || items.values.any { it.queueName == queueName }
 
     /**
      * Lists items in insertion ([QueueItemId]) order with an optional row cap (issue #136):

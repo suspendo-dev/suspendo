@@ -270,6 +270,9 @@ class SuspendoLifecycleSpec : FunSpec({
             override suspend fun markWorkflowFailed(workflowId: WorkflowId) = Unit
             override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
             override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = RequeueResult.NOT_FOUND
+            override suspend fun pauseQueue(queueName: String): Boolean = false
+            override suspend fun resumeQueue(queueName: String): Boolean = false
+            override suspend fun isQueuePaused(queueName: String): Boolean = false
             override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = 0L
             override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = null
             override suspend fun listQueueItems(
@@ -360,6 +363,9 @@ class SuspendoLifecycleSpec : FunSpec({
             override suspend fun markWorkflowFailed(workflowId: WorkflowId) = error("unused")
             override suspend fun deadLetterItem(itemId: QueueItemId) = error("unused")
             override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = error("unused")
+            override suspend fun pauseQueue(queueName: String): Boolean = error("unused")
+            override suspend fun resumeQueue(queueName: String): Boolean = error("unused")
+            override suspend fun isQueuePaused(queueName: String): Boolean = error("unused")
             override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = error("unused")
             override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = items[itemId]
             override suspend fun listQueueItems(

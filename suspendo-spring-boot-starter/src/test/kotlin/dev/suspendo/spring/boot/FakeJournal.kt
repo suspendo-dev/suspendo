@@ -127,6 +127,9 @@ internal open class PollerCapableFakeJournal(
     override suspend fun retryItem(itemId: QueueItemId, retryDelay: Duration) = Unit
     override suspend fun deadLetterItem(itemId: QueueItemId) = Unit
     override suspend fun requeueItem(itemId: QueueItemId): RequeueResult = RequeueResult.NOT_FOUND
+    override suspend fun pauseQueue(queueName: String): Boolean = false
+    override suspend fun resumeQueue(queueName: String): Boolean = false
+    override suspend fun isQueuePaused(queueName: String): Boolean = false
     override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = 0L
     override suspend fun getQueueItem(itemId: QueueItemId): QueueItemRecord? = null
     override suspend fun listQueueItems(

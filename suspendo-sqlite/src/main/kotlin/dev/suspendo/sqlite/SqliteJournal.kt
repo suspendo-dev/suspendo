@@ -963,6 +963,25 @@ public class SqliteJournal(
         with(SqliteQueueStore) { database.requeueItem(itemId, clock.now().toEpochMilli()) }
     }
 
+    /**
+     * Pauses claiming in [queueName] — the dispatch gate inside [claimNextItem]
+     * (issue #291): the flag write runs in one serialized `BEGIN IMMEDIATE`
+     * transaction, the same serialization the claim uses; enqueue stays unbounded.
+     */
+    override suspend fun pauseQueue(queueName: String): Boolean = write { database ->
+        SqliteQueueStore.pauseQueue(database, queueName)
+    }
+
+    /** Clears [queueName]'s pause flag so claiming resumes (issue #291). */
+    override suspend fun resumeQueue(queueName: String): Boolean = write { database ->
+        SqliteQueueStore.resumeQueue(database, queueName)
+    }
+
+    /** The persisted pause flag read — an absent control row reads as not paused (issue #291). */
+    override suspend fun isQueuePaused(queueName: String): Boolean = read { database ->
+        SqliteQueueStore.isPaused(database, queueName)
+    }
+
     /** Bounded per-status item count for gauges and admin listings (issue #122). */
     override suspend fun countQueueItems(queueName: String, status: QueueItemStatus): Long = read { database ->
         SqliteQueueStore.countQueueItems(database, queueName, status)

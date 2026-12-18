@@ -245,6 +245,47 @@ private val COUNT_QUEUE_ITEMS_BY_STATUS = """
     WHERE queue_name = ? AND status = ?
 """.trimIndent()
 
+/** The pause controls table provisioned by the resource DDL (issue #291). */
+internal const val QUEUE_CONTROLS_TABLE_NAME: String = "suspendo_queue_controls"
+
+/**
+ * The persisted pause flag (issue #291): one row per paused (or once-paused)
+ * queue. `no rows` — absent row — reads as not paused, so never-paused queues
+ * need no row.
+ */
+private val SELECT_QUEUE_PAUSED = """
+    SELECT paused
+    FROM $QUEUE_CONTROLS_TABLE_NAME
+    WHERE queue_name = ?
+""".trimIndent()
+
+/** The pause write (issue #291): an insert for the first write, an update after it. */
+private val UPSERT_QUEUE_PAUSED = """
+    INSERT INTO $QUEUE_CONTROLS_TABLE_NAME (queue_name, paused)
+    VALUES (?, ?)
+    ON CONFLICT (queue_name) DO UPDATE SET paused = excluded.paused
+""".trimIndent()
+
+/**
+ * The queue-known probe (issue #291): any item row in any status — completed,
+ * failed, dead rows keep the queue known — or any control row a previous
+ * pause/resume write created (which outlives item churn). A `LIMIT 1` scan:
+ * pause/resume are rare operator actions.
+ */
+private val SELECT_QUEUE_KNOWN = """
+    SELECT 1
+    FROM $QUEUE_ITEMS_TABLE_NAME
+    WHERE queue_name = ?
+    LIMIT 1
+""".trimIndent()
+
+private val SELECT_QUEUE_CONTROL_KNOWN = """
+    SELECT 1
+    FROM $QUEUE_CONTROLS_TABLE_NAME
+    WHERE queue_name = ?
+    LIMIT 1
+""".trimIndent()
+
 /** Transactional SQLite operations backing [SqliteJournal]'s [dev.suspendo.core.QueueJournal] capability (D18). */
 // TooManyFunctions: the store mirrors the QueueJournal surface plus the issue-#106
 // failure-policy operations — one helper per SQL statement, by convention.
@@ -315,10 +356,15 @@ internal object SqliteQueueStore {
         maxLaunchesPerSecond: Int?,
         nowMs: Long,
     ): QueueItemRecord? {
+        // The operator pause gate (issue #291): read inside the same single-writer
+        // transaction as the whole claim, before the concurrency and rate gates — a
+        // paused queue claims nothing (its parked items wait unclaimed too), while
+        // in-flight RUNNING items keep their leases and their verdict writes.
         // Dispatch rate gate (D22, issue #167): the trailing one-second window is
         // judged on the journal's injected Clock inside the same single-writer
         // transaction as the claim itself — exact for this embedded backend.
-        val gated = countActiveRunning(connection, queueName, nowMs) >= maxConcurrency ||
+        val gated = isPaused(connection, queueName) ||
+            countActiveRunning(connection, queueName, nowMs) >= maxConcurrency ||
             (maxLaunchesPerSecond != null && countRecentLaunches(connection, queueName, nowMs) >= maxLaunchesPerSecond)
         if (gated) return null
 
@@ -412,6 +458,64 @@ internal object SqliteQueueStore {
             stmt.setString(2, status.name)
             stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
         }
+
+    /**
+     * Pauses claiming in [queueName] (issue #291): `false` when the database holds no
+     * trace of the queue — no item row in any status and no control row — `true` once
+     * the flag is set (idempotent). This store only ever runs inside the journal's
+     * single-writer `write {}` transaction, the same serialization the claim uses, so
+     * no claim reads a stale flag.
+     */
+    fun pauseQueue(connection: Connection, queueName: String): Boolean =
+        withKnownQueue(connection, queueName) { upsertPaused(connection, queueName, paused = true) }
+
+    /**
+     * Clears [queueName]'s pause flag (issue #291): `false` unknown by the same rule
+     * as [pauseQueue], `true` once cleared (idempotent on a not-paused queue).
+     */
+    fun resumeQueue(connection: Connection, queueName: String): Boolean =
+        withKnownQueue(connection, queueName) { upsertPaused(connection, queueName, paused = false) }
+
+    /** The persisted pause flag read (issue #291): an absent row reads as not paused. */
+    fun isPaused(connection: Connection, queueName: String): Boolean =
+        connection.prepareStatement(SELECT_QUEUE_PAUSED).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> rs.next() && rs.getInt("paused") == 1 }
+        }
+
+    /** Runs [block] for a known queue and reports whether the queue was known (issue #291). */
+    private fun withKnownQueue(connection: Connection, queueName: String, block: () -> Unit): Boolean {
+        val known = queueIsKnown(connection, queueName)
+        if (known) block()
+        return known
+    }
+
+    /** True when the database holds any persisted trace of [queueName] (issue #291). */
+    private fun queueIsKnown(connection: Connection, queueName: String): Boolean =
+        queueHasItemRow(connection, queueName) || queueHasControlRow(connection, queueName)
+
+    /** True when any item row in any status carries [queueName] (issue #291). */
+    private fun queueHasItemRow(connection: Connection, queueName: String): Boolean =
+        connection.prepareStatement(SELECT_QUEUE_KNOWN).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> rs.next() }
+        }
+
+    /** True when a previous pause/resume write created [queueName]'s control row (issue #291). */
+    private fun queueHasControlRow(connection: Connection, queueName: String): Boolean =
+        connection.prepareStatement(SELECT_QUEUE_CONTROL_KNOWN).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.executeQuery().use { rs -> rs.next() }
+        }
+
+    /** The flag write: one upsert per pause/resume (issue #291). */
+    private fun upsertPaused(connection: Connection, queueName: String, paused: Boolean) {
+        connection.prepareStatement(UPSERT_QUEUE_PAUSED).use { stmt ->
+            stmt.setString(1, queueName)
+            stmt.setInt(2, if (paused) 1 else 0)
+            stmt.executeUpdate()
+        }
+    }
 
     private fun countActiveRunning(connection: Connection, queueName: String, nowMs: Long): Int =
         connection.prepareStatement(COUNT_ACTIVE_RUNNING).use { stmt ->

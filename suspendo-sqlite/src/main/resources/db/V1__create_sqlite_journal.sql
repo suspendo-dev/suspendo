@@ -238,3 +238,25 @@ CREATE TABLE IF NOT EXISTS suspendo_workflow_events (
     published_at INTEGER NOT NULL,
     PRIMARY KEY (workflow_id, event_name)
 );
+
+-- The operator pause/resume dispatch gate for durable queues (issue #291): one
+-- row per paused (or once-paused) queue, `paused` defaulting to false. The
+-- claim reads the flag inside its own BEGIN IMMEDIATE single-writer
+-- transaction and returns nothing while it is set — so the poller needs no
+-- change and an in-flight RUNNING item finishes normally (verdict writes are
+-- never gated). Pause gates DISPATCH only: enqueue stays unbounded (the
+-- refusal path stays maxDepth's), and parked items wait unclaimed while
+-- paused.
+--
+-- The item table is the wrong home: the pause state must outlive item churn
+-- (a completed, failed, pruned-away queue keeps its flag) and exist for empty
+-- queues. The row — not the item rows — carries the state.
+--
+-- IF NOT EXISTS provisions it in place on journal files created before the
+-- pause gate (issue #291), the same rerunnable-resource pattern that carried
+-- the schedules, signals, and workflow-events tables.
+
+CREATE TABLE IF NOT EXISTS suspendo_queue_controls (
+    queue_name TEXT    NOT NULL PRIMARY KEY,
+    paused     INTEGER NOT NULL DEFAULT 0
+);

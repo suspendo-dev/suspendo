@@ -362,9 +362,9 @@ public inline fun <reified T> QueueSpec(
  */
 // TooManyFunctions: the six D18 operations, the two issue-#106 failure-policy
 // operations, the issue-#216 park and run-header verdict writes, the issue-#108
-// per-item read, and the two issue-#122 operator ops are the queue capability's
-// actual surface — splitting the interface would force capability checks on
-// every backend.
+// per-item read, the two issue-#122 operator ops, and the three issue-#291
+// pause-gate ops are the queue capability's actual surface — splitting the
+// interface would force capability checks on every backend.
 // The issue-#252/#253 `kotlin.time.Duration` twins ride on the same rationale.
 @Suppress("TooManyFunctions")
 public interface QueueJournal {
@@ -551,6 +551,49 @@ public interface QueueJournal {
      * in a requeueable terminal state.
      */
     public suspend fun requeueItem(itemId: QueueItemId): RequeueResult
+
+    /**
+     * The operator dispatch gate (issue #291): pauses claiming in [queueName] so its
+     * pending items stop being claimed while in-flight work drains. The gate lives
+     * inside [claimNextItem] — under the backend's per-queue claim serialization (the
+     * Postgres advisory lock, the SQLite single-writer transaction) — so [QueuePoller]
+     * needs no change: every claim answer after the pause commits is `null`. Semantics:
+     *
+     * - **Dispatch only**: enqueue stays unbounded — items still persist while paused
+     *   (the refusal path stays [enqueue]'s `maxDepth`), and an already-`RUNNING` item
+     *   finishes normally: the verdict writes ([completeItem], [failItem],
+     *   [retryItem], [parkItem]) are never gated, so the in-flight drain is ordinary.
+     * - Parked items (a `yieldRetryDelay` re-claim cadence) wait unclaimed while
+     *   paused — the pause outlasts their cadence.
+     * - The flag is persisted per queue (the SQL backends' `suspendo_queue_controls`
+     *   table — deliberately not the item table, so it outlives item churn and exists
+     *   for empty queues), survives restarts, and is read back by [isQueuePaused].
+     *
+     * Returns `true` once the queue is paused (idempotent on an already-paused
+     * queue), `false` when [queueName] is unknown to this journal — the journal holds
+     * no persisted trace of it: no item row in any status and no control row (the
+     * admin route's registered-[QueueSpec] check answers the host-level unknowns
+     * before this call).
+     */
+    public suspend fun pauseQueue(queueName: String): Boolean
+
+    /**
+     * Clears [queueName]'s pause flag (issue #291) so [claimNextItem] claims again —
+     * the dispatch gate's release. Claiming keeps the unchanged FIFO claim order: no
+     * queue position, lease, or attempt budget is touched by either edge of the gate.
+     * Returns `true` once the flag is cleared (idempotent on a not-paused queue),
+     * `false` when [queueName] is unknown to this journal, by the same rule as
+     * [pauseQueue].
+     */
+    public suspend fun resumeQueue(queueName: String): Boolean
+
+    /**
+     * Returns the persisted pause flag of [queueName] (issue #291): `true` only when
+     * [pauseQueue] paused it and [resumeQueue] has not cleared it since; `false` for
+     * unknown and never-paused queues. The read half of the gate — the admin queue
+     * listing renders it as each summary's `paused` field.
+     */
+    public suspend fun isQueuePaused(queueName: String): Boolean
 
     /**
      * Returns the number of items currently in [status] in [queueName] (issue #122) —
