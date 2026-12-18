@@ -11,6 +11,7 @@ import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.SchemaMismatchEvent
 import dev.suspendo.core.SchemaMismatchPolicy
 import dev.suspendo.core.SideEffectResolutionOps
+import dev.suspendo.core.StepCompletedEvent
 import dev.suspendo.core.TimerPoller
 import dev.suspendo.core.TimerRecord
 import dev.suspendo.core.TimerRef
@@ -126,6 +127,7 @@ public class TimersConfig {
  *     id, journal,
  *     schemaMismatchPolicy = workflow.schemaMismatchPolicy,
  *     onSchemaMismatch = workflow.onSchemaMismatch,
+ *     onStepCompleted = workflow.onStepCompleted,
  * ) { ... }
  * ```
  */
@@ -148,6 +150,16 @@ public class WorkflowConfig {
      * no-op; the hook fires once per detected mismatch under every policy.
      */
     public var onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {}
+
+    /**
+     * The completion hook the host passes to
+     * [dev.suspendo.core.Suspendo.workflow]'s `onStepCompleted` — for example
+     * the `suspendo.step.duration` histogram record (suspendo-micrometer's
+     * `SuspendoStepDurationMetrics`). Defaults to a no-op; the hook fires once
+     * per first-run step completion and never on replay or failure (issue
+     * #288).
+     */
+    public var onStepCompleted: (StepCompletedEvent) -> Unit = {}
 }
 
 /**

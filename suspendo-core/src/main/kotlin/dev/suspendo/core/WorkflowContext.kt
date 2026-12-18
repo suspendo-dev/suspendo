@@ -23,8 +23,9 @@ import kotlin.time.Duration as KotlinDuration
 // as the D17 signal waits — splitting them off would fragment the API the yield
 // model (D1/D2) requires to be one receiver.
 // LongParameterList: the D10 v2 knobs (schemaMismatchPolicy + onSchemaMismatch)
-// are the invocation-level replay seams with production defaults, same rationale
-// as Suspendo.workflow's clock/delay.
+// and the M19 completion hook (onStepCompleted, issue #288) are the
+// invocation-level replay/metrics seams with production defaults, same
+// rationale as Suspendo.workflow's clock/delay.
 @Suppress("TooManyFunctions", "LongParameterList")
 public class WorkflowContext internal constructor(
     public val workflowId: WorkflowId,
@@ -33,6 +34,7 @@ public class WorkflowContext internal constructor(
     private val delayFn: suspend (KotlinDuration) -> Unit,
     private val schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE,
     private val onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {},
+    private val onStepCompleted: (StepCompletedEvent) -> Unit = {},
 ) {
 
     private val declaredStepNames = mutableSetOf<String>()
@@ -257,7 +259,10 @@ public class WorkflowContext internal constructor(
             checkReplaySchema(name, recorded, schemaHash, version)
             return recorded.payload
         }
-        return executeStepWithRetries(guard, journal, delayFn, ref, timeout, retry, schemaHash, block)
+        // The replay branch above returns before this call — the completed
+        // record short-circuits the step — so onStepCompleted observes exactly
+        // the first-run executions (issue #288).
+        return executeStepWithRetries(guard, journal, delayFn, clock, ref, timeout, retry, schemaHash, onStepCompleted, block)
     }
 
     /**
@@ -701,20 +706,28 @@ public class WorkflowContext internal constructor(
 private const val DEFAULT_SCHEMA_VERSION = 1
 
 // LongParameterList: private retry driver for WorkflowContext.step — threads
-// the replay guard, journal, delay functor, independent opt-in step knobs, and
-// the D10 v2 schema hash untouched.
+// the replay guard, journal, delay functor, clock (the duration measurement's
+// time source), independent opt-in step knobs, the D10 v2 schema hash, and the
+// onStepCompleted hook untouched.
 @Suppress("LongParameterList")
 private suspend fun executeStepWithRetries(
     guard: ReplayGuard,
     journal: Journal,
     delayFn: suspend (KotlinDuration) -> Unit,
+    clock: Clock,
     ref: StepRef,
     timeout: KotlinDuration,
     retry: RetryPolicy,
     schemaHash: String,
+    onStepCompleted: (StepCompletedEvent) -> Unit,
     block: suspend () -> String?,
 ): String? {
     val causes = mutableListOf<Throwable>()
+    // The duration measurement (issue #288): the engine clock read at the
+    // start of the first attempt, paired with the read at the journaled
+    // completion — every retry backoff wait lands in between, so the value is
+    // the step's full first-run execution time on this invocation.
+    val startedAt = clock.now()
     for (attempt in 1..retry.maxAttempts) {
         // The guarded write (D20 + issue #223): the touch preceding this call
         // is what makes the first markRunning safe — a prune that committed
@@ -728,6 +741,16 @@ private suspend fun executeStepWithRetries(
         when (val result = runAttempt(timeout, block)) {
             is AttemptOutcome.Completed -> {
                 guard.admitStepWrite { journal.complete(ref, StepOutcome.Completed(result.payload, schemaHash)) }
+                // Fired after the completion is journaled (issue #288): the
+                // histogram counts durable outcomes, not in-flight guesses.
+                onStepCompleted(
+                    StepCompletedEvent(
+                        workflowId = ref.workflowId,
+                        stepName = ref.name,
+                        duration = Duration.between(startedAt, clock.now()),
+                        attempt = attempt,
+                    ),
+                )
                 return result.payload
             }
             is AttemptOutcome.Failed -> {

@@ -84,3 +84,28 @@ Only `WARN_AND_CONTINUE` events increment — under `FAIL_FAST` the typed
 requested silence (the hook still fires under every policy; the event carries
 the `policy` if you want your own count). Incrementing before `bindTo` fails
 fast, so no mismatch count is dropped silently.
+
+## Step duration timer
+
+`SuspendoStepDurationMetrics(...)` binds the histogram
+`suspendo.step.duration` (design notes, M19): one Timer record per
+**first-run** step completion, with the execution time the engine measured on
+its injected clock — every retry backoff wait included. Replays are never
+recorded (a completed record short-circuits the step before the execution
+loop), and a failed step never records either; the engine carries no metrics
+dependency, so the timer is fed through `Suspendo.workflow`'s
+`onStepCompleted` hook:
+
+```kotlin
+val stepMetrics = SuspendoStepDurationMetrics()
+stepMetrics.bindTo(registry)
+Suspendo.workflow(id, journal, onStepCompleted = stepMetrics::onStepCompleted) { ... }
+```
+
+**Cardinality honesty:** the timer is a single untagged histogram (plus any
+static extra `Tag`s you pass the binder) — step names are user-defined, so
+they never become meter tags. The `StepCompletedEvent` the hook delivers
+carries the step name, workflow id, duration, and completing attempt, so a
+host that wants per-step series owns that decision: wrap the handler and
+record onto your own tagged timers. Recording before `bindTo` fails fast, so
+no duration sample is dropped silently.

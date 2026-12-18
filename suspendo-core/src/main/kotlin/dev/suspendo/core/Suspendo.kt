@@ -79,10 +79,18 @@ public object Suspendo {
      * [SchemaMismatchEvent] — the seam the `suspendo.step.schema.mismatch`
      * Micrometer counter binds to (suspendo-micrometer); the engine itself
      * carries no metrics dependency.
+     *
+     * [onStepCompleted] fires once per **first-run** step completion, after
+     * the `Completed` outcome is journaled, carrying the [StepCompletedEvent]
+     * (workflow id, step name, duration measured on the injected [clock],
+     * completing attempt) — the seam the `suspendo.step.duration` Micrometer
+     * timer binds to (issue #288). Replays return recorded payloads before
+     * the execution loop, so they never re-fire the hook; a failed step never
+     * fires it (a failure event is a named follow-up).
      */
-    // LongParameterList: clock, delay, schemaMismatchPolicy, and onSchemaMismatch
-    // are injectable runtime seams for virtual-time tests and metrics wiring;
-    // all have production defaults so callers omit them.
+    // LongParameterList: clock, delay, schemaMismatchPolicy, onSchemaMismatch,
+    // and onStepCompleted are injectable runtime seams for virtual-time tests
+    // and metrics wiring; all have production defaults so callers omit them.
     @Suppress("LongParameterList")
     public suspend fun <T> workflow(
         workflowId: WorkflowId,
@@ -91,8 +99,9 @@ public object Suspendo {
         delay: suspend (KotlinDuration) -> Unit = { coroutineDelay(it) },
         schemaMismatchPolicy: SchemaMismatchPolicy = SchemaMismatchPolicy.WARN_AND_CONTINUE,
         onSchemaMismatch: (SchemaMismatchEvent) -> Unit = {},
+        onStepCompleted: (StepCompletedEvent) -> Unit = {},
         block: suspend WorkflowContext.() -> T,
-    ): T = WorkflowContext(workflowId, journal, clock, delay, schemaMismatchPolicy, onSchemaMismatch).block()
+    ): T = WorkflowContext(workflowId, journal, clock, delay, schemaMismatchPolicy, onSchemaMismatch, onStepCompleted).block()
 
     /**
      * Reconciles code-declared schedule [specs] against [journal] at startup (design notes, D16).

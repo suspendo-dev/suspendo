@@ -5,8 +5,11 @@ import dev.suspendo.core.Journal
 import dev.suspendo.core.QueueSpec
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
+import dev.suspendo.core.Suspendo
+import dev.suspendo.core.WorkflowId
 import dev.suspendo.micrometer.SuspendoJournalMetrics
 import dev.suspendo.micrometer.SuspendoMetrics
+import dev.suspendo.micrometer.SuspendoStepDurationMetrics
 import dev.suspendo.spring.SuspendoLifecycle
 import dev.suspendo.spring.SuspendoQueueSpecs
 import dev.suspendo.test.InMemoryJournal
@@ -58,7 +61,8 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
             .run { ctx ->
                 ctx.getBean(SuspendoProperties::class.java).metrics.enabled shouldBe true
                 ctx.containsBean("suspendoJournalMetrics") shouldBe true
-                registry.meters.shouldHaveSize(StepStatus.entries.size)
+                // +1: the event-fed suspendo.step.duration timer binds alongside (issue #288)
+                registry.meters.shouldHaveSize(StepStatus.entries.size + 1)
                 registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE).tag(SuspendoMetrics.STATUS_TAG, "RUNNING").gauge().value() shouldBe 1.0
                 registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE).tag(SuspendoMetrics.STATUS_TAG, "COMPLETED").gauge().value() shouldBe 4.0
                 registry.get(SuspendoMetrics.JOURNAL_STATUS_GAUGE).tag(SuspendoMetrics.STATUS_TAG, "FAILED").gauge().value() shouldBe 0.0
@@ -118,7 +122,8 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
                     val dead = journal.enqueue("orders", null, null).shouldBeInstanceOf<EnqueueResult.Accepted>()
                     journal.deadLetterItem(dead.itemId)
                 }
-                registry.meters.shouldHaveSize(StepStatus.entries.size + 2)
+                // +3: two queue gauges + the event-fed step-duration timer (issue #288)
+                registry.meters.shouldHaveSize(StepStatus.entries.size + 3)
                 registry.get(SuspendoMetrics.QUEUE_DEPTH_GAUGE).tag(SuspendoMetrics.QUEUE_TAG, "orders").gauge().value() shouldBe 2.0
                 registry.get(SuspendoMetrics.QUEUE_DEAD_GAUGE).tag(SuspendoMetrics.QUEUE_TAG, "orders").gauge().value() shouldBe 1.0
             }
@@ -131,7 +136,8 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
             .withPropertyValues("suspendo.metrics.enabled=true")
             .run { ctx ->
                 ctx.containsBean("suspendoQueueMetrics") shouldBe false
-                registry.meters.shouldHaveSize(StepStatus.entries.size)
+                // +1: the event-fed suspendo.step.duration timer binds alongside (issue #288)
+                registry.meters.shouldHaveSize(StepStatus.entries.size + 1)
                 registry.meters.none { it.id.name == SuspendoMetrics.QUEUE_DEPTH_GAUGE } shouldBe true
             }
     }
@@ -146,6 +152,27 @@ class SuspendoMetricsAutoConfigurationSpec : FunSpec({
                 generateSequence(checkNotNull(ctx.startupFailure)) { it.cause }.last()
                     .shouldBeInstanceOf<UnsupportedOperationException>()
                 registry.meters.shouldHaveSize(0)
+            }
+    }
+
+    test("suspendo.metrics.enabled=true binds the suspendo.step.duration timer; the host feeds it at its call sites (issue #288)") {
+        val journal = InMemoryJournal()
+        val registry = SimpleMeterRegistry()
+        metricsOnlyRunner.withBean("journal", Journal::class.java, Supplier { journal })
+            .withBean("meterRegistry", MeterRegistry::class.java, Supplier { registry })
+            .withPropertyValues("suspendo.metrics.enabled=true")
+            .run { ctx ->
+                ctx.containsBean("suspendoStepDurationMetrics") shouldBe true
+                val metrics = ctx.getBean(SuspendoStepDurationMetrics::class.java)
+                // the timer is event-fed: binding registers it at zero, the host's
+                // own Suspendo.workflow call sites pass the bean's hook through
+                registry.get(SuspendoMetrics.STEP_DURATION_TIMER).timer().count() shouldBe 0.0
+                runBlocking {
+                    Suspendo.workflow(WorkflowId("wf-boot-step-duration"), journal, onStepCompleted = metrics::onStepCompleted) {
+                        step("receipt") { "ok" }
+                    }
+                }
+                registry.get(SuspendoMetrics.STEP_DURATION_TIMER).timer().count() shouldBe 1.0
             }
     }
 })

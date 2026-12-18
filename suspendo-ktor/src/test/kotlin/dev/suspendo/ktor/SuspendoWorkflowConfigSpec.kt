@@ -2,6 +2,7 @@ package dev.suspendo.ktor
 
 import dev.suspendo.core.SchemaMismatchEvent
 import dev.suspendo.core.SchemaMismatchPolicy
+import dev.suspendo.core.StepCompletedEvent
 import dev.suspendo.core.WorkflowId
 import dev.suspendo.test.InMemoryJournal
 // alias: the same-package `Suspendo` below is the Ktor plugin this spec installs
@@ -83,6 +84,30 @@ class SuspendoWorkflowConfigSpec : FunSpec({
         events[0].workflowId shouldBe wf
         events[0].stepName shouldBe "receipt"
         events[0].policy shouldBe SchemaMismatchPolicy.WARN_AND_CONTINUE
+    }
+
+    test("the completion hook reaches a first-run step and stays silent on replay (issue #288)") {
+        val journal = InMemoryJournal()
+        val wf = WorkflowId("wf-ktor-step-completed")
+        val events = mutableListOf<StepCompletedEvent>()
+        withApp({
+            this.journal = journal
+            workflow { onStepCompleted = { events.add(it) } }
+        }) {
+            start()
+            // the host's call site, wired exactly as the attribute documents
+            val workflow = application.attributes[SuspendoWorkflowKey]
+            SuspendoEngine.workflow(wf, journal, onStepCompleted = workflow.onStepCompleted) {
+                step<Receipt>("receipt") { Receipt("x", 1) }
+            }
+            SuspendoEngine.workflow(wf, journal, onStepCompleted = workflow.onStepCompleted) {
+                step<Receipt>("receipt") { Receipt("y", 2) } // replay: the body never runs, no event
+            }
+        }
+        events.shouldHaveSize(1)
+        events[0].workflowId shouldBe wf
+        events[0].stepName shouldBe "receipt"
+        events[0].attempt shouldBe 1
     }
 
     test("repeat calls reconfigure the same WorkflowConfig") {

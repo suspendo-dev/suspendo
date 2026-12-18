@@ -4,6 +4,7 @@ import dev.suspendo.core.Journal
 import dev.suspendo.micrometer.SuspendoJournalMetrics
 import dev.suspendo.micrometer.SuspendoQueueMetrics
 import dev.suspendo.micrometer.SuspendoRetentionMetrics
+import dev.suspendo.micrometer.SuspendoStepDurationMetrics
 import dev.suspendo.spring.SuspendoPruneListener
 import dev.suspendo.spring.SuspendoQueueSpecs
 import dev.suspendo.spring.SuspendoRetentionPruner
@@ -31,8 +32,16 @@ import org.springframework.context.annotation.Bean
  * retention meters (issue #120, D20) bind in addition when the scheduled prune
  * loop is also enabled (`suspendo.retention.enabled=true`) — they need its
  * configured retention — and the [SuspendoPruneListener] wiring increments the
- * `suspendo.retention.pruned` counter from the loop's prune results.
+ * `suspendo.retention.pruned` counter from the loop's prune results. The
+ * event-fed `suspendo.step.duration` histogram (issue #288) binds with the
+ * rest; the host feeds it by passing the binder bean's `onStepCompleted` at
+ * its own `Suspendo.workflow` call sites.
  */
+// TooManyFunctions: one @Bean pair (binder + SmartInitializingSingleton
+// initializer) per meter group is the autoconfiguration's shape — every
+// method is one cohesive bean declaration (same rationale as
+// SuspendoAutoConfiguration's suppress).
+@Suppress("TooManyFunctions")
 @AutoConfiguration(
     after = [SuspendoAutoConfiguration::class],
     afterName = [
@@ -45,6 +54,7 @@ import org.springframework.context.annotation.Bean
         "dev.suspendo.micrometer.SuspendoJournalMetrics",
         "dev.suspendo.micrometer.SuspendoQueueMetrics",
         "dev.suspendo.micrometer.SuspendoRetentionMetrics",
+        "dev.suspendo.micrometer.SuspendoStepDurationMetrics",
         "io.micrometer.core.instrument.MeterRegistry",
     ],
 )
@@ -106,6 +116,20 @@ public class SuspendoMetricsAutoConfiguration {
         retentionMetrics.ifAvailable?.incrementPruned(result)
     }
 
+    /**
+     * Exposes the `suspendo.step.duration` histogram (issue #288) as a
+     * Micrometer `MeterBinder` — event-fed, so unlike the journal-backed
+     * binders it needs no journal capability and never fails fast at
+     * startup. There is no auto-wiring of workflow call sites (the host owns
+     * its `Suspendo.workflow` invocations): inject this bean and pass
+     * `stepMetrics::onStepCompleted` at the call sites. A user-declared
+     * `SuspendoStepDurationMetrics` bean wins over this one, exactly like the
+     * other binders.
+     */
+    @Bean
+    @ConditionalOnMissingBean
+    public fun suspendoStepDurationMetrics(): SuspendoStepDurationMetrics = SuspendoStepDurationMetrics()
+
     /** Binds [suspendoJournalMetrics] after singletons initialize (works with or without Actuator's post-processor). */
     @Bean
     public fun suspendoMetricsInitializer(
@@ -126,4 +150,11 @@ public class SuspendoMetricsAutoConfiguration {
         retentionMetrics: ObjectProvider<SuspendoRetentionMetrics>,
         registry: MeterRegistry,
     ): SmartInitializingSingleton = SmartInitializingSingleton { retentionMetrics.ifAvailable?.bindTo(registry) }
+
+    /** Binds [suspendoStepDurationMetrics] (when present) after singletons initialize. */
+    @Bean
+    public fun suspendoStepDurationMetricsInitializer(
+        stepDurationMetrics: ObjectProvider<SuspendoStepDurationMetrics>,
+        registry: MeterRegistry,
+    ): SmartInitializingSingleton = SmartInitializingSingleton { stepDurationMetrics.ifAvailable?.bindTo(registry) }
 }
