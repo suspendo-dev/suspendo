@@ -9,7 +9,7 @@ Suspendo replays a workflow body from the top after a crash while skipping compl
 ## What it guards
 
 Rule set id: `suspendo`
-Rules: `NonDeterministicCallInWorkflow` and `BlockingCallInWorkflow` (both active by default)
+Rules: `NonDeterministicCallInWorkflow`, `BlockingCallInWorkflow`, and `PrintlnInWorkflow` (all active by default)
 
 Inside any lambda passed to `workflow` (such as `Suspendo.workflow(id, journal) { ... }`), calls **outside** a nested `step { ... }` block are flagged for:
 
@@ -23,6 +23,14 @@ Inside any lambda passed to `workflow` (such as `Suspendo.workflow(id, journal) 
 - **Network I/O (`java.net` / `java.net.http`)**: `Socket` / `ServerSocket` / `DatagramSocket`, `SocketChannel.open` / `ServerSocketChannel.open` / `DatagramChannel.open`, `InetAddress.getByName` / `getAllByName` / `getLocalHost`, `URL.openStream` / `openConnection` / `readText` / `readBytes`, and `HttpClient.send` / `sendAsync`
 
 Calls inside `step { ... }`, calls outside `workflow { ... }`, non-matching function names (e.g. `workflowContext { ... }`), deterministic calls (`UUID.fromString`, `Clock.fixed`, seeded `Random(seed)`), and Suspendo's durable APIs (`clock.now()`, `delayUntil(...)`) are not flagged. Because analysis is purely syntactic (PSI without a compiler plugin), it is heuristic and cannot see through arbitrary helper functions called from a workflow body.
+
+### Stdout writes (M20)
+
+The third rule, `PrintlnInWorkflow`, flags stdout writes in the same scope (inside `workflow { ... }` outside `step { ... }`):
+
+- **stdout writes**: unqualified `println(...)` / `print(...)` — bare, `kotlin.io`-qualified, explicitly imported, or import-aliased from `kotlin.io` — plus `System.out.print` / `println` / `printf` / `format` and any `System.err.*` call
+
+A workflow body replays from the top after every crash, so a stdout write outside `step { ... }` duplicates its output on each replay and misleads operators watching the logs; the identical call inside `step { ... }` runs once per commit and is legitimate. The message points to the remediation: move into `step { }` or log outside the workflow. Unlike detekt's file-wide `Println` style rule, this rule is workflow-scoped and replay-motivated; it never overlaps `NonDeterministicCallInWorkflow` (the `IoAndNetworkMatcher` method sets contain no `println` / `print` / `System.out` / `System.err`, and its file-IO matchers require File/Path receivers). Files that redefine `println` / `print` locally or import a conflicting `println` are not flagged for the bare call (the name resolves to the user's declaration), while `kotlin.io.println(...)`-qualified calls stay flagged.
 
 ### Blocking calls
 
@@ -73,6 +81,12 @@ suspendo:
     ignoredCalls:
       - java.lang.Thread.sleep
       - runBlocking
+  PrintlnInWorkflow:
+    active: true
+    ignoredCalls: []
+    flagsSystemStreams: true
 ```
 
-For one-off escape hatches, standard `@Suppress("NonDeterministicCallInWorkflow")` and `@Suppress("BlockingCallInWorkflow")` work at call, function, or file scope.
+For one-off escape hatches, standard `@Suppress("NonDeterministicCallInWorkflow")`, `@Suppress("BlockingCallInWorkflow")`, and `@Suppress("PrintlnInWorkflow")` work at call, function, or file scope.
+
+`PrintlnInWorkflow` additionally supports `flagsSystemStreams` (default `true`). Setting it to `false` keeps `System.out` / `System.err` calls legal — for codebases that deliberately print to the streams — while unqualified `println` / `print` stay flagged.

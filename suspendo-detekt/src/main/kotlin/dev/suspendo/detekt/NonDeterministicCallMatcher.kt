@@ -45,6 +45,25 @@ internal data class CallInfo(
     val argCount: Int,
     val reportElement: KtElement,
 ) {
+    companion object {
+        private val WHITESPACE = Regex("\\s+")
+
+        /** Single extraction path for callee/receiver info shared by every matcher. */
+        fun from(expression: KtCallExpression): CallInfo? {
+            val callee = (expression.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null
+            val qualifiedParent = (expression.parent as? KtQualifiedExpression)
+                ?.takeIf { it.selectorExpression === expression }
+            val receiver = qualifiedParent?.receiverExpression
+            return CallInfo(
+                calleeName = callee,
+                receiverExpression = receiver,
+                receiverText = receiver?.text?.replace(WHITESPACE, ""),
+                argCount = expression.valueArguments.size,
+                reportElement = qualifiedParent ?: expression,
+            )
+        }
+    }
+
     fun matchesReceiverType(simpleName: String, pkg: String, imports: FileImports): Boolean {
         val text = receiverText ?: return false
         return text == "$pkg.$simpleName" ||
@@ -73,7 +92,6 @@ internal data class CallInfo(
 }
 
 internal object NonDeterministicCallMatcher {
-    private val WHITESPACE = Regex("\\s+")
 
     private val matchers: List<(CallInfo, FileImports) -> CallMatch?> = listOf(
         TimeMatcher::matchSystemClock,
@@ -86,18 +104,6 @@ internal object NonDeterministicCallMatcher {
         IoAndNetworkMatcher::matchFileIo,
     )
 
-    fun match(expression: KtCallExpression, imports: FileImports): CallMatch? {
-        val callee = (expression.calleeExpression as? KtNameReferenceExpression)?.getReferencedName() ?: return null
-        val qualifiedParent = (expression.parent as? KtQualifiedExpression)
-            ?.takeIf { it.selectorExpression === expression }
-        val receiver = qualifiedParent?.receiverExpression
-        val info = CallInfo(
-            calleeName = callee,
-            receiverExpression = receiver,
-            receiverText = receiver?.text?.replace(WHITESPACE, ""),
-            argCount = expression.valueArguments.size,
-            reportElement = qualifiedParent ?: expression,
-        )
-        return matchers.firstNotNullOfOrNull { it(info, imports) }
-    }
+    fun match(expression: KtCallExpression, imports: FileImports): CallMatch? =
+        CallInfo.from(expression)?.let { info -> matchers.firstNotNullOfOrNull { it(info, imports) } }
 }
