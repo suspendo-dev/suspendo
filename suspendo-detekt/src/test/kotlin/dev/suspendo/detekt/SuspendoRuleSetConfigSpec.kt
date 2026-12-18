@@ -69,9 +69,10 @@ class SuspendoRuleSetConfigSpec : FunSpec({
         provider.shouldNotBeNull()
         val ruleSet = provider.instance(Config.empty)
         ruleSet.id shouldBe "suspendo"
-        ruleSet.rules.shouldHaveSize(2)
+        ruleSet.rules.shouldHaveSize(3)
         ruleSet.rules[0].ruleId shouldBe "NonDeterministicCallInWorkflow"
         ruleSet.rules[1].ruleId shouldBe "BlockingCallInWorkflow"
+        ruleSet.rules[2].ruleId shouldBe "PrintlnInWorkflow"
     }
 
     test("rules are active by default and respect active=false") {
@@ -79,11 +80,14 @@ class SuspendoRuleSetConfigSpec : FunSpec({
         NonDeterministicCallInWorkflow(TestConfig("active" to false)).active.shouldBeFalse()
         BlockingCallInWorkflow(Config.empty).active.shouldBeTrue()
         BlockingCallInWorkflow(TestConfig("active" to false)).active.shouldBeFalse()
+        PrintlnInWorkflow(Config.empty).active.shouldBeTrue()
+        PrintlnInWorkflow(TestConfig("active" to false)).active.shouldBeFalse()
 
         val bundled = yamlConfig("config/config.yml")
         val ruleSetConfig = bundled.subConfig(SuspendoRuleSetProvider.RULE_SET_ID)
         NonDeterministicCallInWorkflow(ruleSetConfig).active.shouldBeTrue()
         BlockingCallInWorkflow(ruleSetConfig).active.shouldBeTrue()
+        PrintlnInWorkflow(ruleSetConfig).active.shouldBeTrue()
     }
 
     test("ignoredCalls config suppresses matching calls by FQN or short suffix without hiding others") {
@@ -236,5 +240,85 @@ class SuspendoRuleSetConfigSpec : FunSpec({
             """.trimIndent(),
         )
         disabledMessages.shouldBeEmpty()
+    }
+
+    test("end-to-end detekt engine flags stdout writes in a workflow body and respects PrintlnInWorkflow config") {
+        val fixture = """
+            package example
+
+            import java.time.Instant
+            import kotlinx.coroutines.delay
+
+            suspend fun orderWorkflow() {
+                Suspendo.workflow(id, journal) {
+                    val started = Instant.now()
+                    delay(500)
+                    println("order " + started)
+                    System.err.println("engine booted")
+                    step("charge") {
+                        Instant.now().toString()
+                    }
+                }
+            }
+        """.trimIndent()
+
+        val defaultMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+            """.trimIndent(),
+        )
+        defaultMessages.shouldHaveSize(4)
+        defaultMessages[0].shouldContain("java.time.Instant.now")
+        defaultMessages[1].shouldContain("kotlinx.coroutines.delay")
+        defaultMessages[2].shouldContain("kotlin.io.println")
+        defaultMessages[3].shouldContain("java.lang.System.err.println")
+
+        val ignoredPrintlnMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+                suspendo:
+                  PrintlnInWorkflow:
+                    active: true
+                    ignoredCalls:
+                      - kotlin.io.println
+            """.trimIndent(),
+        )
+        ignoredPrintlnMessages.shouldHaveSize(3)
+        ignoredPrintlnMessages[2].shouldContain("java.lang.System.err.println")
+
+        val noSystemStreamsMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+                suspendo:
+                  PrintlnInWorkflow:
+                    flagsSystemStreams: false
+            """.trimIndent(),
+        )
+        noSystemStreamsMessages.shouldHaveSize(3)
+        noSystemStreamsMessages[2].shouldContain("kotlin.io.println")
+
+        val disabledMessages = runDetektOnFixture(
+            fixtureCode = fixture,
+            configYaml = """
+                config:
+                  validation: true
+                  warningsAsErrors: true
+                suspendo:
+                  PrintlnInWorkflow:
+                    active: false
+            """.trimIndent(),
+        )
+        disabledMessages.shouldHaveSize(2)
+        disabledMessages[0].shouldContain("java.time.Instant.now")
+        disabledMessages[1].shouldContain("kotlinx.coroutines.delay")
     }
 })

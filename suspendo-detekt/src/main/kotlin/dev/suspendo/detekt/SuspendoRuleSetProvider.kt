@@ -9,8 +9,8 @@ import io.gitlab.arturbosch.detekt.api.RuleSetProvider
  *
  * Loaded automatically via `META-INF/services/io.gitlab.arturbosch.detekt.api.RuleSetProvider`
  * when consumers add `detektPlugins("io.github.suspendo-dev:suspendo-detekt:<version>")`.
- * Exposes the `suspendo` rule set containing [NonDeterministicCallInWorkflow]
- * and [BlockingCallInWorkflow].
+ * Exposes the `suspendo` rule set containing [NonDeterministicCallInWorkflow],
+ * [BlockingCallInWorkflow], and [PrintlnInWorkflow].
  */
 public class SuspendoRuleSetProvider : RuleSetProvider {
 
@@ -22,6 +22,7 @@ public class SuspendoRuleSetProvider : RuleSetProvider {
             rules = listOf(
                 NonDeterministicCallInWorkflow(config),
                 BlockingCallInWorkflow(config),
+                PrintlnInWorkflow(config),
             ),
         )
 

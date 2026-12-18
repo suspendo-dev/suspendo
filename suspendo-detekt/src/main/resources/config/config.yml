@@ -6,3 +6,7 @@ suspendo:
   BlockingCallInWorkflow:
     active: true
     ignoredCalls: []
+  PrintlnInWorkflow:
+    active: true
+    ignoredCalls: []
+    flagsSystemStreams: true
