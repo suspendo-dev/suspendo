@@ -4,6 +4,7 @@ import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
 import dev.suspendo.core.ClaimedSchedule
 import dev.suspendo.core.Clock
+import dev.suspendo.core.RunListFilter
 import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.RunSummary
@@ -21,6 +22,8 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.route
 import kotlinx.serialization.Serializable
+import java.time.Instant
+import java.time.format.DateTimeParseException
 
 /**
  * JSON wire format of a [RunSummary] for the admin routes (issue #28).
@@ -127,7 +130,16 @@ internal fun RunSummary.toDto(): RunSummaryDto = RunSummaryDto(
  * `admin { ... }` block is enabled:
  *
  * - `GET {basePath}/runs` — every listed run as a JSON array of
- *   [RunSummaryDto], in the journal's deterministic [RunListing] order;
+ *   [RunSummaryDto], in the journal's deterministic [RunListing] order.
+ *   Optional filters (issue #287): `since` (an ISO-8601 instant — the keyset
+ *   cursor on `lastActivityAt`, listing only runs strictly after it) and
+ *   `limit` (a positive integer row cap). Both are passed down to the
+ *   journal and applied by its backend query, never by `take()` on an
+ *   unbounded result (the #136 rule); each defaults to unfiltered when
+ *   absent or blank — the route has deliberately **no** default page size,
+ *   keeping the unbounded listing this route has answered since issue #28
+ *   exactly as it was. Invalid values respond `400` before the journal is
+ *   consulted (200 / 400 / 501);
  * - `GET {basePath}/runs/{workflowId}` — one run, or 404 when no listed run
  *   carries that id;
  * - `GET {basePath}/runs/{workflowId}/snapshot` — the journal's per-run
@@ -155,11 +167,15 @@ internal fun Route.suspendoAdminRoutes(
 ) {
     route(basePath) {
         get("/runs") {
-            val runs = listing?.runs()
-            if (runs == null) {
+            if (listing == null) {
                 call.respondCapabilityMissing()
             } else {
-                call.respond(HttpStatusCode.OK, runs.map { it.toDto() })
+                val filter = call.resolveRunListQuery()
+                if (filter != null) {
+                    // The filters are applied by the journal's backend query (issue #287) —
+                    // the route never materializes an unbounded listing only to trim it.
+                    call.respond(HttpStatusCode.OK, listing.runs(filter).map { it.toDto() })
+                }
             }
         }
 
@@ -332,6 +348,48 @@ private suspend fun ApplicationCall.handleAdminWrite(
             AdminErrorDto("run '$workflowId' currently holds a live lease"),
         )
     }
+}
+
+/**
+ * Parses the runs listing's `since` / `limit` query parameters into a
+ * [RunListFilter] (issue #287), with the same validation conventions as the
+ * queue item listing: an absent or blank parameter is absent from the filter
+ * (unfiltered — deliberately no default page size, so the route's pre-#287
+ * unbounded answer is unchanged), while an invalid value responds `400` with
+ * a reason naming the parameter and the expected shape and yields `null`
+ * ("already responded"). The journal capability check runs before this
+ * parse, mirroring the queue routes' 501-before-400 order.
+ */
+private suspend fun ApplicationCall.resolveRunListQuery(): RunListFilter? {
+    val rawSince = request.queryParameters["since"]
+    val since = if (rawSince.isNullOrBlank()) {
+        null
+    } else {
+        try {
+            Instant.parse(rawSince)
+        } catch (_: DateTimeParseException) {
+            respond(
+                HttpStatusCode.BadRequest,
+                AdminErrorDto("invalid since '$rawSince' — expected an ISO-8601 instant"),
+            )
+            return null
+        }
+    }
+    val rawLimit = request.queryParameters["limit"]
+    val limit = if (rawLimit.isNullOrBlank()) {
+        null
+    } else {
+        val parsedLimit = rawLimit.toIntOrNull()
+        if (parsedLimit == null || parsedLimit <= 0) {
+            respond(
+                HttpStatusCode.BadRequest,
+                AdminErrorDto("invalid limit '$rawLimit' — expected a positive integer"),
+            )
+            return null
+        }
+        parsedLimit
+    }
+    return RunListFilter(since = since, limit = limit)
 }
 
 /**
