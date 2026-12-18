@@ -43,6 +43,37 @@ class SideEffectCrashSpec : FunSpec({
         journal.lookupSideEffect(StepRef(workflowId, "charge"))?.status shouldBe SideEffectStatus.INTENT_RECORDED
     }
 
+    test("simulated crash never routes through isOutcomeKnownFailed — replay escalates unknown, verdict never FAILED") {
+        val journal = InMemoryJournal()
+        val engine = TestWorkflowEngine(journal = journal)
+        val workflowId = WorkflowId("order-known-failed-crash")
+        val ref = StepRef(workflowId, "charge")
+        var predicateCalls = 0
+        var remoteCharges = 0
+
+        val thrown = shouldThrowExactly<SideEffectOutcomeUnknownException> {
+            engine.runWorkflow(workflowId) {
+                sideEffect(
+                    "charge",
+                    "order-known-failed-crash:charge",
+                    isOutcomeKnownFailed = { cause ->
+                        predicateCalls++
+                        true // would match anything — a crash must not become a known-failed verdict
+                    },
+                ) {
+                    remoteCharges++
+                    simulateCrash() // a cancellation exiting the engine (D9), not a definitive body failure
+                    """{"chargeId":"ch_1"}"""
+                }
+            }
+        }
+
+        remoteCharges shouldBe 1 // block NEVER re-executed on replay
+        predicateCalls shouldBe 0 // the crash exited as a cancellation — never classified by the predicate
+        thrown.idempotencyKey shouldBe "order-known-failed-crash:charge"
+        journal.lookupSideEffect(ref)?.status shouldBe SideEffectStatus.INTENT_RECORDED
+    }
+
     test("W3/W4 pinned mode: intent persisted -> simulated crash -> replay re-executes once with exact persisted key") {
         val journal = InMemoryJournal()
         val engine = TestWorkflowEngine(journal = journal)
