@@ -138,7 +138,13 @@ private val consoleHome = ConsolePage(
 )
 
 /** The console's page registry — the home shell plus the slices landed so far. */
-internal val defaultConsolePages: List<ConsolePage> = listOf(consoleHome, runsListingPage, runDetailPage, consoleQueuesPage)
+internal val defaultConsolePages: List<ConsolePage> = listOf(
+    consoleHome,
+    runsListingPage,
+    runDetailPage,
+    consoleQueuesPage,
+    consoleSchedulesPage,
+)
 
 /**
  * Mounts the console's routes ([ConsoleContext.pages] through the
