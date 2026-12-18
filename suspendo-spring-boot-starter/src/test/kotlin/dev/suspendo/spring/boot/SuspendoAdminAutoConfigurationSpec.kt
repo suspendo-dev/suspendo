@@ -8,7 +8,19 @@ import java.util.function.Supplier
 import org.springframework.boot.autoconfigure.AutoConfigurations
 import org.springframework.boot.test.context.FilteredClassLoader
 import org.springframework.boot.test.context.runner.ApplicationContextRunner
+import org.springframework.http.converter.HttpMessageConverter
+import org.springframework.http.converter.json.MappingJackson2HttpMessageConverter
+import org.springframework.mock.web.MockHttpServletRequest
 import org.springframework.web.servlet.function.RouterFunction
+import org.springframework.web.servlet.function.ServerRequest
+import org.springframework.web.servlet.function.ServerResponse
+
+/** Route-matches one method/path against a router, the way the dispatcher would. */
+private fun matches(router: RouterFunction<*>, method: String, path: String): Boolean {
+    val converters: MutableList<HttpMessageConverter<*>> = mutableListOf(MappingJackson2HttpMessageConverter())
+    val request = ServerRequest.create(MockHttpServletRequest(method, path), converters)
+    return router.route(request).isPresent
+}
 
 /**
  * The [SuspendoAdminAutoConfiguration] conditions (issue #293): disabled by
@@ -49,6 +61,30 @@ class SuspendoAdminAutoConfigurationSpec : FunSpec({
             .run { context ->
                 context.getBean(SuspendoProperties::class.java).admin.basePath shouldBe "/ops"
             }
+    }
+
+    @Suppress("UNCHECKED_CAST")
+    test("the enabled gate covers the write endpoints — the disabled context registers nothing that serves them") {
+        val writePaths = listOf(
+            "POST /admin/runs/wf-1/retry",
+            "POST /admin/runs/wf-1/kill",
+            "POST /admin/queues/emails/items/1/requeue",
+            "POST /admin/queues/emails/items/1/dead-letter",
+            "POST /admin/retention/prune",
+        )
+        runner.withBean("journal", Journal::class.java, journalSupplier)
+            .withPropertyValues("suspendo.admin.enabled=true")
+            .run { context ->
+                val router = context.getBean(RouterFunction::class.java) as RouterFunction<ServerResponse>
+                writePaths.forEach { path ->
+                    val (method, route) = path.split(" ", limit = 2)
+                    matches(router, method, route) shouldBe true
+                }
+            }
+        runner.withBean("journal", Journal::class.java, journalSupplier).run { context ->
+            // no gate, no bean — the write endpoints exist only under the enabled gate
+            context.getBeanNamesForType(RouterFunction::class.java).isEmpty() shouldBe true
+        }
     }
 
     test("enabled without spring-webmvc on the classpath backs off silently") {

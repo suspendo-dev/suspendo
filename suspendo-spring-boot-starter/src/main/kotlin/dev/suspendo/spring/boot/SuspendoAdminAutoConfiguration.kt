@@ -13,12 +13,15 @@ import org.springframework.web.servlet.function.RouterFunction
 import org.springframework.web.servlet.function.ServerResponse
 
 /**
- * Opt-in Spring Boot autoconfiguration for Suspendo's **read-only admin
- * endpoints** (issue #293) — the Boot counterpart of the Ktor `admin { ... }`
- * routes: the run listing, the run detail, the run snapshot, the queue views,
- * and the retention dry-run count, mounted under
- * [SuspendoProperties.Admin.basePath] (default `/admin`). The routes live in
- * [SuspendoAdminRoutes]; this class only installs them into the application
+ * Opt-in Spring Boot autoconfiguration for Suspendo's **admin endpoints** —
+ * the Boot counterpart of the Ktor `admin { ... }` routes: the read slice
+ * (issue #293 — the run listing, the run detail, the run snapshot, the queue
+ * views, and the retention dry-run count, served by [SuspendoAdminRoutes])
+ * and the write slice (issue #294 — run retry / kill, queue item requeue /
+ * dead-letter, and the bounded retention prune, served by
+ * [SuspendoAdminWriteRoutes]), mounted under
+ * [SuspendoProperties.Admin.basePath] (default `/admin`) as ONE
+ * [RouterFunction] bean. This class only installs it into the application
  * context.
  *
  * **Conditions** (all three must hold):
@@ -49,11 +52,13 @@ import org.springframework.web.servlet.function.ServerResponse
 public class SuspendoAdminAutoConfiguration {
 
     /**
-     * The read-only admin endpoints as one functional MVC
-     * [RouterFunction<ServerResponse>], built over the application's
-     * [Journal] bean and the (optional) [SuspendoQueueSpecs] bean — the
-     * queue endpoints' spec domain, exactly as the Ktor plugin takes its
-     * queues from the configured specs.
+     * The admin endpoints as one functional MVC [RouterFunction<ServerResponse>],
+     * built over the application's [Journal] bean and the (optional)
+     * [SuspendoQueueSpecs] bean — the queue endpoints' spec domain, exactly as
+     * the Ktor plugin takes its queues from the configured specs. The read and
+     * write route classes compose into this single bean, so the
+     * `suspendo.admin.enabled` gate covers both — the endpoints exist only
+     * under the gate.
      */
     @Bean
     public fun suspendoAdminRouter(
@@ -65,4 +70,5 @@ public class SuspendoAdminAutoConfiguration {
         journal = journal,
         queueSpecs = queueSpecs.stream().toList().flatMap { it.specs },
     ).router()
+        .and(SuspendoAdminWriteRoutes(basePath = properties.admin.basePath, journal = journal).router())
 }
