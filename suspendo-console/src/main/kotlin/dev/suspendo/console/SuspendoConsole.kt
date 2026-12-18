@@ -59,6 +59,7 @@ public val SuspendoConsole: ApplicationPlugin<ConsoleConfig> = createApplication
             pageSize = config.pageSize,
             pages = defaultConsolePages,
             queueSpecs = config.queueSpecs,
+            metricsPath = config.metricsPath,
         ),
     )
 }
