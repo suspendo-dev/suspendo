@@ -70,6 +70,12 @@ internal class ConsoleContext(
      */
     val stepPeeks: List<StepResultPeek> = emptyList(),
 
+    /**
+     * The host's metrics endpoint path ([ConsoleConfig.metricsPath]) the
+     * metrics panel links the event-time counters to, or `null`.
+     */
+    val metricsPath: String? = null,
+
     /** The one-shot message carried on this request's URL, if any. */
     val flash: String? = null,
 ) {
@@ -81,7 +87,7 @@ internal class ConsoleContext(
 
     /** The same context with the request's flash message attached. */
     fun withFlash(message: String?): ConsoleContext =
-        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, sideEffectMaxKeyAge, stepPeeks, message)
+        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, sideEffectMaxKeyAge, stepPeeks, metricsPath, message)
 }
 
 /**
@@ -158,6 +164,8 @@ internal val defaultConsolePages: List<ConsolePage> = listOf(
     consoleQueuesPage,
     consoleSchedulesPage,
     consoleSideEffectsPage,
+    consoleRetentionPage,
+    consoleMetricsPage,
 )
 
 /**

@@ -69,6 +69,7 @@ public val SuspendoConsole: ApplicationPlugin<ConsoleConfig> = createApplication
             queueSpecs = config.queueSpecs,
             sideEffectMaxKeyAge = config.sideEffectMaxKeyAge,
             stepPeeks = config.stepPeeks,
+            metricsPath = config.metricsPath,
         ),
     )
 }
