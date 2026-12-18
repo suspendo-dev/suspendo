@@ -99,6 +99,14 @@ internal class ConsolePage(
     val requiredCapability: KClass<*>?,
 
     /**
+     * Whether the page appears in the navigation. A parameterized page (the
+     * run detail's route carries the workflow id) is reached by following a
+     * listing row, not from the nav, so it registers its route behind the
+     * same capability gate but carries no nav entry.
+     */
+    val inNavigation: Boolean = true,
+
+    /**
      * The route handler: reads the journal through the page's capability,
      * renders the page inside [consoleLayout], and answers form posts with
      * [respondSeeOther]. Only invoked when the capability is present.
@@ -130,7 +138,7 @@ private val consoleHome = ConsolePage(
 )
 
 /** The console's page registry — the home shell plus the slices landed so far. */
-internal val defaultConsolePages: List<ConsolePage> = listOf(consoleHome, consoleQueuesPage)
+internal val defaultConsolePages: List<ConsolePage> = listOf(consoleHome, runsListingPage, runDetailPage, consoleQueuesPage)
 
 /**
  * Mounts the console's routes ([ConsoleContext.pages] through the
@@ -208,7 +216,7 @@ internal fun HTML.consoleLayout(context: ConsoleContext, body: FlowContent.() ->
         nav {
             ul {
                 context.pages
-                    .filter { it.availableOn(context.journal) }
+                    .filter { it.availableOn(context.journal) && it.inNavigation }
                     .forEach { page ->
                         li { a(href = context.href(page)) { +page.title } }
                     }
