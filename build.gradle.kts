@@ -158,6 +158,20 @@ data class MutationTarget(
 // contracts, the run-header finalize arm, the payload-retry SQLSTATE gate;
 // the clean local measurement under the shipped settings is 70 %, and the
 // surviving 239 mutants are argued equivalent class-by-class in the PR;
+// 65 = 70 − 5), then spring-boot-starter 65 after #323 (the M19 admin
+// endpoints' ~274 mutants had dropped the module to 59 % against the
+// unchanged 62 floor, reding the nightly heavy release gate; the three test
+// PRs of that issue pin what was unobserved — the read routes' per-outcome
+// JSON bodies, capability arms, and query-parameter branches, the write
+// routes' every outcome arm including the capability-missing 501s, and the
+// parameter parsers and DTO wire mappings field by field, plus a test that
+// serves requests through the autoconfigured router itself; the clean local
+// measurement of the merged test branches over this line's parent commit is
+// 70 % — 207 of 323 killed, 28 with no coverage, 4 TIMED_OUT — and the
+// surviving 88 mutants are the same equivalence families #207 argued:
+// Kotlin-compiler Intrinsics null-checks, `runBlocking`'s coroutine
+// state-machine plumbing, elvis fallbacks whose parse failures always carry
+// a message, and the stdlib `none` fast-path's internal branches;
 // 65 = 70 − 5). Raise a
 // floor when tests improve; never lower one to make a run green — a lowering
 // needs a fresh measurement with its reasoning recorded here. `suspendo-test`
@@ -195,7 +209,7 @@ val mutationTargets = mapOf(
     "suspendo-postgres" to MutationTarget("dev.suspendo.postgres", 65, 120_000),
     "suspendo-sqlite" to MutationTarget("dev.suspendo.sqlite", 64, 120_000),
     "suspendo-spring" to MutationTarget("dev.suspendo.spring", 55, 5_000),
-    "suspendo-spring-boot-starter" to MutationTarget("dev.suspendo.spring.boot", 62, 5_000),
+    "suspendo-spring-boot-starter" to MutationTarget("dev.suspendo.spring.boot", 65, 5_000),
     "suspendo-micrometer" to MutationTarget("dev.suspendo.micrometer", 74, 5_000),
     "suspendo-detekt" to MutationTarget("dev.suspendo.detekt", 74, 5_000),
     "suspendo-test" to MutationTarget("dev.suspendo.test", null, 5_000),
