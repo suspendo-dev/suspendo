@@ -32,12 +32,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## 0.11.0 (2026-12-17)
 
-### Changed
-
-### Fixed
-
-## 0.11.0 (2026-12-17)
-
 The M16 release — the workflow-versioning guardrails (D10 v2). The headline:
 **the engine now fingerprints what every step decodes, and replay checks the
 fingerprint before it decodes** — every step completion records a per-step
