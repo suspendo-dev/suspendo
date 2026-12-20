@@ -31,6 +31,7 @@ internal data class RetentionPruneDto(
     val signalWaitsDeleted: Int,
     val sideEffectsDeleted: Int,
     val queueItemsDeleted: Int,
+    val eventsDeleted: Int,
 )
 
 /**
@@ -46,6 +47,7 @@ internal fun PruneResult.toDto(): RetentionPruneDto = RetentionPruneDto(
     signalWaitsDeleted = signalWaitsDeleted,
     sideEffectsDeleted = sideEffectsDeleted,
     queueItemsDeleted = queueItemsDeleted,
+    eventsDeleted = eventsDeleted,
 )
 
 /**

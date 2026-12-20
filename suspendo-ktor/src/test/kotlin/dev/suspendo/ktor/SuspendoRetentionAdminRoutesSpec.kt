@@ -100,6 +100,8 @@ class SuspendoRetentionAdminRoutesSpec : FunSpec({
         val clock = VirtualClock()
         val journal = InMemoryJournal(clock = clock)
         seedPrunableRuns(journal, clock)
+        // D21: event rows are run history with no lifecycle of their own — pruned with the run
+        runBlocking { journal.publishEventRecord(WorkflowId("wf-1"), "progress", "\"1\"") }
 
         val app = adminApp { this.journal = journal; admin { } }
         try {
@@ -117,6 +119,7 @@ class SuspendoRetentionAdminRoutesSpec : FunSpec({
             counts["signalWaitsDeleted"]?.jsonPrimitive?.content?.toInt() shouldBe 0
             counts["sideEffectsDeleted"]?.jsonPrimitive?.content?.toInt() shouldBe 0
             counts["queueItemsDeleted"]?.jsonPrimitive?.content?.toInt() shouldBe 0
+            counts["eventsDeleted"]?.jsonPrimitive?.content?.toInt() shouldBe 1 // the count the DTO used to drop
             runBlocking { journal.countPrunable(Duration.ofHours(1)) shouldBe 0 }
         } finally {
             runBlocking { app.stop() }
