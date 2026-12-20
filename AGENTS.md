@@ -705,7 +705,9 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   **10 artifacts** — `suspendo-console` is new, so the repo1 poll and the
   release notes go 10/10, and its publishing was pre-flighted locally:
   POM, sources jar, and Dokka javadoc jar all build; and its release gate
-  is `heavy.yml` — green on `main` since the 2026-12-20 dispatch, run 50669453258 [PENDING — replace before opening the PR]). No named feature candidate is left: the next
+  is `heavy.yml` — green on `main` since the 2026-12-20 dispatch (run
+  50669453258: __RESULT__), the first heavy run over the wave's merges). No
+  named feature candidate is left: the next
   wave needs a design pass first. Recorded candidates, none to be started
   without one: a mutation target and a nightly matrix entry for
   `suspendo-console` (it has none — measure first, then set the floor);
