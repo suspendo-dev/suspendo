@@ -21,6 +21,11 @@ dependencies {
     // same reasoning as suspendo-ktor's own api(ktor-server-core); core
     // arrives transitively through it.
     api(project(":suspendo-ktor"))
+    // The opt-in typed result peek registrations (design notes D25 surface 4)
+    // carry `KSerializer` in their public API (StepResultPeek) — the same
+    // public-surface posture suspendo-core's StepCodec has; the minimal
+    // core artifact, version-matched to core's serialization-json.
+    api("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
     // The kotlinx.html DSL — the one new dependency D25 allows (pure JVM,
     // no JavaScript toolchain). Internal: no public symbol leaks html types.
     implementation("io.ktor:ktor-server-html-builder:3.6.2")

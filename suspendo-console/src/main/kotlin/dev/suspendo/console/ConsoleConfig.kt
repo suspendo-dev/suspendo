@@ -60,4 +60,13 @@ public class ConsoleConfig {
      * positive and finite when provided (the install fails fast otherwise).
      */
     public var sideEffectMaxKeyAge: KotlinDuration? = null
+
+    /**
+     * The opt-in typed result peek registrations (design notes D25 surface 4,
+     * issue #299) — the Run detail page's `(stepName, KSerializer)` domain,
+     * served through `Suspendo.readStepResult`. Empty by default: without a
+     * registration the detail page renders exactly the payload-less step rows
+     * it always did; the console never browses raw payloads.
+     */
+    public val stepPeeks: MutableList<StepResultPeek> = mutableListOf()
 }
