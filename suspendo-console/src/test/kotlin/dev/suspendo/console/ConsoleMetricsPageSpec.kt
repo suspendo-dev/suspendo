@@ -60,15 +60,18 @@ private fun serve(journal: Journal, metricsPath: String? = null, block: suspend 
 /**
  * Seeds the observable state every capability-read panel item reads: two
  * COMPLETED step rows and one FAILED (the in-memory journal records no
- * RUNNING step rows — RUNNING is lease state), pending and dead queue items,
- * one paused schedule beside one active, and two open waits on the one run
- * that carries a step row (so `RunListing` lists it).
+ * RUNNING step rows — RUNNING is lease state), two unknown-outcome
+ * side-effect intents, pending and dead queue items, one paused schedule
+ * beside one active, and two open waits on the one run that carries a step
+ * row (so `RunListing` lists it).
  */
 private suspend fun seedMetricsState(journal: InMemoryJournal) {
     val id = WorkflowId("history-1")
     journal.complete(StepRef(id, "charge"), StepOutcome.Completed(payload = null))
     journal.complete(StepRef(id, "log"), StepOutcome.Completed(payload = null))
     journal.fail(StepRef(id, "notify"), StepOutcome.Failed("smtp down", retryable = true, attempt = 1))
+    journal.recordIntent(StepRef(WorkflowId("wf-a"), "charge-card"), "wf-a:charge-card")
+    journal.recordIntent(StepRef(WorkflowId("wf-b"), "email"), "wf-b:email")
     journal.resolveOrRegisterWait(SignalWaitRef(id, "await-a"), "a", null, Instant.EPOCH)
     journal.resolveOrRegisterWait(SignalWaitRef(id, "await-b"), "b", null, Instant.EPOCH)
     repeat(3) { check(journal.enqueue(ORDERS, null) is EnqueueResult.Accepted) }
@@ -83,9 +86,11 @@ private suspend fun seedMetricsState(journal: InMemoryJournal) {
 
 /**
  * The console metrics summary page (issue #303, design notes D25 slice 7):
- * capability-read numbers per panel item, the item-level 501-equivalent
- * notices when a capability is missing, and the event-time meters rendered as
- * links to the host's metrics endpoint — never faked numbers.
+ * capability-read numbers per panel item — the unknown-side-effects count
+ * among them, a journal read and never a link (issue #325) — the item-level
+ * 501-equivalent notices when a capability is missing, and the event-time
+ * meters rendered as links to the host's metrics endpoint — never faked
+ * numbers.
  */
 class ConsoleMetricsPageSpec : FunSpec({
 
@@ -101,6 +106,12 @@ class ConsoleMetricsPageSpec : FunSpec({
             rows shouldContain "<td>COMPLETED</td><td>2</td>"
             rows shouldContain "<td>FAILED</td><td>1</td>"
             rows shouldContain "<td>RUNNING</td><td>0</td>"
+            // The unknown-side-effects count is read from the journal — the number the gauge
+            // scrapes — with a pointer to the page that resolves the intents, never a link.
+            html shouldContain "Unknown side effects: 2 intents awaiting operator resolution"
+            html shouldContain "<a href=\"/console/side-effects\">Side effects page</a>" // the item's pointer, not the nav
+            html shouldContain "suspendo.sideeffects.unknown gauge scrapes"
+            html shouldNotContain "href=\"/actuator/metrics/suspendo.sideeffects.unknown\""
             // Queue depth/dead over the registered spec domain.
             rows shouldContain "<td>orders</td><td>3</td><td>1</td>"
             rows shouldContain "<td>emails</td><td>0</td><td>0</td>"
@@ -111,7 +122,7 @@ class ConsoleMetricsPageSpec : FunSpec({
             // The open waits total, with its per-run cost stated.
             html shouldContain "Open waits: 2 waiting rows across every listed run"
             // The event-time meters, linked — never rendered as console-computed numbers.
-            html shouldContain "href=\"/actuator/metrics/suspendo.sideeffects.unknown\""
+            html shouldContain "href=\"/actuator/metrics/suspendo.retention.pruned\""
             html shouldContain "href=\"/actuator/metrics/suspendo.step.schema.mismatch\""
             html shouldContain "href=\"/actuator/metrics/suspendo.step.duration\""
             html shouldContain "cannot be reconstructed from the journal"
@@ -122,10 +133,14 @@ class ConsoleMetricsPageSpec : FunSpec({
         val journal = InMemoryJournal(VirtualClock())
         serve(journal) { app ->
             val html = app.client.get("/console/metrics").bodyAsText()
-            html shouldContain "suspendo.sideeffects.unknown"
-            html shouldNotContain "suspendo.sideeffects.unknown</a>"
+            html shouldContain "suspendo.retention.pruned"
+            html shouldContain "suspendo.step.schema.mismatch"
+            html shouldContain "suspendo.step.duration"
+            html shouldNotContain "suspendo.retention.pruned</a>"
             html shouldNotContain "href=\"/actuator/metrics"
             html shouldContain "metricsPath on ConsoleConfig"
+            // An empty journal reads as zero — a number, never a blank item.
+            html shouldContain "Unknown side effects: 0 intents awaiting operator resolution"
         }
     }
 
@@ -135,6 +150,7 @@ class ConsoleMetricsPageSpec : FunSpec({
             response.status.value shouldBe 200 // no page-level gate: the summary survives partial capability
             val html = response.bodyAsText()
             html shouldContain "This panel needs a journal implementing dev.suspendo.core.StepStatusCounts"
+            html shouldContain "This panel needs a journal implementing dev.suspendo.core.SideEffectResolutionOps"
             html shouldContain "This panel needs a journal implementing dev.suspendo.core.QueueJournal"
             html shouldContain "This panel needs a journal implementing dev.suspendo.core.ScheduleJournal"
             html shouldContain "This panel needs a journal implementing dev.suspendo.core.RunQuery"

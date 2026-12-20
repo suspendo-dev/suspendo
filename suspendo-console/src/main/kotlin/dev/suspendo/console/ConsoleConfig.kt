@@ -75,14 +75,14 @@ public class ConsoleConfig {
      * facade (e.g. `/actuator/metrics` on a Boot app, the scrape path of a
      * Prometheus registry) — or `null` (the default) when the host links none.
      *
-     * The console never *reads* meters: the event-time counters (design notes
-     * D25 — `suspendo.sideeffects.unknown`, `suspendo.step.schema.mismatch`,
-     * `suspendo.step.duration`) live in the host's metrics system, which the
-     * console module does not depend on, so the metrics panel **links** them
-     * (issue #303) instead of faking numbers it cannot reconstruct from the
-     * journal. When this is set, each counter renders as a link to
-     * `<metricsPath>/<meter-name>` (the Micrometer metrics-endpoint
-     * convention); when `null`, the counters render as plain names with a note
+     * The console never *reads* meters: the event-time meters (design notes
+     * D25 — `suspendo.retention.pruned`, `suspendo.step.schema.mismatch`,
+     * `suspendo.step.duration`) are recorded in the host's metrics system,
+     * which the console module does not depend on, so the metrics panel
+     * **links** them (issue #303) instead of faking numbers it cannot
+     * reconstruct from the journal. When this is set, each meter renders as a
+     * link to `<metricsPath>/<meter-name>` (the Micrometer metrics-endpoint
+     * convention); when `null`, the meters render as plain names with a note
      * pointing at this knob.
      */
     public var metricsPath: String? = null

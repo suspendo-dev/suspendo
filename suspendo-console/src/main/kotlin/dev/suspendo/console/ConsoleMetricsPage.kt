@@ -11,6 +11,7 @@ import dev.suspendo.core.RunListing
 import dev.suspendo.core.RunQuery
 import dev.suspendo.core.ScheduleJournal
 import dev.suspendo.core.ScheduleStatus
+import dev.suspendo.core.SideEffectResolutionOps
 import dev.suspendo.core.StepStatus
 import dev.suspendo.core.StepStatusCounts
 import io.ktor.server.application.ApplicationCall
@@ -28,15 +29,20 @@ import kotlinx.html.thead
 import kotlinx.html.tr
 
 /**
- * The metric names the console links instead of faking (design notes D25,
- * issue #303): the event-time meters live in the host's metrics system —
- * which the console module does not depend on — and cannot be reconstructed
- * from the journal. Names match `SuspendoMetrics`' constants verbatim; the
- * console module has no Micrometer dependency, so they are carried as the
- * literal strings the binders register.
+ * The meter names the console links instead of faking (design notes D25,
+ * issue #303): each is recorded when something happens — a completed prune
+ * batch, a replay-time schema mismatch, a first-run step completion — and
+ * lives in the host's metrics system, which the console module does not
+ * depend on; the journal holds no row to replay them from. The
+ * `suspendo.sideeffects.unknown` gauge is deliberately absent: it scrapes a
+ * journal count (`SideEffectResolutionOps.countUnknownSideEffects`), which
+ * the panel reads and renders like its other numbers (issue #325). Names
+ * match `SuspendoMetrics`' constants verbatim; the console module has no
+ * Micrometer dependency, so they are carried as the literal strings the
+ * binders register.
  */
 internal val LINKED_EVENT_TIME_METERS: List<String> = listOf(
-    "suspendo.sideeffects.unknown",
+    "suspendo.retention.pruned",
     "suspendo.step.schema.mismatch",
     "suspendo.step.duration",
 )
@@ -51,6 +57,9 @@ internal data class MetricsView(
     /** Stored step rows per status, or `null` without `StepStatusCounts`. */
     val stepCounts: Map<StepStatus, Int>?,
 
+    /** Unknown-outcome side-effect intents awaiting resolution, or `null` without `SideEffectResolutionOps`. */
+    val unknownSideEffects: Int?,
+
     /** Per-registered-queue pending/dead counts, or `null` without `QueueJournal`. */
     val queueRows: List<MetricsQueueRow>?,
 
@@ -62,6 +71,9 @@ internal data class MetricsView(
 
     /** The host's metrics endpoint path ([ConsoleConfig.metricsPath]) or `null`. */
     val metricsPath: String?,
+
+    /** The href of the Side effects page — where the unknown intents are listed and resolved. */
+    val sideEffectsPageHref: String,
 )
 
 /** One registered queue's metrics row — the queue gauges' numbers, read per render. */
@@ -74,13 +86,15 @@ internal fun meterHref(metricsPath: String, meter: String): String =
 /**
  * The console's metrics summary page (design notes D25 slice 7, issue #303):
  * the counts the bound journal can answer through its capabilities — steps by
- * status (`StepStatusCounts`), queue depth/dead (`QueueJournal` over the
- * registered spec domain), schedule rows (`ScheduleJournal`), open waits
- * (`RunQuery` per listed run) — each item gated on its capability (missing →
- * the 501-equivalent notice, rendered in place), and the event-time meters
- * rendered as **links** to the host's metrics endpoint, never faked. The page
- * always renders (no page-level capability): the summary's value survives
- * partial capability, unlike a data page's whole surface.
+ * status (`StepStatusCounts`), unknown side effects
+ * (`SideEffectResolutionOps.countUnknownSideEffects`), queue depth/dead
+ * (`QueueJournal` over the registered spec domain), schedule rows
+ * (`ScheduleJournal`), open waits (`RunQuery` per listed run) — each item
+ * gated on its capability (missing → the 501-equivalent notice, rendered in
+ * place), and the event-time meters rendered as **links** to the host's
+ * metrics endpoint, never faked. The page always renders (no page-level
+ * capability): the summary's value survives partial capability, unlike a
+ * data page's whole surface.
  */
 internal val consoleMetricsPage: ConsolePage = ConsolePage(
     id = "metrics",
@@ -93,12 +107,23 @@ internal val consoleMetricsPage: ConsolePage = ConsolePage(
 /** Reads every capability the summary serves and renders the panel. */
 private suspend fun ApplicationCall.respondMetrics(context: ConsoleContext) {
     val stepCounts = (context.journal as? StepStatusCounts)?.statusCounts()
+    val unknownSideEffects = (context.journal as? SideEffectResolutionOps)?.countUnknownSideEffects()
     val queueRows = (context.journal as? QueueJournal)?.let { journal -> queueRows(context, journal) }
     val scheduleCounts = (context.journal as? ScheduleJournal)?.let { journal -> scheduleCounts(journal) }
     val openWaits = (context.journal as? RunQuery)?.let { query -> openWaits(context.journal, query) }
     respondHtml {
         consoleLayout(context) {
-            metricsBody(MetricsView(stepCounts, queueRows, scheduleCounts, openWaits, context.metricsPath))
+            metricsBody(
+                MetricsView(
+                    stepCounts,
+                    unknownSideEffects,
+                    queueRows,
+                    scheduleCounts,
+                    openWaits,
+                    context.metricsPath,
+                    context.href(consoleSideEffectsPage),
+                ),
+            )
         }
     }
 }
@@ -139,10 +164,27 @@ internal fun FlowContent.metricsBody(view: MetricsView) {
             "at the bottom are links into the host's metrics system, never numbers this page computes.")
     }
     stepsSection(view)
+    unknownSideEffectsSection(view)
     queuesSection(view)
     schedulesSection(view)
     waitsSection(view)
     linkedMetersSection(view)
+}
+
+/**
+ * The unknown-side-effects panel item: gated on `SideEffectResolutionOps`.
+ * The number is the one the `suspendo.sideeffects.unknown` gauge scrapes,
+ * read here from the journal itself, with a pointer to the page that lists
+ * and resolves the intents.
+ */
+private fun FlowContent.unknownSideEffectsSection(view: MetricsView) {
+    h2 { +"Unknown side effects" }
+    val unknown = view.unknownSideEffects ?: return capabilityMissingNotice("dev.suspendo.core.SideEffectResolutionOps")
+    p {
+        +"Unknown side effects: $unknown intents awaiting operator resolution — the count the "
+        a(href = view.sideEffectsPageHref) { +"Side effects page" }
+        +" lists and resolves (the number the suspendo.sideeffects.unknown gauge scrapes)."
+    }
 }
 
 /** The steps-by-status panel item: gated on `StepStatusCounts`, every status rendered (absent rows read 0). */
@@ -204,16 +246,21 @@ private fun FlowContent.waitsSection(view: MetricsView) {
 
 /**
  * The event-time meters panel item — links, never faked numbers (design notes
- * D25, issue #303): these meters live in the host's metrics system, which the
- * console module does not depend on, so the page links them (to
- * `<metricsPath>/<meter-name>`, the Micrometer metrics-endpoint convention)
- * when the host configured [ConsoleConfig.metricsPath], and names them with a
- * pointer at that knob when it did not.
+ * D25, issue #303): each meter is recorded when something happens and lives
+ * in the host's metrics system, which the console module does not depend on,
+ * so the page links them (to `<metricsPath>/<meter-name>`, the Micrometer
+ * metrics-endpoint convention) when the host configured
+ * [ConsoleConfig.metricsPath], and names them with a pointer at that knob
+ * when it did not. The journal-read numbers — the unknown-side-effects count
+ * among them — are the panel items above, never links.
  */
 private fun FlowContent.linkedMetersSection(view: MetricsView) {
     h2 { +"Event-time meters" }
+    val recorded = "These meters are recorded when something happens — a completed prune batch, a replay-time " +
+        "schema mismatch, a first-run step completion — in the host's metrics system, and cannot be " +
+        "reconstructed from the journal — "
     p {
-        +"These counters live in the host's metrics system and cannot be reconstructed from the journal — "
+        +recorded
         +("follow the links instead of trusting a console-rendered number. Schema mismatches are also visible as " +
             "schemaHash on the run detail page's step rows (drift surfaces through the typed peek's " +
             "PayloadDecodeException); there is no mismatches page — no journal surface exists (D25).")
