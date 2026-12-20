@@ -706,7 +706,10 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   release notes go 10/10, and its publishing was pre-flighted locally:
   POM, sources jar, and Dokka javadoc jar all build; and its release gate
   is `heavy.yml` — green on `main` since the 2026-12-20 dispatch (run
-  50669453258: __RESULT__), the first heavy run over the wave's merges). No
+  50669453258, dispatched after the #332 floor fix: all 16 jobs green — the
+  three OS/JDK builds, all eight mutation jobs at their floors, the three
+  flake repeaters, the action-pin audit; the only `main` commits after it
+  are the #335 test-and-changelog fix and docs). No
   named feature candidate is left: the next
   wave needs a design pass first. Recorded candidates, none to be started
   without one: a mutation target and a nightly matrix entry for
