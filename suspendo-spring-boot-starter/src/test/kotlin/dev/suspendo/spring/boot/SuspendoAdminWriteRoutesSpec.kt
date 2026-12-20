@@ -4,6 +4,7 @@ import com.fasterxml.jackson.databind.JsonNode
 import com.fasterxml.jackson.databind.ObjectMapper
 import dev.suspendo.core.AdminWriteOps
 import dev.suspendo.core.AdminWriteResult
+import dev.suspendo.core.DEFAULT_PRUNE_BATCH_SIZE
 import dev.suspendo.core.EnqueueResult
 import dev.suspendo.core.Journal
 import dev.suspendo.core.PruneResult
@@ -119,8 +120,13 @@ class SuspendoAdminWriteRoutesSpec : FunSpec({
     fun router(journal: Journal, basePath: String = "/admin"): RouterFunction<ServerResponse> =
         SuspendoAdminWriteRoutes(basePath, journal).router()
 
-    test("POST retry maps 202 accepted with the Ktor wire body and 404 for an unknown run") {
-        val journal = WriteFakeJournal(results = mutableMapOf(WorkflowId("wf-1") to AdminWriteResult.ACCEPTED))
+    test("POST retry maps 202 accepted with the Ktor wire body, 404, and 409 live lease") {
+        val journal = WriteFakeJournal(
+            results = mutableMapOf(
+                WorkflowId("wf-1") to AdminWriteResult.ACCEPTED,
+                WorkflowId("wf-live") to AdminWriteResult.LIVE_LEASE,
+            ),
+        )
         val response = post(router(journal), "/admin/runs/wf-1/retry")
         response.status shouldBe 202
         val action = body(response)
@@ -132,6 +138,10 @@ class SuspendoAdminWriteRoutesSpec : FunSpec({
         val missing = post(router(journal), "/admin/runs/missing/retry")
         missing.status shouldBe 404
         body(missing)["error"].asText() shouldBe "no run with workflow id 'missing'"
+
+        val leased = post(router(journal), "/admin/runs/wf-live/retry")
+        leased.status shouldBe 409
+        body(leased)["error"].asText() shouldBe "run 'wf-live' currently holds a live lease"
     }
 
     test("POST kill maps 202, 404, and 409 live lease with the Ktor texts") {
@@ -245,6 +255,17 @@ class SuspendoAdminWriteRoutesSpec : FunSpec({
         body(deadGuard)["error"].asText() shouldBe
             "queue item '$dead' is already DEAD — dead-letter is a no-op"
 
+        // FAILED is the third documented no-op state the guard refuses up-front.
+        val failedItem = runBlocking {
+            val item = (delegate.enqueue("emails", "broke") as EnqueueResult.Accepted).itemId
+            delegate.failItem(item)
+            item
+        }.value
+        val failedGuard = post(router(journal), "/admin/queues/emails/items/$failedItem/dead-letter")
+        failedGuard.status shouldBe 409
+        body(failedGuard)["error"].asText() shouldBe
+            "queue item '$failedItem' is already FAILED — dead-letter is a no-op"
+
         val unknown = post(router(journal), "/admin/queues/emails/items/999999/dead-letter")
         unknown.status shouldBe 404
         body(unknown)["error"].asText() shouldBe "no queue item '999999'"
@@ -288,6 +309,50 @@ class SuspendoAdminWriteRoutesSpec : FunSpec({
         journal.pruneCalls shouldBe listOf(Duration.ofHours(1) to 7)
         post(router(journal), "/admin/retention/prune", params = mapOf("retention" to "PT1H", "batchSize" to "99999"))
         journal.pruneCalls shouldBe listOf(Duration.ofHours(1) to 7, Duration.ofHours(1) to 1000)
+        // a blank batchSize is the absent batchSize — the default, not a parse failure
+        post(router(journal), "/admin/retention/prune", params = mapOf("retention" to "PT1H", "batchSize" to ""))
+        journal.pruneCalls.last() shouldBe (Duration.ofHours(1) to DEFAULT_PRUNE_BATCH_SIZE)
+    }
+
+    test("the capability-less journal answers requeue, dead-letter, and prune 501 naming the missing interface") {
+        val journal = FakeJournal() // implements no queue or retention capability
+        val requeue = post(router(journal), "/admin/queues/emails/items/1/requeue")
+        requeue.status shouldBe 501
+        body(requeue)["error"].asText() shouldBe
+            "journal does not implement dev.suspendo.core.QueueJournal — queue requeue is unavailable"
+        val deadLetter = post(router(journal), "/admin/queues/emails/items/1/dead-letter")
+        deadLetter.status shouldBe 501
+        body(deadLetter)["error"].asText() shouldBe
+            "journal does not implement dev.suspendo.core.QueueJournal — queue dead-letter is unavailable"
+        val prune = post(router(journal), "/admin/retention/prune", params = mapOf("retention" to "PT168H"))
+        prune.status shouldBe 501
+        body(prune)["error"].asText() shouldBe
+            "journal does not implement dev.suspendo.core.RetentionOps — retention prune is unavailable"
+    }
+
+    test("every write outcome renders JSON — status and content type on each path") {
+        val delegate = InMemoryJournal()
+        val journal = WriteFakeJournal(
+            delegate,
+            results = mutableMapOf(
+                WorkflowId("wf-1") to AdminWriteResult.ACCEPTED,
+                WorkflowId("wf-live") to AdminWriteResult.LIVE_LEASE,
+            ),
+        )
+        val dead = runBlocking {
+            val dead = (delegate.enqueue("emails", "dead-job") as EnqueueResult.Accepted).itemId
+            delegate.deadLetterItem(dead)
+            dead
+        }.value
+        post(router(journal), "/admin/runs/wf-1/kill").contentType shouldContain "application/json"
+        post(router(journal), "/admin/runs/missing/kill").contentType shouldContain "application/json"
+        post(router(journal), "/admin/runs/wf-live/retry").contentType shouldContain "application/json"
+        post(router(journal), "/admin/queues/emails/items/$dead/requeue").contentType shouldContain "application/json"
+        post(router(journal), "/admin/queues/emails/items/abc/requeue").contentType shouldContain "application/json"
+        post(router(journal), "/admin/retention/prune", params = mapOf("retention" to "PT1H"))
+            .contentType shouldContain "application/json"
+        post(router(FakeJournal()), "/admin/retention/prune", params = mapOf("retention" to "PT1H"))
+            .contentType shouldContain "application/json"
     }
 
     test("POST retention/prune refuses invalid retention or batchSize with the Ktor texts before the journal") {
