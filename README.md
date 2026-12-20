@@ -89,6 +89,7 @@ operate.
 | `suspendo-postgres` | journal & lease storage on Postgres | 0.11.0 |
 | `suspendo-sqlite` | journal backend for tests and small deployments | 0.11.0 |
 | `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.11.0 |
+| `suspendo-console` | embedded web console: opt-in Ktor plugin, server-rendered HTML over the admin capabilities, bring-your-own-auth | unreleased — ships in 0.12.0 |
 | `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.11.0 |
 | `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.11.0 |
 | `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.11.0 |
@@ -147,9 +148,14 @@ train adds the D24 read surface ([D24](https://suspendo-dev.github.io/suspendo-d
 the read-only run snapshot — `Suspendo.queryRun` answers one typed per-run
 view (header, payload-less step rows, pending timers, open waits), and
 `Suspendo.readStepResult<T>` reads one typed step result — never touching the
-run header, so dashboard polls cannot reset the retention clock; and
+run header, so dashboard polls cannot reset the retention clock;
 `Suspendo.sendUpdateWithStart`, the update that starts an unstarted run,
-buffers into a running one, and never restarts a finished one.
+buffers into a running one, and never restarts a finished one; and the
+embedded web console ([web console](https://suspendo-dev.github.io/suspendo-docs/console/),
+[D25](https://suspendo-dev.github.io/suspendo-docs/design-notes/)) — an
+opt-in Ktor plugin serving server-rendered HTML with no JavaScript over the
+same operator capabilities the admin routes read, guarded by your own
+middleware because it ships no auth of its own.
 
 ## License
 
