@@ -56,7 +56,7 @@ dependencies {
 }
 ```
 
-Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V12`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
+Point a `PostgresJournal` at a pooled `DataSource`. Its schema ships in the jar as classpath migration resources (`db/V1` through `db/V13`) that you apply in order — Postgres is never auto-migrated, while `SqliteJournal` provisions and upgrades itself. Then run your first workflow: the full walk-through is in the [getting-started guide](https://suspendo-dev.github.io/suspendo-docs/getting-started/).
 
 ### Bleeding edge: build against library main
 
@@ -85,14 +85,14 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, update-with-start, events, side effects, queues with priority/rate-limit/depth controls, retention, the per-step schema guardrails, the read-only run-snapshot query API | 0.11.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, update-with-start, events, side effects, queues with priority/rate-limit/depth controls and operator pause/resume, retention, the per-step schema guardrails, the read-only run-snapshot query API, the side-effect known-failure predicate | 0.11.0 |
 | `suspendo-postgres` | journal & lease storage on Postgres | 0.11.0 |
 | `suspendo-sqlite` | journal backend for tests and small deployments | 0.11.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes, timers, schedules, signals, queues, retention | 0.11.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes (runs, queues, schedules with backfill and delete, side effects, retention), timers, schedules, signals, queues, retention | 0.11.0 |
 | `suspendo-console` | embedded web console: opt-in Ktor plugin, server-rendered HTML over the admin capabilities, bring-your-own-auth | unreleased — ships in 0.12.0 |
-| `suspendo-micrometer` | Micrometer gauges: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention | 0.11.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic calls in workflow bodies | 0.11.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) | 0.11.0 |
+| `suspendo-micrometer` | Micrometer gauges and timers: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention, a step-duration histogram | 0.11.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic, blocking, and stdout-writing calls in workflow bodies | 0.11.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) + opt-in admin endpoints | 0.11.0 |
 | `suspendo-test` | testkit with virtual time and fault injection | 0.11.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks | internal |
 
@@ -155,7 +155,11 @@ embedded web console ([web console](https://suspendo-dev.github.io/suspendo-docs
 [D25](https://suspendo-dev.github.io/suspendo-docs/design-notes/)) — an
 opt-in Ktor plugin serving server-rendered HTML with no JavaScript over the
 same operator capabilities the admin routes read, guarded by your own
-middleware because it ships no auth of its own.
+middleware because it ships no auth of its own. The same train grows the
+operator surface: queue pause/resume, schedule delete and backfill routes,
+opt-in admin endpoints on the Boot starter, a filtered and backend-paged run
+listing, the `suspendo.step.duration` histogram, the side-effect known-failure
+predicate, and two more detekt rules.
 
 ## License
 
