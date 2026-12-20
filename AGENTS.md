@@ -19,13 +19,13 @@ One-line pitch: *suspend a step, survive a crash.*
 
 | Artifact | Location |
 |---|---|
-| Code (this repo) | Gradle multi-module — published (9 artifacts): `suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-ktor`, `suspendo-spring`, `suspendo-spring-boot-starter`, `suspendo-micrometer`, `suspendo-detekt`, `suspendo-test` (testkit); internal: `suspendo-bench` (JMH) |
+| Code (this repo) | Gradle multi-module — published (9 artifacts on Maven Central; `suspendo-console` joins as the 10th on the 0.12.0 train): `suspendo-core`, `suspendo-postgres`, `suspendo-sqlite`, `suspendo-ktor`, `suspendo-console`, `suspendo-spring`, `suspendo-spring-boot-starter`, `suspendo-micrometer`, `suspendo-detekt`, `suspendo-test` (testkit); internal: `suspendo-bench` (JMH) |
 | Examples (different DBs / frameworks) | repo [suspendo-dev/examples](https://github.com/suspendo-dev/examples) — not here |
 | Documentation site | repo [suspendo-dev/suspendo-docs](https://github.com/suspendo-dev/suspendo-docs) → https://suspendo-dev.github.io/suspendo-docs/ |
 | Landscape review / design notes / roadmap | docs site, sections *Landscape*, *Design notes*, *Roadmap* |
-| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M14` closed); the current wave is in the *Current state* section at the end of this file |
+| Task slicing | GitHub issues in this repo, grouped into milestones (`M1`–`M20` closed); the current wave is in the *Current state* section at the end of this file |
 
-Design decisions are numbered (D1–D22) in the docs-site *Design notes*. When a
+Design decisions are numbered (D1–D25) in the docs-site *Design notes*. When a
 decision changes or is made, update the design notes in the same change —
 stale design docs are treated as a bug.
 
@@ -327,7 +327,7 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
 - **PR bodies must contain the closing keyword as plain text** (`Closes #12`);
   wrapping it in a markdown link suppresses GitHub's auto-close.
 
-## Current state (2026-12-17 — 0.11.0 released (M16 shipped); M17 (D24) queued for 0.12.0)
+## Current state (2026-12-20 — M18, M19, and M20 done on `main`, all unreleased; the 0.12.0 train is the next decision)
 
 - **M1 — minimal durable core: DONE** (released in 0.1.0). Step engine (D2),
   payload codec (D7), retries (D8 — opt-in per step), durable sleep (D4),
@@ -615,6 +615,79 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   testkit's lock-order comment before touching `InMemoryJournal`'s
   send path: the update insert deliberately runs under the store lock
   because its terminal callback re-enters `scheduleLock` from inside.
+- **M18 — web console (D25): DONE** (milestone #18 closed 8/8; all
+  unreleased — ships in the 0.12.0 train as the 10th artifact). Designed by
+  D25 ([suspendo-docs#125](https://github.com/suspendo-dev/suspendo-docs/pull/125))
+  and run as seven code slices plus the docs sweep: the module skeleton
+  (#297, PR #315 — the `SuspendoConsole` plugin, `ConsoleConfig`, the
+  capability-aware page registry, the layout), the runs list and run detail
+  pages (#298, PR #318), the queues page (#300, PR #316), the schedules page
+  (#301, PR #317), run actions plus the opt-in typed result peek (#299, PR
+  #320), the side-effect resolution page (#302, PR #319), the retention and
+  metrics summary pages (#303, PR #321), and the docs sweep (#304,
+  [suspendo-docs#130](https://github.com/suspendo-dev/suspendo-docs/pull/130)
+  + PR #326). Every slice ran over the ~400-line target (443–894 changed
+  lines), each accepted with its reasoning in the PR. Corrected after the
+  merge: slice 7 linked the `suspendo.sideeffects.unknown` gauge as a meter
+  the journal cannot reconstruct — it is a journal count, which D25 surface
+  (9) says the summary shows (#325, PR #327) — and the design note now
+  carries a "D25 as shipped" paragraph
+  ([suspendo-docs#131](https://github.com/suspendo-dev/suspendo-docs/pull/131)).
+- **M19 — operator parity & observability: DONE** (milestone #19 closed
+  6/6; all unreleased — ships in the 0.12.0 train): the filtered,
+  backend-paged run listing with SQLite implementing `RunListing` (#287, PR
+  #307), the `suspendo.step.duration` histogram (#288, PR #309), the
+  `isOutcomeKnownFailed` side-effect predicate (#290, PR #305), queue
+  pause/resume with the rerunnable `V13` migration (#291, PR #306), the
+  Boot starter's read-only admin endpoints (#293, PR #310) and admin write
+  endpoints (#294, PR #314). The per-PR gates stayed green throughout and
+  missed what the nightly caught: the starter's test strength fell to 59
+  against its 62 floor (#323, two bullets down).
+- **M20 — expressiveness & quality: DONE** (milestone #20 closed 4/4;
+  all unreleased — ships in the 0.12.0 train): the schedule admin delete and
+  backfill routes (#292, PR #312), the `BlockingCallInWorkflow` (#295, PR
+  #311) and `PrintlnInWorkflow` (#296, PR #313) detekt rules, and the
+  announcement draft refreshed to 0.12.0 (#289,
+  [suspendo-docs#129](https://github.com/suspendo-dev/suspendo-docs/pull/129),
+  still draft-only).
+- **The red nightly and its fix (#323): DONE.** The heavy gate — the
+  release gate — was red on 2026-12-19 and 2026-12-20 in one job,
+  `mutation (suspendo-spring-boot-starter)`: test strength 59 against the
+  62 floor, because the M19 admin endpoints added ~274 mutants that line
+  coverage passed and the specs half killed. Three test-only PRs (#329,
+  #330, #331 — the routes' JSON bodies field by field, every outcome arm
+  including the 501s, the parameter parsers' boundary branches, and one
+  test served through the autoconfigured router) brought the module to 70 %
+  (207 of 323 killed; re-measured on `main` by the orchestrator, identical
+  to the agent's number), and #332 raised the floor to 65 (= 70 − 5) with
+  the surviving 88 mutants classified as equivalence families. No
+  production code changed and no real defect was found.
+- **Post-wave fixes, same day: DONE.** The #324 docs sweep, comparing the Ktor and
+  Boot admin surfaces, surfaced a real reporting gap: the Ktor retention prune
+  route's JSON dropped `eventsDeleted` — `RetentionPruneDto` predates the D21
+  events table and was never widened, so every release since 0.7.0 under-reported
+  what a prune deletes (#333, PR #335, fixed failing-first). And while adding that
+  fix's changelog entry, a structural check found a duplicated empty `## 0.11.0`
+  heading in `CHANGELOG.md` — residue of the #286 next-cycle resolution, invisible
+  to the marker and entry counts #322 checked; removed with the file re-verified
+  byte-identical to the `v0.11.0` tag below `Unreleased` (#334).
+- Lessons from this wave, for the next one. (1) A squash merge can land
+  conflict markers on `main`: the #317 squash broke `CHANGELOG.md` for two
+  days and only the hotfix #322 repaired it — after every merge that touches
+  the changelog, read the file on `main`; a CI check for markers is a
+  recorded candidate. (2) The per-PR gates (tests, detekt, line coverage)
+  say nothing about test strength: a module that gains a feature set needs
+  a mutation measurement before a train, not a red nightly to reveal it.
+  (3) A slice can deviate from its design note with a plausible
+  justification (#325): compare each slice against its note when the docs
+  sweep is written, and record the deviations in the note. (4) Parallel
+  slices on one registry (`defaultConsolePages`, `ConsoleContext`) conflict
+  on rebase; the resolution is additive — keep every side, then verify the
+  built tree rather than a pushed head. (5) A docs deferral needs a filed issue: #309 said "the docs-site
+  section is the M19 docs sweep, not part of this change", but no such sweep issue
+  existed (M17 filed one), and three shipped surfaces went undocumented until #324.
+  (6) After any changelog conflict, diff the release sections against the last
+  release tag — heading structure, not just marker and entry counts (#334).
 - Infra: CI on every PR (Kotest + strict detekt + JaCoCo per-module floor
   0.80), release workflow on `v*` tags (publishAndReleaseToMavenCentral with
   ORG_GRADLE_PROJECT_mavenCentralUsername/Password + signingInMemoryKey/
@@ -624,19 +697,30 @@ cd C:/Users/User/zcode-hub/worktrees/suspendo-<issue>
   merge via --admin on green CI per the merge policy, PR template with
   mandatory verification section, worktree protocol for ALL repos
   (library + docs + examples), plain-text `Closes #N` in PR bodies.
-- Entry point for a new session: **M1–M17 are CLOSED**; **0.11.0** is the
+- Entry point for a new session: **M1–M20 are CLOSED**; **0.11.0** is the
   current Maven Central release (**9 artifacts**, MIT); `main` is at
-  `0.12.0-SNAPSHOT` carrying the unreleased M17 surface
-  (`RunQuery`/`queryRun`/`readStepResult`, the Ktor snapshot route,
-  `sendUpdateWithStart`) — the **0.12.0 train** ships it (same playbook;
-  the docs sweep is already at shipped truth). Feature candidates stay
-  parked: the web console is the last named candidate (everything else
-  from the D24 menu has shipped); announcement publish stays the owner's
-  call — the draft is refreshed to 0.10.0
-  ([suspendo-docs#119](https://github.com/suspendo-dev/suspendo-docs/pull/119))
+  `0.12.0-SNAPSHOT` carrying the unreleased M17 read surface, the M18 web
+  console, the M19 operator-parity set, and the M20 quality items — the
+  **0.12.0 train** ships them (same playbook with two changes: it publishes
+  **10 artifacts** — `suspendo-console` is new, so the repo1 poll and the
+  release notes go 10/10, and its publishing was pre-flighted locally:
+  POM, sources jar, and Dokka javadoc jar all build; and its release gate
+  is `heavy.yml` — green on `main` since the 2026-12-20 dispatch (run
+  50669453258, dispatched after the #332 floor fix: all 16 jobs green — the
+  three OS/JDK builds, all eight mutation jobs at their floors, the three
+  flake repeaters, the action-pin audit; the only `main` commits after it
+  are the #335 test-and-changelog fix and docs). No
+  named feature candidate is left: the next
+  wave needs a design pass first. Recorded candidates, none to be started
+  without one: a mutation target and a nightly matrix entry for
+  `suspendo-console` (it has none — measure first, then set the floor);
+  console forms for queue pause/resume, schedule delete, and the `paused`
+  flag (operator surfaces that shipped after D25 was decided); and a CI
+  check that fails on conflict markers in tracked files. Announcement
+  publish stays the owner's call — the draft is refreshed to 0.12.0
+  ([suspendo-docs#129](https://github.com/suspendo-dev/suspendo-docs/pull/129))
   and still draft-only. Release mechanics are stable: same playbook as
-  0.5.0–0.11.0; next train publishes the same 9 artifacts unless modules
-  change.
+  0.5.0–0.11.0.
 - **License: MIT** (relicensed from Apache-2.0 by the sole copyright holder;
   versions 0.1.0–0.3.0 remain Apache-2.0 on Maven Central — POMs immutable).
   LICENSE files exist in all three repositories.
