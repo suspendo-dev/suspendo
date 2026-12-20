@@ -11,6 +11,7 @@ import io.ktor.server.routing.get
 import io.ktor.server.routing.post
 import io.ktor.server.routing.routing
 import kotlin.reflect.KClass
+import kotlin.time.Duration as KotlinDuration
 import kotlinx.html.FlowContent
 import kotlinx.html.HTML
 import kotlinx.html.a
@@ -57,6 +58,12 @@ internal class ConsoleContext(
      */
     val queueSpecs: List<QueueSpec<*>> = emptyList(),
 
+    /**
+     * The host-declared `maxKeyAge` guardrail ([ConsoleConfig.sideEffectMaxKeyAge])
+     * the Side effects page marks its aged keys with.
+     */
+    val sideEffectMaxKeyAge: KotlinDuration? = null,
+
     /** The one-shot message carried on this request's URL, if any. */
     val flash: String? = null,
 ) {
@@ -68,7 +75,7 @@ internal class ConsoleContext(
 
     /** The same context with the request's flash message attached. */
     fun withFlash(message: String?): ConsoleContext =
-        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, message)
+        ConsoleContext(basePath, journal, pageSize, pages, queueSpecs, sideEffectMaxKeyAge, message)
 }
 
 /**
@@ -144,6 +151,7 @@ internal val defaultConsolePages: List<ConsolePage> = listOf(
     runDetailPage,
     consoleQueuesPage,
     consoleSchedulesPage,
+    consoleSideEffectsPage,
 )
 
 /**
