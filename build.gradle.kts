@@ -160,7 +160,7 @@ data class MutationTarget(
 // surviving 239 mutants are argued equivalent class-by-class in the PR;
 // 65 = 70 − 5), then spring-boot-starter 65 after #323 (the M19 admin
 // endpoints' ~274 mutants had dropped the module to 59 % against the
-// unchanged 62 floor, reding the nightly heavy release gate; the three test
+// unchanged 62 floor, turning the nightly heavy release gate red; the three test
 // PRs of that issue pin what was unobserved — the read routes' per-outcome
 // JSON bodies, capability arms, and query-parameter branches, the write
 // routes' every outcome arm including the capability-missing 501s, and the
