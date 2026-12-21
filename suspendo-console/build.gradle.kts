@@ -28,9 +28,9 @@ dependencies {
     api("org.jetbrains.kotlinx:kotlinx-serialization-core:1.13.0")
     // The kotlinx.html DSL — the one new dependency D25 allows (pure JVM,
     // no JavaScript toolchain). Internal: no public symbol leaks html types.
-    implementation("io.ktor:ktor-server-html-builder:3.6.2")
+    implementation("io.ktor:ktor-server-html-builder:3.6.3")
 
-    testImplementation("io.ktor:ktor-server-test-host:3.6.2")
+    testImplementation("io.ktor:ktor-server-test-host:3.6.3")
     // The testkit InMemoryJournal is RunListing- and RunQuery-capable.
     testImplementation(project(":suspendo-test"))
     testImplementation("io.kotest:kotest-runner-junit5:6.2.7")
