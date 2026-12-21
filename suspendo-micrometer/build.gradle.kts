@@ -17,7 +17,7 @@ dependencies {
     // Journal and MeterRegistry both appear in the public API, so both ride on
     // the api configuration (pattern from suspendo-postgres / suspendo-test).
     api(project(":suspendo-core"))
-    api("io.micrometer:micrometer-core:1.18.0")
+    api("io.micrometer:micrometer-core:1.18.1")
 
     // runBlocking bridges the suspend journal API into the gauge's pull model;
     // coroutines stay out of the module's public signature
