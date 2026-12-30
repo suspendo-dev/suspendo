@@ -19,16 +19,16 @@ dependencies {
     api(project(":suspendo-core"))
     // Plugin DSL types (ApplicationPlugin, install) and the application events
     // are part of this module's public API — expose Ktor to consumers.
-    api("io.ktor:ktor-server-core:3.6.2")
+    api("io.ktor:ktor-server-core:3.6.3")
     // Admin routes (issue #28): installed by the plugin itself when admin is
     // enabled, so these are implementation details, not exposed API.
-    implementation("io.ktor:ktor-server-content-negotiation:3.6.2")
-    implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.2")
+    implementation("io.ktor:ktor-server-content-negotiation:3.6.3")
+    implementation("io.ktor:ktor-serialization-kotlinx-json:3.6.3")
     // Opt-in metrics { ... } wiring (issue #66): compileOnly so consumers who
     // do not enable metrics are never forced to pull micrometer.
     compileOnly(project(":suspendo-micrometer"))
 
-    testImplementation("io.ktor:ktor-server-test-host:3.6.2")
+    testImplementation("io.ktor:ktor-server-test-host:3.6.3")
     // The testkit InMemoryJournal is RunListing- and StepStatusCounts-capable.
     testImplementation(project(":suspendo-test"))
     testImplementation(project(":suspendo-micrometer"))

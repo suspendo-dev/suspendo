@@ -67,7 +67,7 @@ dependencies {
     // 3.5.16 manages.
     testImplementation("org.springframework:spring-webmvc:6.2.19")
     testImplementation("org.springframework:spring-test:6.2.19")
-    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.21.4")
+    testImplementation("com.fasterxml.jackson.core:jackson-databind:2.21.10")
     // spring-test's mock servlet requests (the admin router spec) need the
     // servlet API spring-webmvc 6.2 is built against; compileOnly upstream.
     testImplementation("jakarta.servlet:jakarta.servlet-api:6.0.0")
