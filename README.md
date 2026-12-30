@@ -85,15 +85,15 @@ operate.
 
 | Module | Purpose | Status |
 |---|---|---|
-| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, update-with-start, events, side effects, queues with priority/rate-limit/depth controls and operator pause/resume, retention, the per-step schema guardrails, the read-only run-snapshot query API, the side-effect known-failure predicate | 0.11.0 |
-| `suspendo-postgres` | journal & lease storage on Postgres | 0.11.0 |
-| `suspendo-sqlite` | journal backend for tests and small deployments | 0.11.0 |
-| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes (runs, queues, schedules with backfill and delete, side effects, retention), timers, schedules, signals, queues, retention | 0.11.0 |
-| `suspendo-console` | embedded web console: opt-in Ktor plugin, server-rendered HTML over the admin capabilities, bring-your-own-auth | unreleased — ships in 0.12.0 |
-| `suspendo-micrometer` | Micrometer gauges and timers: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention, a step-duration histogram | 0.11.0 |
-| `suspendo-detekt` | detekt rule set: flags non-deterministic, blocking, and stdout-writing calls in workflow bodies | 0.11.0 |
-| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) + opt-in admin endpoints | 0.11.0 |
-| `suspendo-test` | testkit with virtual time and fault injection | 0.11.0 |
+| `suspendo-core` | workflow/step model (raw and typed steps), journal protocol, engine, recovery, schedules, signals, updates, update-with-start, events, side effects, queues with priority/rate-limit/depth controls and operator pause/resume, retention, the per-step schema guardrails, the read-only run-snapshot query API, the side-effect known-failure predicate | 0.12.0 |
+| `suspendo-postgres` | journal & lease storage on Postgres | 0.12.0 |
+| `suspendo-sqlite` | journal backend for tests and small deployments | 0.12.0 |
+| `suspendo-ktor` | Ktor plugin: worker lifecycle, drain-aware shutdown, admin routes (runs, queues, schedules with backfill and delete, side effects, retention), timers, schedules, signals, queues, retention | 0.12.0 |
+| `suspendo-console` | embedded web console: opt-in Ktor plugin, server-rendered HTML over the admin capabilities, bring-your-own-auth | 0.12.0 |
+| `suspendo-micrometer` | Micrometer gauges and timers: journal step counts by status (`RUNNING` / `COMPLETED` / `FAILED`), unknown side effects, queue depth and dead-letter counts, retention, a step-duration histogram | 0.12.0 |
+| `suspendo-detekt` | detekt rule set: flags non-deterministic, blocking, and stdout-writing calls in workflow bodies | 0.12.0 |
+| `suspendo-spring` / `suspendo-spring-boot-starter` | Spring worker host + Boot autoconfiguration + health + pollers (schedules, signals, queues, retention) + opt-in admin endpoints | 0.12.0 |
+| `suspendo-test` | testkit with virtual time and fault injection | 0.12.0 |
 | `suspendo-bench` | JMH journal-throughput benchmarks | internal |
 
 Runnable examples live in the separate

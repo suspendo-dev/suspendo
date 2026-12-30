@@ -5,7 +5,31 @@ All notable changes to Suspendo are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## Unreleased
+## 0.12.0 (2026-12-30)
+
+The wave release — three milestones land at once, all additive: **no source
+break, one new rerunnable migration** (`V13__queue_pause.sql`, required before
+opting into queue pause/resume), and a **tenth published artifact**. The
+headline is **the embedded web console** (design notes D25, milestone 18):
+`suspendo-console`, an opt-in Ktor plugin nobody downloads until they opt in —
+server-rendered HTML with no JavaScript, every action a plain form post
+answered by a 303, bring-your-own-auth, reading and writing the same core
+capabilities the admin routes read — with pages for runs (the snapshot, the
+typed result peek, retry/kill), queues, schedules with backfill, side-effect
+resolution, retention, and a metrics summary. The read surface completed here
+(M17): `Suspendo.queryRun` answers a typed per-run snapshot without touching
+the run header, `Suspendo.readStepResult<T>` reads one typed step result, and
+`sendUpdateWithStart` starts-or-buffers-or-rejects in one journal transaction.
+The operator-parity set (M19) ships queue pause/resume (the persisted dispatch
+gate behind `POST {basePath}/queues/{queueName}/pause`), schedule delete and
+backfill admin routes, the Boot starter's opt-in admin endpoints (read and
+write), `RunListing` keyset filters (`since` / `limit`, applied in the backend
+query, SQLite included), the `suspendo.step.duration` histogram, and the
+`isOutcomeKnownFailed` side-effect predicate. Milestone 20 adds the
+`BlockingCallInWorkflow` and `PrintlnInWorkflow` detekt rules beside the
+original. One fix rides along: the Ktor retention prune route's JSON stopped
+at `queueItemsDeleted` since 0.7.0 — it now reports `eventsDeleted` like the
+Boot endpoint and the console do.
 
 ### Added
 

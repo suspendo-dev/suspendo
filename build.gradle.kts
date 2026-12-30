@@ -51,7 +51,7 @@ subprojects {
     if (name in publishedModules) {
         val module = name
         group = "io.github.suspendo-dev"
-        version = "0.12.0-SNAPSHOT"
+        version = "0.12.0"
 
         apply(plugin = "org.jetbrains.dokka")
 
